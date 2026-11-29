@@ -358,11 +358,24 @@ per settlement. Partial or failed gates are never retried automatically; use
 failures (slot busy, Towns or storage unavailable) wait 30 seconds, then retry, and
 the settlement is abandoned after 5 of them.
 
-**No chains.** A town first observed while an automatic operation runs, or within
-120 seconds after one, may have been caused by it. It is still accepted but waits
-until a player is within 128 nodes of it. Road-caused terrain loading alone never
-starts anything, since only a polled player position and an unseen, watched-land
-completion can.
+**Chain guard.** Roads cannot tell which town was caused by a road job, so it is
+conservative. The module records the last time the shared job slot was held by ANY
+road job (manual plan, growth cycle, outward road, automatic road), sampled once a
+second. A town first seen while the slot is held, or within 300 seconds
+(`auto.QUIET`, generous because Towns completes in stages) after it was last held,
+is still accepted but waits until a player is within 128 nodes of it. Guaranteed:
+such a town starts only with a player nearby, and road terrain loading alone never
+triggers detection. Not guaranteed: a job shorter than the one-second sampling, or a
+town completing more than 300 seconds after the job, is not recognised as
+road-caused and is treated as an ordinary new town (player within 512 nodes).
+
+**Blocked and unsaved states.** A town is reported complete only when every untried
+gate is settled for good (built or reserved, minor, unsupported, already tried).
+Gates that are claimed by growth, active or unreadable wait 30 seconds and retry, at
+most 5 times, then the town ends as `blocked`. A cancel, drop or completion is saved
+before it takes effect; if the save fails the town stays pending, starts no further
+gate, and the save is retried. If storage stays broken across a restart the
+unsaved cancel is lost.
 
 **Admin.** `/roads_outward_auto [status|on|off]` (server privilege) shows enabled
 state, seen/coverage/pending counts, current gate, last result and last problem, and
