@@ -319,7 +319,7 @@ was skipped or stopped by budget, the error is the aggregate budget error.
 **Storage.** Use Luanti mod storage, through an injected `{get, set, keys}`
 adapter and a `serialize`/`deserialize` codec, one key per settlement:
 `outward/v1/settlement/<settlement_id>`. Startup enumerates entries with
-`StorageRef:get_keys()`, filtered by prefix. Docs are capped at 64 KiB once
+`StorageRef:get_keys()`, filtered by prefix. Docs are capped at 1 MiB once
 serialized; a larger doc is a `storage_failed` save.
 
 ```lua
@@ -409,11 +409,14 @@ save failure after writes may have happened -> the in-memory state (built/partia
   probably fail the same way, and that is accepted.
 - **Retention.** Keep every reserving operation (at most one per exit) and the 4 newest non-reserving operations per settlement,
   evicting the oldest non-reserving operation first. If a document still
-  exceeds 64 KiB, older non-reserving operations are shed and then the save
+  exceeds 1 MiB, older non-reserving operations are shed and then the save
   fails closed with `storage_failed`. Docs are created only for requested, published settlements. A built road keeps
-  its centreline (about 7 KB for a 260-node road), so a settlement with four built
-  gates stays far below the limit; a settlement that could not fit another
-  reserving record fails closed with `storage_failed` rather than dropping one.
+  its centreline and headings (about 13 KB for a 260-node road), which
+  `/roads_preview` and growth adoption read, so records are not compacted. The
+  1 MiB cap (raised from 64 KiB in #41) fits all 32 exits Towns can publish
+  plus an in-flight operation; if a document still could not hold another
+  reserving record the save fails closed with `storage_failed` rather than
+  dropping a reservation.
 - **Restart.** `recover()` runs once from `init.lua`. Its sweep saves the
   conversions. If such a save fails, log an error, keep the in-memory
   conversion (still reserving where applicable), and the next start repeats

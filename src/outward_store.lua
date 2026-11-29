@@ -7,7 +7,11 @@ local store = {}
 
 local SCHEMA = 1
 local PREFIX = "outward/v1/settlement/"
-local MAX_DOC_BYTES = 65536
+-- One document per settlement holds every reserving record, and each built road
+-- keeps its centerline (about 13 KB for a 260-node road) for /roads_preview and
+-- growth adoption, so the bound must allow every exit Towns can publish (32)
+-- with room for an in-flight operation. It still bounds memory and writes.
+local MAX_DOC_BYTES = 1048576
 local KEEP_NON_RESERVING = 4
 
 local function err(code, reason, extra)

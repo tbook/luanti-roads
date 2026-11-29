@@ -130,13 +130,13 @@ test('retention evicts the oldest zero-write operations and keeps every reservat
     assert(#doc.operations == 5 and doc.operations[1].op_id == kept.op_id)
     assert(doc.operations[2].seq == 5 and doc.operations[5].seq == 8)
     -- An oversized document sheds old zero-write records, then fails closed.
-    local big = make(store, '+z:5:6', 'failed', 'none'); big.diagnostics = string.rep('x', 70000)
+    local big = make(store, '+z:5:6', 'failed', 'none'); big.diagnostics = string.rep('x', 1100000)
     assert(not store:save(SID) )
     local small = new_store()
-    local op = make(small, '+x:1:2', 'partial', 'some'); op.road = {note = string.rep('y', 70000)}
+    local op = make(small, '+x:1:2', 'partial', 'some'); op.road = {note = string.rep('y', 1100000)}
     local ok, err = small:save(SID); assert(not ok and err.code == 'storage_failed' and err.reason:find('exceeds'))
     local sheds = new_store()
-    for i = 1, 3 do local o = make(sheds, '+z:5:6', 'failed', 'none'); o.diagnostics = string.rep('z', 30000) end
+    for i = 1, 3 do local o = make(sheds, '+z:5:6', 'failed', 'none'); o.diagnostics = string.rep('z', 500000) end
     assert(sheds:save(SID) and #sheds:doc(SID).operations < 3)
 end)
 
@@ -160,18 +160,44 @@ test('a stored built road from before per-exit eligibility keeps its exit reserv
     assert(kept['+x:1:2'] and kept['+z:5:6'] and kept['-x:9:9'] and kept['-z:3:3'])
 end)
 
-test('four realistic built roads plus retained failures fit the per-settlement record limit', function()
-    local store = new_store()
-    for i, exit_id in ipairs({'+x:1:2', '-x:1:2', '+z:5:6', '-z:5:6'}) do
-        local op = assert(store:new_op(SID, exit_id, {candidates = {{x = 1, z = 2}, {x = 3, z = 4}, {x = 5, z = 6}, {x = 7, z = 8}},
-            attempts = {}, aggregate = {}}))
-        local line, heads = {}, {}
-        for n = 1, 260 do line[n] = {x = -30000 + n, y = 64 + n % 7, z = 29000 - n}; heads[n] = n % 4 end
-        op.state = 'built'; op.writes = 'all'; op.road = {centerline = line, headings = heads, write_count = 900}
+local function built_road(store, exit_id, points)
+    local op = assert(store:new_op(SID, exit_id, {candidates = {{x = 1, z = 2}, {x = 3, z = 4}, {x = 5, z = 6}, {x = 7, z = 8}},
+        attempts = {}, aggregate = {}}))
+    local line, heads = {}, {}
+    for n = 1, points do line[n] = {x = -30000 + n, y = 64 + n % 7, z = 29000 - n}; heads[n] = n % 4 end
+    op.state = 'built'; op.writes = 'all'; op.road = {centerline = line, headings = heads, write_count = 900}
+    return op
+end
+
+test('every exit Towns can publish keeps a built road, with an in-flight operation on top', function()
+    local store, storage = new_store()
+    local ids = {}
+    for i = 1, 32 do ids[i] = string.format('+x:%d:%d', i, i) end
+    for i = 1, 31 do built_road(store, ids[i], 260); assert(store:save(SID), i) end
+    assert(#storage.data[outward_store.PREFIX..SID] < outward_store.MAX_DOC_BYTES)
+    -- The newest exit goes through planning -> building -> built, saving at each step.
+    local op = assert(store:new_op(SID, ids[32], {candidates = {{x = 1, z = 2}}, attempts = {}, aggregate = {}}))
+    assert(store:save(SID, op))
+    op.attempts = {{index = 1, outcome = 'composed'}}; op.state = 'building'; op.writes = 'unknown'
+    op.road = {centerline = built_road(store, 'tmp', 260).road.centerline}
+    assert(store:save(SID, op))
+    op.state = 'built'; op.writes = 'all'; op.build = {writes = 900}
+    assert(store:save(SID, op))
+    local again = new_store(storage)
+    for i = 1, 32 do
+        local state, detail = again:eligibility(SID, ids[i])
+        assert(state == 'reserved' and detail.state == 'built', ids[i])
     end
-    for i = 1, 4 do make(store, '+x:1:2', 'failed', 'none') end
+    assert(again:eligibility(SID, '-z:1:1') == 'open')
+end)
+
+test('a stored record from before the larger limit (uncompacted, several built roads) still loads', function()
+    local store, storage = new_store()
+    for _, id in ipairs({'+x:1:2', '-x:1:2', '+z:5:6', '-z:5:6', '+x:9:9', '-x:9:9', '+z:7:7', '-z:7:7'}) do built_road(store, id, 260) end
     assert(store:save(SID))
-    assert(#assert(store:doc(SID)).operations == 8)
+    local again = new_store(storage)
+    assert(#assert(again:doc(SID)).operations == 8)
+    assert(again:eligibility(SID, '+z:7:7') == 'reserved' and again:eligibility(SID, '+x:3:3') == 'open')
 end)
 
 print('ok - '..count..' outward store tests')
