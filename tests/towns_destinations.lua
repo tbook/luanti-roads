@@ -278,7 +278,7 @@ test('a Towns exclusion that appears after the durability wait stops the cycle t
 end)
 
 ------------------------------------------------------------ ordering and claims
-test('outward-first: reservations of every kind make an exit unavailable, a legacy built record the whole settlement', function()
+test('outward-first: reservations of every kind make an exit unavailable, a built record its own exit only', function()
     local function scenario(setup_reservation, expect_unavailable_b)
         local w = fx.setup()
         local h = w.h
@@ -306,13 +306,12 @@ test('outward-first: reservations of every kind make an exit unavailable, a lega
     h, road_id, s, a, b, attempt, road = scenario(function(hh, ss, aa) reserve(hh, ss.id, aa.id, 'interrupted', 'none') end)
     assert(road.connected and road.connected.approach_id == a.id, 'the nearer exit is open again')
 
-    -- A built outward road (legacy or unadopted) reserves the whole settlement, not guessing free exits.
+    -- A built outward road (legacy or unadopted) reserves only its own exit; the other exit stays open.
     h, road_id, s, a, b, attempt, road = scenario(function(hh, ss, aa) reserve(hh, ss.id, aa.id, 'built', 'all') end)
-    assert(road.connected == nil and road.state ~= 'connected')
-    local both = {}
-    for _, r in ipairs(attempt.rejected) do both[r.approach_id] = r.reason end
-    assert(both[a.id] == 'outward_reserved_settlement' and both[b.id] == 'outward_reserved_settlement')
-    assert(claim_of(h, s, a) == nil and claim_of(h, s, b) == nil)
+    assert(road.connected and road.connected.approach_id == b.id, 'the other exit is open')
+    local why = {}
+    for _, r in ipairs(attempt.rejected) do why[r.approach_id] = r.reason end
+    assert(why[a.id] == 'outward_reserved_exit' and why[b.id] == nil)
 
     -- Another exit of the same settlement reserved by a *different* settlement id is irrelevant.
     h, road_id, s, a, b, attempt, road = scenario(function(hh) reserve(hh, 'auto:99:99', 'x', 'built', 'all') end)

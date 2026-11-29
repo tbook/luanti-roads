@@ -195,7 +195,7 @@ service:start{settlement_id=..., exit_id=..., requester="name",
   -> {op_id=..., state="planning"} | nil, err
 service:status(settlement_id?) -> summary | nil   -- the active operation, or the latest record for that settlement
 service:cancel(actor)          -> true | nil, err
-service:eligibility(settlement_id, exit_id?) -> "open"|"active"|"reserved"|"unreadable", detail
+service:eligibility(settlement_id, exit_id?) -> "open"|"active"|"reserved"|"claimed"|"unreadable", detail
 service:recover()              -- startup sweep; init.lua calls it once
 ```
 
@@ -212,8 +212,9 @@ their existing meanings.
 1. Validate the request.
 2. `towns.settlement` and `towns.exit`.
 3. `store:eligibility(settlement_id, exit_id)` must be `open`. Otherwise
-   return `already_reserved` with the reservation scope (`settlement` or
-   `exit`).
+   return `already_reserved` with the reservation scope (always `exit`; an
+   unreadable record is reported as `already_reserved` with its own detail) and
+   the blocking operation's `state`.
 4. `jobs:hold(holder)`; if the slot is taken, return `busy` with no queue.
 5. Save the `planning` record. If the save fails, release the slot and return
    `storage_failed`.
@@ -318,7 +319,7 @@ was skipped or stopped by budget, the error is the aggregate budget error.
 **Storage.** Use Luanti mod storage, through an injected `{get, set, keys}`
 adapter and a `serialize`/`deserialize` codec, one key per settlement:
 `outward/v1/settlement/<settlement_id>`. Startup enumerates entries with
-`StorageRef:get_keys()`, filtered by prefix. Docs are capped at 64 KiB once
+`StorageRef:get_keys()`, filtered by prefix. Docs are capped at 1 MiB once
 serialized; a larger doc is a `storage_failed` save.
 
 ```lua
@@ -355,7 +356,7 @@ start ──save──> planning ──> failed | cancelled                  (wr
                     │
                     └─ composed ──save+readback──> building ──wait──> builder
                          (save fails: failed/storage_failed, writes=none)
-builder: ok              -> built   (writes=all)   reserves the whole settlement
+builder: ok              -> built   (writes=all)   reserves its exit only (#41)
          partial_build   -> partial (writes=some)  reserves its exit only
          unknown error code -> partial (writes=unknown) reserves its exit only
          zero-write error (stale_plan, towns_busy, towns_conflict, build_failed
@@ -382,12 +383,12 @@ save failure after writes may have happened -> the in-memory state (built/partia
   the record says `building`, which is then reserved.
 - **Eligibility (per exit, decided by the product owner).** A partial or
   uncertain road blocks **only its own exit**; the settlement and its other
-  exits stay eligible and other roads continue. Reservations are:
-  - `built` reserves the **whole settlement** (at most one successful outward
-    road per settlement in this milestone);
-  - `partial`, `building`, or `interrupted` with writes other than `none`
-    (including unknown-outcome builder failures and the in-memory result of a
-    save failure after construction) reserve **their exit**;
+  exits stay eligible and other roads continue. Since #41 a built road is
+  per exit too, so each usable major gate can receive one road. Reservations are:
+  - `built`, `partial`, `building`, or `interrupted` with writes other than
+    `none` (including unknown-outcome builder failures and the in-memory result
+    of a save failure after construction) reserve **their exit** only;
+    nothing is permanently retryable except a zero-write failure;
   - an unreadable or unsupported-schema document reserves the whole
     settlement, because its exits cannot be known;
   - `active` means the operation holds the slot; otherwise the answer is
@@ -395,18 +396,27 @@ save failure after writes may have happened -> the in-memory state (built/partia
   A `built` operation whose final save failed is reserved in memory, but
   after a restart the disk says `building`, so it is reserved as
   `interrupted`/unknown for its **exit only**. The one-road-per-settlement
-  rule is therefore guaranteed for built roads that were durably recorded and
-  best-effort otherwise.
+  per-gate duplicate protection is therefore guaranteed for built roads that
+  were durably recorded and best-effort otherwise.
+  Records written before #41, when a built road reserved the whole
+  settlement, need no migration: the reservation is computed from each stored
+  operation, so the built operation keeps its own exit reserved and the
+  settlement's other exits become eligible (this is the intended change).
   Zero-write failures never block anything. Only one operation runs at a time
   because of the global slot.
 - **Retry.** A new explicit `start` creates a new `seq`/`op_id`. The service
   never loops or retries automatically. With the same policy and terrain it will
   probably fail the same way, and that is accepted.
-- **Retention.** Keep every reserving operation (at most one per exit, plus
-  the built one) and the 4 newest non-reserving operations per settlement,
+- **Retention.** Keep every reserving operation (at most one per exit) and the 4 newest non-reserving operations per settlement,
   evicting the oldest non-reserving operation first. If a document still
-  exceeds 64 KiB, older non-reserving operations are shed and then the save
-  fails closed with `storage_failed`. Docs are created only for requested, published settlements.
+  exceeds 1 MiB, older non-reserving operations are shed and then the save
+  fails closed with `storage_failed`. Docs are created only for requested, published settlements. A built road keeps
+  its centreline and headings (about 13 KB for a 260-node road), which
+  `/roads_preview` and growth adoption read, so records are not compacted. The
+  1 MiB cap (raised from 64 KiB in #41) fits all 32 exits Towns can publish
+  plus an in-flight operation; if a document still could not hold another
+  reserving record the save fails closed with `storage_failed` rather than
+  dropping a reservation.
 - **Restart.** `recover()` runs once from `init.lua`. Its sweep saves the
   conversions. If such a save fails, log an error, keep the in-memory
   conversion (still reserving where applicable), and the next start repeats
@@ -559,8 +569,8 @@ Cases:
   audited admin release is a later ticket.
 - **Q2 (changed by the product owner).** A partial or uncertain road blocks
   only its own **exit**, not the settlement. The other exits stay eligible and
-  other roads continue. The one successful (`built`) road per settlement rule
-  remains.
+  other roads continue. (#41 later also made a `built` road per exit instead of
+  per settlement, so every usable major gate may get one road.)
 
 Resolved here with defaults, no input needed:
 

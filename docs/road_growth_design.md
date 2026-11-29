@@ -38,7 +38,7 @@ requires reviewing generation, memory, disk use and server pauses together.
 `outward.lua` already owns candidate attempts, unioned survey chunk accounting,
 aggregate expansions, the shared `jobs` slot, Towns waiting and durable intent.
 `outward_store.lua` saves schema-1 documents under
-`outward/v1/settlement/<id>`; a built operation reserves a whole settlement.
+`outward/v1/settlement/<id>`; a built operation reserves its own exit (a whole settlement before #41).
 Its road stores centerline, headings, terminal and original outward vector, but
 not an exact continuation seam. It cannot simply become a sequence of repeated
 outward requests: its origin and reservation semantics differ.
@@ -275,10 +275,9 @@ attachment so another road cannot construct a duplicate join after this one.
 Before selection and again during synchronous preflight, consult both outward
 reservations and growth claims. An outward operation that reserves this exit
 (including unadopted built, partial or uncertain work) makes it unavailable as
-an incoming destination. Legacy built records reserve the whole settlement under
-the existing service contract: conservatively reject that settlement's exits,
-rather than guessing which other exits are actually free. Do not silently weaken
-this legacy rule. B defines an injected read-only incoming-claim lookup for the
+an incoming destination. (Originally, legacy built records reserved the whole settlement; since #41
+built records are reserved per exit, so the other exits of that settlement are
+available as destinations. Existing built records keep their own exit reserved.) B defines an injected read-only incoming-claim lookup for the
 current `outward.lua` service, backed by the growth registry (empty when no claims
 exist). Today's `/roads_outward` must reject a claimed full exit ID before
 accepting an origin request and check again in its synchronous construction
@@ -691,9 +690,8 @@ of the design above:
   rejected, and the builder's Towns guard still checks every write.
 - **Availability.** At selection (`destination_unavailable`) and again in the
   synchronous preflight (`recheck`) the outward store and the persistent growth
-  claims are consulted through `outward:eligibility`: a built (legacy or unadopted)
-  record reserves the whole settlement, a partial, building or
-  interrupted-with-writes record its exit, an unreadable record or claim registry
+  claims are consulted through `outward:eligibility`: a built (legacy or unadopted),
+  partial, building or interrupted-with-writes record reserves its exit, an unreadable record or claim registry
   fails closed. A claim held by the same road's pending segment is not a conflict.
 - **Reservation.** A final attachment's `claims` are the full exit id
   `exit:<settlement>/<exit>`, written in the same registry update as the segment

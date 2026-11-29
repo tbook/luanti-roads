@@ -75,9 +75,8 @@ function destinations.new(ops)
     local self = {}
 
     -- Why a published exit cannot be joined right now, or nil when it is open.
-    -- One lookup covers outward reservations (legacy built records reserve the
-    -- whole settlement; partial, building and interrupted-with-writes records
-    -- reserve their exit) and persistent growth claims. A claim held by this
+    -- One lookup covers outward reservations (a built, partial, building or
+    -- interrupted-with-writes record reserves its own exit) and persistent growth claims. A claim held by this
     -- very road (its own pending reservation) is not a conflict. A lookup that
     -- cannot be answered fails closed.
     local function unavailable_reason(settlement_id, exit_id, road_id)
@@ -93,8 +92,7 @@ function destinations.new(ops)
         end
         if state == "active" then return "outward_active" end
         if state == "reserved" then
-            return type(detail) == "table" and detail.scope == "settlement" and "outward_reserved_settlement"
-                or "outward_reserved_exit"
+            return "outward_reserved_exit"
         end
         return "outward_unreadable"
     end
@@ -103,8 +101,7 @@ function destinations.new(ops)
         outward_unavailable = "outward reservations cannot be read",
         outward_unreadable = "the stored outward record of this settlement is unreadable",
         outward_active = "an outward road is being planned from this settlement",
-        outward_reserved_settlement = "a built outward road reserves the whole settlement",
-        outward_reserved_exit = "a partial or uncertain outward road reserves this exit",
+        outward_reserved_exit = "a built, partial or uncertain outward road reserves this exit",
     }
 
     -- Selection-time lookup for growth's `destination_unavailable`.

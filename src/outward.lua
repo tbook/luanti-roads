@@ -482,8 +482,8 @@ function outward.new(ops)
         if state == "unreadable" then
             return nil, error_result("already_reserved", "the stored record for this settlement is unreadable and blocks it", detail)
         elseif state == "reserved" then
-            return nil, error_result("already_reserved", detail.scope == "settlement"
-                and "this settlement already has a built outward road"
+            return nil, error_result("already_reserved", detail.state == "built"
+                and "this exit already has a built outward road"
                 or "this exit has a partial or uncertain outward road", detail)
         end
         local _, claim_err = claimed(request.settlement_id, request.exit_id)

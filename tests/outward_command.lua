@@ -230,11 +230,33 @@ test('a request names settlement, exit and targets; status shows live stage and 
     assert(ok and msg:find('Outward road '..SID..'/'..EAST..'#1: built.', 1, true), msg)
     assert(msg:find('Writes: all.', 1, true) and msg:find('Construction: 2 writes', 1, true), msg)
     assert(msg:find('Road to (', 1, true) and msg:find('length 20.0', 1, true), msg)
-    -- Built reserves the whole settlement: a repeat is refused with the reason, not a silent retry.
+    -- A built gate is reserved, so a repeat builds the next major gate, never the same one twice.
     ok, msg = h.run_cmd('roads_outward')
-    assert(not ok and msg:find('no_eligible_settlement', 1, true), msg)
-    assert(msg:find('1 found, none open', 1, true) and msg:find(SID..' already has a built outward road.', 1, true), msg)
+    assert(ok and msg:find('exit '..NORTH, 1, true), msg)
+    h.build = nil
+    h.run_until(function() return h.service:status().stage == 'surveying' end)
+    h.survey.state = 'succeeded'
+    h.run_until(function() return h.build ~= nil end)
+    h.build.done(nil, {writes = 2, pause_seconds = 0.01})
+    ok, msg = h.run_cmd('roads_status')
+    assert(ok and msg:find('Outward road '..SID..'/'..NORTH..'#2: built.', 1, true), msg)
+    -- With every major gate built the request is refused with each gate's reason.
+    ok, msg = h.run_cmd('roads_outward')
+    assert(not ok and msg:find('no_usable_exit', 1, true) and msg:find('eligible major gate', 1, true), msg)
+    assert(msg:find('exit '..EAST..' is reserved (outward road built)', 1, true) and msg:find('exit '..NORTH..' is reserved (outward road built)', 1, true), msg)
     assert(h.storage.sets > 0 and h.service.active == nil and h.controller.active == nil)
+end)
+
+test('minor exits are skipped with their source; the major gate is built', function()
+    local h = harness()
+    h.settlement.exits[1].source = 'wall_postern'
+    local ok, msg = h.run_cmd('roads_outward')
+    assert(ok and msg:find('exit '..NORTH, 1, true) and not msg:find('exit '..EAST, 1, true), msg)
+    h.run_until(function() return h.build ~= nil end)
+    h.build.done(nil, {writes = 2, pause_seconds = 0.01})
+    ok, msg = h.run_cmd('roads_outward')
+    assert(not ok and msg:find('exit '..EAST..' is minor (not a major gate, source wall_postern)', 1, true), msg)
+    assert(msg:find('exit '..NORTH..' is reserved (outward road built)', 1, true), msg)
 end)
 
 test('an unrelated player has no outward record and an idle request reports no plan', function()

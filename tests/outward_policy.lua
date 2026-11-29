@@ -104,7 +104,7 @@ test('reserved, unreadable and busy settlements are excluded and reported', func
     assert(err.blocked[2].state == 'reserved' and err.blocked[3].state == 'active')
     -- Each skipped settlement carries its own reason; the summary counts what was found.
     assert(err.blocked[1].reason == 'has an unreadable outward record and is not usable', err.blocked[1].reason)
-    assert(err.blocked[2].reason == 'already has a built outward road', err.blocked[2].reason)
+    assert(err.blocked[2].reason == 'is reserved for outward roads', err.blocked[2].reason)
     assert(err.blocked[3].reason == 'already has an outward road in progress', err.blocked[3].reason)
     assert(err.reason:find('3 found, none open', 1, true), err.reason)
     -- An unrecognised state is reported as not usable rather than hidden.
@@ -344,6 +344,73 @@ test('the persisted policy records the chosen inputs', function()
     assert(p.requester.x == 5 and p.requester.z == -3 and p.max_angle == 45)
     assert(p.nominal.x == r.nominal.x and p.nominal.z == r.nominal.z and p.direction.x == 1)
     assert(p.distance_range[1] == 64 and p.distance_range[2] == 128)
+end)
+
+local function with_source(map)
+    return function(settlement, id)
+        local desc, why = normalizer:exit(settlement, id)
+        if desc and map[id] then desc.source = map[id] end
+        return desc, why
+    end
+end
+
+test('major gates are derived from the published exit source in one place', function()
+    assert(policy.is_major_exit('wall_gatehouse') and policy.is_major_exit('street'))
+    assert(not policy.is_major_exit('wall_postern') and not policy.is_major_exit('wall_opening'))
+    assert(not policy.is_major_exit(nil) and not policy.is_major_exit('something_new'))
+end)
+
+test('every usable major gate is eligible in stable order; minor, unsupported and reserved exits are skipped with reasons', function()
+    local s = town('auto:5:5', 200, 0, {
+        placed_exit({x=1, z=0}, 'flat', 2, 240, 0),    -- +x:240:0 gatehouse, built
+        placed_exit({x=-1, z=0}, 'flat', 2, 160, 0),   -- -x:160:0 gatehouse, open
+        placed_exit({x=0, z=1}, 'flat', 2, 200, 40),   -- +z:200:40 postern
+        placed_exit({x=0, z=-1}, 'flat', 2, 200, -40), -- -z:200:-40 street, open
+        placed_exit({x=0, z=1}, 'flat', 2, 230, 40)})  -- +z:230:40 opening
+    local sources = {['+x:240:0'] = 'wall_gatehouse', ['-x:160:0'] = 'wall_gatehouse', ['+z:200:40'] = 'wall_postern',
+        ['-z:200:-40'] = 'street', ['+z:230:40'] = 'wall_opening'}
+    local listed = assert(policy.exits({settlement = s, exit = with_source(sources),
+        eligibility = states({['auto:5:5/+x:240:0'] = 'reserved'})}))
+    assert(listed.published == 5 and #listed.eligible == 2 and #listed.skipped == 3)
+    assert(listed.eligible[1].exit_id == '-x:160:0' and listed.eligible[2].exit_id == '-z:200:-40')
+    assert(listed.eligible[1].descriptor.exit_id == '-x:160:0')
+    local why = {}
+    for _, item in ipairs(listed.skipped) do why[item.exit_id] = item end
+    assert(why['+x:240:0'].state == 'reserved')
+    assert(why['+z:200:40'].state == 'minor' and why['+z:200:40'].source == 'wall_postern' and why['+z:200:40'].reason)
+    assert(why['+z:230:40'].state == 'minor' and why['+z:230:40'].source == 'wall_opening')
+    -- Unsupported exits are reported distinctly, and nothing is selected for a settlement-less request.
+    local u = assert(policy.exits({settlement = s, eligibility = states({}),
+        exit = function() return nil, {reason = 'bad profile'} end}))
+    assert(#u.eligible == 0 and #u.skipped == 5 and u.skipped[1].state == 'unsupported' and u.skipped[1].reason == 'bad profile')
+    local bad, err = policy.exits({})
+    assert(not bad and err.code == 'invalid_request')
+end)
+
+test('successive selections walk through the gates as each one is built, then fall through', function()
+    local s = town('auto:5:5', 200, 0, {
+        placed_exit({x=1, z=0}, 'flat', 2, 240, 0),
+        placed_exit({x=-1, z=0}, 'flat', 2, 160, 0),
+        placed_exit({x=0, z=1}, 'flat', 2, 200, 40)})
+    local map, order = {}, {}
+    for round = 1, 3 do
+        local chosen = assert(policy.select(request({s}, {eligibility = states(map)})), round)
+        order[#order + 1] = chosen.exit_id
+        map['auto:5:5/'..chosen.exit_id] = 'reserved'
+    end
+    assert(order[1] == '+x:240:0' and order[2] == '+z:200:40' and order[3] == '-x:160:0', table.concat(order, ','))
+    local none, err = policy.select(request({s}, {eligibility = states(map)}))
+    assert(not none and err.code == 'no_usable_exit' and #err.skipped == 3 and err.reason:find('eligible major gate', 1, true))
+end)
+
+test('a settlement whose only exits are minor is skipped in favour of the next settlement', function()
+    local near = town('auto:1:0', 100, 0, {placed_exit({x=1, z=0}, 'flat', 2, 140, 0)})
+    local far = town('auto:2:0', 200, 0, {placed_exit({x=1, z=0}, 'flat', 2, 240, 0)})
+    local exit_fn = with_source({['+x:140:0'] = 'wall_postern'})
+    local chosen = assert(policy.select(request({near, far}, {exit = exit_fn})))
+    assert(chosen.settlement_id == 'auto:2:0')
+    local none, err = policy.select(request({near}, {exit = exit_fn}))
+    assert(not none and err.code == 'no_usable_exit' and err.skipped[1].state == 'minor')
 end)
 
 print('ok - ' .. count .. ' outward selection policy tests')
