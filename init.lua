@@ -27,6 +27,7 @@ local growth=load("src/growth.lua")
 local growth_scheduler=load("src/growth_scheduler.lua")
 local growth_policy=load("src/growth_policy.lua")
 local outward_policy=load("src/outward_policy.lua")
+local outward_auto=load("src/outward_auto.lua")
 
 assert(edges.set_raster(raster))
 assert(planner.set_edges(edges))
@@ -197,8 +198,34 @@ do
     service:recover()
     growth_service:recover()
     rawset(_G,"roads",{outward=service,growth=growth_service})
-    outward_deps={service=service,towns=towns,policy=outward_policy,
-        seed=function() return core.get_mapgen_setting("seed") end}
+    -- Automatic initial outward roads for newly completed towns (#42). Polls Towns near
+    -- online players on a timer (never from on_generated) and never backfills existing
+    -- towns. Default OFF until the #38 engine trials have run: set roads_outward_automatic=true.
+    local auto_enabled=core.settings:get_bool("roads_outward_automatic",false)==true
+    local outward_seed=function() return core.get_mapgen_setting("seed") end
+    local auto_service,auto_error=outward_auto.new({enabled=auto_enabled,now=now,time=os.time,
+        storage={get=function(key) local v=mod_storage:get_string(key); if v=="" then return nil end return v end,
+            set=function(key,value) mod_storage:set_string(key,value) end},
+        serialize=core.serialize,deserialize=function(text) return core.deserialize(text,true) end,
+        connected=function()
+            local names={}
+            for _,player in ipairs(core.get_connected_players()) do names[#names+1]=player:get_player_name() end
+            return names
+        end,
+        sample=function(name)
+            local player=core.get_player_by_name(name)
+            if not player or player:get_hp()<=0 then return nil end
+            return surface.player_feet(player)
+        end,
+        towns=towns,policy=outward_policy,service=service,
+        slot_busy=function() return controller.active~=nil end,
+        seed=outward_seed,log=function(level,message) core.log(level,message) end})
+    if not auto_service then error("[roads] cannot initialize automatic outward roads: "..tostring(auto_error.reason)) end
+    if auto_enabled then
+        core.register_globalstep(function(dtime) auto_service:step() end)
+        core.log("action","[roads] automatic outward roads for new towns are enabled (roads_outward_automatic)")
+    end
+    outward_deps={service=service,towns=towns,policy=outward_policy,seed=outward_seed,auto=auto_service}
     growth_deps={service=growth_service,scheduler=proximity}
 end
 assert(commands.register(core,controller,surface,world_config,preview_renderer,outward_deps,growth_deps))

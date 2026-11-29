@@ -21,7 +21,7 @@ in `../towns/docs/roads_integration.md` (`towns_api` version 1).
 - Runs at most one road per explicit invocation. Repeating it builds the next
   eligible **major gate** (see section 2); a gate that already has a built,
   partial or uncertain road is never built again. Nothing starts at server start
-  or when a town completes.
+  or when a town completes, unless automatic starts (section 8) are enabled.
 
 Related commands, extended for outward work:
 
@@ -307,3 +307,63 @@ Pure or scripted unit tests cover parts of these (for example in
 `tests/outward_policy.lua`, `tests/outward_command.lua`, `tests/outward_store.lua`,
 `tests/outward.lua` and `tests/connectors.lua`). They are not evidence of engine
 behaviour.
+
+## 8. Automatic initial roads for newly completed towns (#42)
+
+Module `src/outward_auto.lua`, wired in `init.lua`. Setting
+`roads_outward_automatic` (boolean) is **default `false`**: the pure tests are
+complete, but the #38 engine trials (required before automatic construction) have
+not run. Flip the default in `init.lua` once they have. With the setting off there
+is no globalstep and no polling; `/roads_outward` is unchanged.
+
+**Detection.** Towns publishes no completion event or cursor, and Roads does not
+read Towns storage. Every 10 seconds, up to 2 connected players (round robin, at
+most 32 positions read) are used to call `towns_api.settlements` within 512 nodes
+(at most 32 results). Polling runs on a timer from player positions, never from
+`on_generated` or emerge callbacks. A completed settlement is **new** when its id
+is not in the persisted seen set and its centre lies in a 64-node coverage cell that
+an earlier poll covered completely without listing it (absent then, present now).
+Any other unseen settlement is recorded as seen without a road. So towns that exist
+when the feature is enabled, or that a player meets for the first time later, are
+baseline and are never backfilled; only a completion observed in land that was
+already being watched qualifies. Coverage is the part of each poll that is certain:
+the whole 512-node disc, or, when Towns returns its 32-result cap, only out to the
+32nd settlement. It is persisted (at most 4096 cells) and is dropped whenever the
+feature is off (setting false at startup, or `/roads_outward_auto off`), so towns
+completing while it was off never count as new.
+
+Limits: a town completing while no player is within 512 nodes of it is first seen
+as baseline and gets no automatic road. A town completing in watched land is found
+the next time a player is within range, and is still new because it was never seen.
+At 4096 seen ids detection stops (reported) rather than forgetting old towns.
+
+**Accepted work.** A new settlement id is added, in one storage write with the seen
+set, to a persisted pending list (at most 16). When the list is full the town stays
+unseen and is found again on a later poll; `deferred` in the status counts this.
+Storage key `outward_auto/v1` holds seen ids, coverage cells, pending entries (id,
+centre, gates already tried, gates started) and the last result. Per-exit outcomes
+remain in the outward store; an unreadable automatic state disables the feature
+without overwriting it.
+
+**Processing.** Once a second, when the shared job slot is free and a connected
+player is within 512 nodes of a pending settlement, the next gate is chosen with
+`policy.select` (which uses `policy.exits`: major gates only, built/partial/
+uncertain/claimed exits skipped) and started with `service:start` (same slot,
+claims, caps and pipeline as the command). The gate is recorded as tried and saved
+before `start`, so no gate is attempted twice from one accepted settlement, even
+across a restart. Gates are built one at a time; each terminal result (built,
+partial, failed, no target) moves on to the next untried eligible gate, at most 8
+per settlement. Partial or failed gates are never retried automatically; use
+`/roads_outward`. An administrator cancel stops that settlement. Transient start
+failures (slot busy, Towns or storage unavailable) wait 30 seconds, then retry, and
+the settlement is abandoned after 5 of them.
+
+**No chains.** A town first observed while an automatic operation runs, or within
+120 seconds after one, may have been caused by it. It is still accepted but waits
+until a player is within 128 nodes of it. Road-caused terrain loading alone never
+starts anything, since only a polled player position and an unseen, watched-land
+completion can.
+
+**Admin.** `/roads_outward_auto [status|on|off]` (server privilege) shows enabled
+state, seen/coverage/pending counts, current gate, last result and last problem, and
+pauses or resumes persistently. `off` drops coverage.

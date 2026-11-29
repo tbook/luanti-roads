@@ -50,6 +50,14 @@ When the optional Towns mod publishes completed settlements, a cycle steers towa
 a compatible published exit and, once it is in range, can build a verified arrival
 onto it; the road is only reported connected after its walking path is re-checked.
 
+### Automatic outward roads for new towns (disabled by default)
+
+Setting `roads_outward_automatic` (boolean, default `false`) lets Roads detect a
+newly completed Towns settlement near a player and build one outward road from each
+usable major gate, one at a time. Existing towns are never backfilled. See
+`docs/roads_outward.md` section 8. `/roads_outward_auto [status|on|off]` shows
+state and pauses it.
+
 ### Automatic growth (enabled by default)
 
 Setting `roads_growth_automatic` (boolean, default `true`) lets a growth road

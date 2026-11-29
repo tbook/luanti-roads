@@ -377,7 +377,37 @@ function commands.growth_inspect(r)
     return table.concat(lines," ")
 end
 
--- outward (optional) = {service, towns, policy, seed=function() -> string};
+-- Presentation of the automatic outward-start state (src/outward_auto.lua status).
+function commands.auto_summary(s)
+    if type(s)~="table" then return "Automatic outward roads are not available." end
+    local lines={}
+    local state=s.unreadable and ("DISABLED, stored state unreadable: "..tostring(s.unreadable))
+        or (s.enabled and "enabled")
+        or (not s.setting and "disabled by the roads_outward_automatic setting")
+        or "paused by an administrator"
+    lines[#lines+1]="Automatic outward roads for new towns: "..state..string.format(
+        ". Seen %d/%d settlements, %d coverage cells, %d/%d pending, %d accepted this session, %d deferred for capacity, %d poll errors.",
+        s.seen or 0,s.max_seen or 0,s.cells or 0,s.pending or 0,s.max_pending or 0,s.accepted or 0,s.deferred_full or 0,s.poll_errors or 0)
+    for _,e in ipairs(s.pending_list or {}) do
+        lines[#lines+1]=string.format("Pending %s: %d gate(s) started%s.",tostring(e.settlement_id),e.starts or 0,
+            e.chained and ", waits for a player within 128 nodes" or "")
+    end
+    if s.current then
+        lines[#lines+1]="In progress: settlement "..tostring(s.current.settlement_id).." exit "..tostring(s.current.exit_id).."."
+    end
+    local l=s.last
+    if l then
+        lines[#lines+1]="Last: settlement "..tostring(l.settlement_id)..", "..tostring(l.outcome)
+            ..(l.exit_id and (", exit "..tostring(l.exit_id)) or "")..(l.state and (", "..tostring(l.state)) or "")
+            ..(l.code and (" ("..tostring(l.code)..")") or "").."."
+    end
+    if s.last_error then
+        lines[#lines+1]="Last problem: "..tostring(s.last_error.code)..": "..tostring(s.last_error.reason).."."
+    end
+    return table.concat(lines," ")
+end
+
+-- outward (optional) = {service, towns, policy, seed=function() -> string, auto=automatic starts (optional)};
 -- without it /roads_outward is not registered and status/cancel stay manual.
 -- growth (optional) = {service}; without it /roads_grow is not registered.
 function commands.register(engine,controller,surface,world_config,preview_renderer,outward,growth)
@@ -442,6 +472,23 @@ function commands.register(engine,controller,surface,world_config,preview_render
         if not ok then return false,err.reason end
         return true,"Road planning cancelled and its server slot released."
     end)
+    if outward and outward.auto then
+        engine.register_chatcommand("roads_outward_auto",{params="[status|on|off]",
+            description="Show, pause (off) or resume (on) automatic outward roads for newly completed towns. Off drops what was observed so later enabling never backfills.",
+            privs={server=true},
+            func=function(name,param)
+                local action=tostring(param or ""):match("^%s*(%S*)%s*$")
+                if action=="" then action="status" end
+                if action~="status" and action~="on" and action~="off" then
+                    return false,"invalid_request: usage /roads_outward_auto [status|on|off]"
+                end
+                if action~="status" then
+                    local ok,why=outward.auto:set_paused(action=="off")
+                    if not ok then return false,failure(why) end
+                end
+                return true,commands.auto_summary(outward.auto:status())
+            end})
+    end
     if outward then
         -- Explicit trigger only: this may generate terrain and builds one road
         -- automatically. There are no endpoint or build steps.
