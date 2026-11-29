@@ -33,12 +33,14 @@ test('operations get stable identities and survive a reload', function()
     assert(second.seq == 2 and again:latest(SID).seq == 2)
 end)
 
-test('a built road reserves the settlement; partial and unknown work reserve only their exit', function()
+test('a built road, partial and unknown work reserve only their own exit', function()
     local store = new_store()
     assert(store:eligibility(SID, '+x:1:2') == 'open')
     local built = make(store, '+x:1:2', 'built', 'all')
-    local state, detail = store:eligibility(SID, '+z:5:6')
-    assert(state == 'reserved' and detail.scope == 'settlement' and detail.op_id == built.op_id)
+    local state, detail = store:eligibility(SID, '+x:1:2')
+    assert(state == 'reserved' and detail.scope == 'exit' and detail.op_id == built.op_id and detail.state == 'built')
+    assert(store:eligibility(SID, '+z:5:6') == 'open') -- other gates stay eligible
+    assert(store:eligibility(SID) == 'open') -- a settlement-level question is only about unreadable records
     built.state = 'failed'; built.writes = 'none'
     for _, case in ipairs({{'partial', 'some'}, {'interrupted', 'unknown'}, {'building', 'unknown'}}) do
         local op = make(store, '+x:1:2', case[1], case[2])
@@ -136,6 +138,40 @@ test('retention evicts the oldest zero-write operations and keeps every reservat
     local sheds = new_store()
     for i = 1, 3 do local o = make(sheds, '+z:5:6', 'failed', 'none'); o.diagnostics = string.rep('z', 30000) end
     assert(sheds:save(SID) and #sheds:doc(SID).operations < 3)
+end)
+
+test('a stored built road from before per-exit eligibility keeps its exit reserved after a restart', function()
+    local store, storage = new_store()
+    local built = make(store, '+x:1:2', 'built', 'all'); built.road = {write_count = 12}
+    assert(store:save(SID))
+    local again = new_store(storage)
+    local state, detail = again:eligibility(SID, '+x:1:2')
+    assert(state == 'reserved' and detail.exit_id == '+x:1:2' and detail.state == 'built')
+    assert(again:eligibility(SID, '+z:5:6') == 'open' and again:eligibility(SID, '-x:9:9') == 'open')
+    -- One road per gate: later operations on other exits never evict a built record.
+    for _, exit_id in ipairs({'+z:5:6', '-x:9:9', '-z:3:3'}) do
+        local op = assert(again:new_op(SID, exit_id, {candidates = {{x = 1, z = 2}}}))
+        op.state = 'built'; op.writes = 'all'
+    end
+    for i = 1, 6 do make(again, '+z:5:6', 'failed', 'none') end
+    assert(again:save(SID))
+    local kept = {}
+    for _, op in ipairs(again:doc(SID).operations) do if op.state == 'built' then kept[op.exit_id] = true end end
+    assert(kept['+x:1:2'] and kept['+z:5:6'] and kept['-x:9:9'] and kept['-z:3:3'])
+end)
+
+test('four realistic built roads plus retained failures fit the per-settlement record limit', function()
+    local store = new_store()
+    for i, exit_id in ipairs({'+x:1:2', '-x:1:2', '+z:5:6', '-z:5:6'}) do
+        local op = assert(store:new_op(SID, exit_id, {candidates = {{x = 1, z = 2}, {x = 3, z = 4}, {x = 5, z = 6}, {x = 7, z = 8}},
+            attempts = {}, aggregate = {}}))
+        local line, heads = {}, {}
+        for n = 1, 260 do line[n] = {x = -30000 + n, y = 64 + n % 7, z = 29000 - n}; heads[n] = n % 4 end
+        op.state = 'built'; op.writes = 'all'; op.road = {centerline = line, headings = heads, write_count = 900}
+    end
+    for i = 1, 4 do make(store, '+x:1:2', 'failed', 'none') end
+    assert(store:save(SID))
+    assert(#assert(store:doc(SID)).operations == 8)
 end)
 
 print('ok - '..count..' outward store tests')

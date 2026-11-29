@@ -182,8 +182,8 @@ test('adoption is explicit, idempotent and keeps the outward reservation', funct
     assert(h.growth_store:entry(road.segments[1]).road_id == road_id)
     local started, err = h.outward:start({settlement_id = SID, exit_id = EAST, requester = 'alice', policy = {version = 1},
         candidates = {{x = 48, z = 0}}})
-    assert(not started and err.code == 'already_reserved' and err.scope == 'settlement')
-    assert(h.outward:eligibility(SID, '+z:10:10') == 'reserved')
+    assert(not started and err.code == 'already_reserved' and err.scope == 'exit')
+    assert(h.outward:eligibility(SID, EAST) == 'reserved' and h.outward:eligibility(SID, '+z:10:10') == 'open')
     h.restart()
     assert(h.road(road_id).state == 'open' and h.growth:adopt(status.op_id, 'admin') == road_id)
     assert(h.growth:status(road_id).source.exit_id == EAST)

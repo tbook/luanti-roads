@@ -102,10 +102,66 @@ end
 -- follows the settlement id. Exit-scoped states never reach this table: the
 -- settlement-level query does not report them (they surface as no_usable_exit).
 local BLOCKED_REASON = {
-    reserved = "already has a built outward road",
+    reserved = "is reserved for outward roads",
     active = "already has an outward road in progress",
     unreadable = "has an unreadable outward record and is not usable",
 }
+
+-- Towns publishes no major/minor flag on an exit, only its provenance
+-- (`source`; see towns/docs/roads_integration.md). Roads derives "major gate"
+-- from it here and nowhere else: a gatehouse approach or an unwalled town's
+-- street ramp is major; a postern or a bare wall opening is minor. Revise this
+-- table to change which exits receive outward roads.
+local MAJOR_SOURCES = {wall_gatehouse = true, street = true}
+function policy.is_major_exit(source)
+    return MAJOR_SOURCES[source] == true
+end
+
+-- The exits of one settlement that an outward road may start from, in stable
+-- exit-id order. Pure and read-only; nothing is started or reserved.
+-- input = {settlement = record, exit(settlement, exit_id) -> descriptor | nil,
+--   err, eligibility(settlement_id, exit_id) -> state, detail}
+-- Returns {eligible = {{exit_id, descriptor}...}, skipped = {{settlement_id,
+-- exit_id, state, reason?, source?}...}, published = n}. skipped states:
+-- "unsupported" (Towns or the connector cannot use the exit), "minor" (not a
+-- major gate), or the service's own state ("reserved", "active", "claimed",
+-- "unreadable", ...). A built, partial or uncertain road on one exit only
+-- skips that exit.
+function policy.exits(input)
+    if type(input) ~= "table" or type(input.settlement) ~= "table" or type(input.settlement.id) ~= "string"
+        or type(input.exit) ~= "function" or type(input.eligibility) ~= "function" then
+        return err("invalid_request", "a settlement, exit lookup and eligibility lookup are required")
+    end
+    local settlement = input.settlement
+    local ids, seen = {}, {}
+    for _, e in ipairs(settlement.exits or {}) do
+        if type(e) == "table" and type(e.id) == "string" and not seen[e.id] then
+            seen[e.id] = true; ids[#ids + 1] = e.id
+        end
+    end
+    table.sort(ids)
+    local result = {eligible = {}, skipped = {}, published = #ids}
+    for _, id in ipairs(ids) do
+        local desc, why = input.exit(settlement, id)
+        if not desc then
+            result.skipped[#result.skipped + 1] = {settlement_id = settlement.id, exit_id = id,
+                state = "unsupported", reason = type(why) == "table" and why.reason or nil}
+        elseif not policy.is_major_exit(desc.source) then
+            result.skipped[#result.skipped + 1] = {settlement_id = settlement.id, exit_id = id,
+                state = "minor", source = desc.source, reason = "not a major gate, source " .. tostring(desc.source)}
+        else
+            local state, detail = input.eligibility(settlement.id, id)
+            if state == "open" then
+                result.eligible[#result.eligible + 1] = {exit_id = id, descriptor = desc}
+            else
+                result.skipped[#result.skipped + 1] = {settlement_id = settlement.id, exit_id = id,
+                    state = tostring(state), source = desc.source,
+                    op_state = type(detail) == "table" and detail.state or nil}
+            end
+        end
+    end
+    return result
+end
 
 local function by_identity(a, b)
     if a.d2 ~= b.d2 then return a.d2 < b.d2 end
@@ -186,37 +242,19 @@ function policy.select(input)
     local chosen, descriptor, exit_id, skipped, no_exits
     skipped, no_exits = {}, {}
     for _, entry in ipairs(open) do
-        local exit_ids = {}
-        for _, e in ipairs(entry.record.exits or {}) do
-            if type(e) == "table" and type(e.id) == "string" then exit_ids[#exit_ids + 1] = e.id end
-        end
-        if #exit_ids == 0 then
+        local listed = policy.exits({settlement = entry.record, exit = input.exit, eligibility = input.eligibility})
+        if listed.published == 0 then
             no_exits[#no_exits + 1] = {settlement_id = entry.id, reason = "has no published exits"}
         end
-        table.sort(exit_ids)
-        local seen_exit = {}
-        for _, id in ipairs(exit_ids) do
-            if not seen_exit[id] then
-                seen_exit[id] = true
-                local desc, why = input.exit(entry.record, id)
-                if desc then
-                    local state = input.eligibility(entry.id, id)
-                    if state == "open" then
-                        chosen, descriptor, exit_id = entry, desc, id
-                        break
-                    end
-                    skipped[#skipped + 1] = {settlement_id = entry.id, exit_id = id, state = tostring(state)}
-                else
-                    skipped[#skipped + 1] = {settlement_id = entry.id, exit_id = id,
-                        state = "unsupported", reason = type(why) == "table" and why.reason or nil}
-                end
-            end
+        for _, item in ipairs(listed.skipped) do skipped[#skipped + 1] = item end
+        if listed.eligible[1] then
+            chosen, descriptor, exit_id = entry, listed.eligible[1].descriptor, listed.eligible[1].exit_id
+            break
         end
-        if chosen then break end
     end
     if not chosen then
         return err("no_usable_exit", "no open settlement within " .. policy.RADIUS
-            .. " nodes has a usable exit: " .. #open .. " open settlement(s) checked",
+            .. " nodes has an eligible major gate: " .. #open .. " open settlement(s) checked",
             {settlement_id = open[1].id, skipped = skipped, no_exits = no_exits,
                 blocked = blocked, considered = #ranked})
     end

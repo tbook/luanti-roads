@@ -266,15 +266,15 @@ test('a request completes: durable intent precedes construction, then the settle
     local status = h.latest()
     assert(status.state == 'built' and status.writes == 'all' and not status.active and status.build.writes == 2)
     assert(status.requester == 'alice' and h.notices[#h.notices].summary.state == 'built')
-    -- Reserved for the whole settlement, in this session and after restart.
-    for _, exit_id in ipairs({EAST, NORTH}) do
-        local r, e = h.service:start(h.request({exit_id = exit_id}))
-        assert(not r and e.code == 'already_reserved' and e.scope == 'settlement', exit_id)
-    end
-    assert(h.service:eligibility(SID, NORTH) == 'reserved')
+    -- The built gate is reserved, in this session and after restart; other gates stay eligible.
+    local r, e = h.service:start(h.request({exit_id = EAST}))
+    assert(not r and e.code == 'already_reserved' and e.scope == 'exit' and e.state == 'built' and e.reason:find('exit already has a built'))
+    assert(h.service:eligibility(SID, EAST) == 'reserved' and h.service:eligibility(SID, NORTH) == 'open')
+    assert(h.service:eligibility(SID) == 'open')
     local sets = h.storage.sets
     local summary = h.restart(); assert(summary.settlements == 1 and summary.converted == 0)
-    local r, e = h.service:start(h.request({exit_id = NORTH})); assert(not r and e.code == 'already_reserved')
+    r, e = h.service:start(h.request({exit_id = EAST})); assert(not r and e.code == 'already_reserved' and e.scope == 'exit')
+    assert(h.service:eligibility(SID, NORTH) == 'open')
     h.run(); assert(#h.builds == 1 and h.storage.sets == sets and h.latest().state == 'built')
     assert(h.latest().road.terminal_heading == 2)
 end)
@@ -530,7 +530,7 @@ test('storage failure after a successful build keeps the exit reserved now and a
     local s = h.latest()
     assert(s.state == 'built' and s.writes == 'all' and s.persisted == false and h.controller.active == nil)
     assert(h.logs[#h.logs]:find('cannot save'))
-    local r, e = h.service:start(h.request({exit_id = NORTH})); assert(not r and e.code == 'already_reserved')
+    local r, e = h.service:start(h.request({exit_id = EAST})); assert(not r and e.code == 'already_reserved')
     -- The disk still says "building": restart sees possibly written work and reserves the exit.
     h.storage.fail_set = nil
     local summary = h.restart(); assert(summary.converted == 1)
@@ -549,12 +549,35 @@ test('a partial build reserves only its own exit; other exits still build, once'
     local r, e = h.service:start(h.request({exit_id = EAST})); assert(not r and e.code == 'already_reserved' and e.scope == 'exit')
     assert(h.service:eligibility(SID, EAST) == 'reserved' and h.service:eligibility(SID, NORTH) == 'open')
     for _ = 1, 2 do h.restart(); r, e = h.service:start(h.request({exit_id = EAST})); assert(not r and e.code == 'already_reserved') end
-    -- Another exit proceeds and, once built, reserves the whole settlement.
+    -- Another exit proceeds and, once built, reserves only itself; both exits then stay protected.
     h.build = nil
     to_build(h, {exit_id = NORTH})
     h.build.done(nil, {writes = 2})
     assert(h.latest().state == 'built')
-    r, e = h.service:start(h.request({exit_id = NORTH})); assert(not r and e.scope == 'settlement')
+    r, e = h.service:start(h.request({exit_id = NORTH})); assert(not r and e.scope == 'exit' and e.state == 'built')
+    r, e = h.service:start(h.request({exit_id = EAST})); assert(not r and e.scope == 'exit')
+end)
+
+test('a zero-write failure on one gate leaves every gate eligible; a built gate leaves the others eligible', function()
+    local h = harness()
+    to_build(h)
+    h.build.done({code = 'stale_plan', reason = 'x'})
+    assert(h.latest().state == 'failed' and h.latest().writes == 'none')
+    assert(h.service:eligibility(SID, EAST) == 'open' and h.service:eligibility(SID, NORTH) == 'open')
+    h.build = nil
+    to_build(h, {exit_id = NORTH})
+    h.build.done(nil, {writes = 2})
+    assert(h.latest().state == 'built' and h.latest().exit_id == NORTH)
+    assert(h.service:eligibility(SID, NORTH) == 'reserved' and h.service:eligibility(SID, EAST) == 'open')
+    -- The failed gate can be retried after a restart and builds once.
+    h.restart()
+    h.build = nil
+    to_build(h, {exit_id = EAST})
+    h.build.done(nil, {writes = 2})
+    assert(h.latest().state == 'built' and h.latest().exit_id == EAST)
+    for _, exit_id in ipairs({EAST, NORTH}) do
+        local r, e = h.service:start(h.request({exit_id = exit_id})); assert(not r and e.code == 'already_reserved', exit_id)
+    end
 end)
 
 test('unknown builder failures are treated as possibly written; known zero-write failures are not', function()
@@ -579,7 +602,7 @@ test('restart from every persisted state is conservative and never replays const
         {'planning', 'none', 'open', 'open'}, {'failed', 'none', 'open', 'open'}, {'cancelled', 'none', 'open', 'open'},
         {'interrupted', 'none', 'open', 'open'}, {'interrupted', 'unknown', 'reserved', 'open'},
         {'building', 'unknown', 'reserved', 'open'}, {'partial', 'some', 'reserved', 'open'},
-        {'built', 'all', 'reserved', 'reserved'},
+        {'built', 'all', 'reserved', 'open'},
     }
     for _, case in ipairs(expectations) do
         local h = harness({storage = fx.storage({[key] = doc_with(case[1], case[2])})})

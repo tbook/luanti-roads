@@ -22,12 +22,14 @@ local function copy(value)
     return result
 end
 
--- Scope of the reservation an operation holds, or nil. A built road reserves
--- the whole settlement (at most one successful road each). A partial road, or
--- an operation that may have written, reserves only its own exit.
+-- Scope of the reservation an operation holds, or nil. Every reservation is
+-- scoped to the operation's own exit: a built road, a partial road, or an
+-- operation that may have written. Records stored before per-exit eligibility
+-- (when a built road reserved the whole settlement) keep their exit reserved
+-- and no longer block the settlement's other exits. Only an unreadable
+-- document reserves the whole settlement (see eligibility).
 local function reservation(op)
-    if op.state == "built" then return "settlement" end
-    if op.state == "partial" or op.state == "building" then return "exit" end
+    if op.state == "built" or op.state == "partial" or op.state == "building" then return "exit" end
     if op.state == "interrupted" and op.writes ~= "none" then return "exit" end
     return nil
 end
@@ -144,7 +146,8 @@ function store.new(options)
     end
 
     -- 'open' | 'reserved' | 'unreadable', detail. exit_id may be nil to ask
-    -- only about settlement-wide reservations.
+    -- only about settlement-wide blocks (an unreadable document); exit
+    -- reservations are then not reported.
     function self:eligibility(settlement_id, exit_id)
         local entry = load(settlement_id)
         if entry.unreadable then return "unreadable", {scope = "settlement", reason = entry.unreadable} end

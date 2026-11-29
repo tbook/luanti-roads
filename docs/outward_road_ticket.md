@@ -73,7 +73,8 @@ Do not claim support for older/manual towns without an explicit published record
 ## Exit and destination selection
 
 - Choose one eligible unused exit in a stable order. This milestone permits at
-  most one successfully built outward road per settlement.
+  most one successfully built outward road per settlement. (Superseded by #41:
+  one per usable major gate; see `roads_outward.md`.)
 - Generate a bounded, ordered set of target candidates using a local seeded
   generator derived from world seed, settlement ID, exit ID, and policy version.
   Never use or alter shared global random state. Persist the chosen inputs.

@@ -122,7 +122,8 @@ local function failure(e)
     end
     for _,s in ipairs(type(e.skipped)=="table" and e.skipped or {}) do
         text=text..(s.settlement_id and (" Settlement "..tostring(s.settlement_id).." exit ") or " Exit ")
-            ..tostring(s.exit_id).." is "..tostring(s.state)..(s.reason and (" ("..s.reason..")") or "").."."
+            ..tostring(s.exit_id).." is "..tostring(s.state)
+            ..((s.reason or s.op_state) and (" ("..tostring(s.reason or ("outward road "..tostring(s.op_state)))..")") or "").."."
     end
     for _,s in ipairs(type(e.no_exits)=="table" and e.no_exits or {}) do
         text=text.." Settlement "..tostring(s.settlement_id).." "..tostring(s.reason or "has no usable exits").."."
@@ -444,7 +445,7 @@ function commands.register(engine,controller,surface,world_config,preview_render
     if outward then
         -- Explicit trigger only: this may generate terrain and builds one road
         -- automatically. There are no endpoint or build steps.
-        register("roads_outward","Automatically build one outward road from a completed Towns settlement. This may generate terrain and automatically builds a road; no endpoint selection or build step is needed.",function(name)
+        register("roads_outward","Automatically build one outward road from the next unbuilt major gate of a completed Towns settlement; repeat for further gates. This may generate terrain and automatically builds a road; no endpoint selection or build step is needed.",function(name)
             local feet,err=player(name); if not feet then return false,err end
             local service=outward.service
             local active=service:status()

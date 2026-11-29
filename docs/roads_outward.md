@@ -18,7 +18,9 @@ in `../towns/docs/roads_integration.md` (`towns_api` version 1).
 - Takes no arguments. Its help text says that it **may generate terrain and
   automatically builds a road**. No endpoint selection and no build step are
   needed.
-- Runs at most one road per explicit invocation. Nothing starts at server start
+- Runs at most one road per explicit invocation. Repeating it builds the next
+  eligible **major gate** (see section 2); a gate that already has a built,
+  partial or uncertain road is never built again. Nothing starts at server start
   or when a town completes.
 
 Related commands, extended for outward work:
@@ -42,12 +44,20 @@ and never touches the service lifecycle.
    `towns_api.settlements` within **512 horizontal nodes** of the requester (by
    the adapter's `nearby`, which returns at most 32). They are considered
    nearest first, with ties broken by settlement id. Settlements that are
-   `reserved` (a built road), `unreadable`, or `active` are skipped and reported.
-   Among open settlements, the nearest one with a usable exit is chosen.
-2. **Exit.** Open settlements' exits are considered in id order. The first one
+   `unreadable` or `active` are skipped and reported; a built road no longer
+   blocks a settlement. Among open settlements, the nearest one with an
+   eligible major gate is chosen.
+2. **Exit.** Open settlements' exits are considered in id order. Towns publishes
+   no major/minor flag, so Roads derives "major gate" from the exit's published
+   `source` (`policy.is_major_exit`): `wall_gatehouse` and `street` are major;
+   `wall_postern` and `wall_opening` are minor and skipped. The first major exit
    that normalizes (`towns_adapter.exit`) and is `open` for the service is
-   chosen. Partial, interrupted or uncertain exits, and unsupported exits, are
-   skipped and reported. If no exit is usable, selection continues to the next
+   chosen, so successive requests walk through the gates in id order. Minor,
+   built, partial, interrupted or uncertain exits, and unsupported exits, are
+   skipped and reported with the reason. No exit is invented, and four cardinal
+   gates are not required. `policy.exits({settlement, exit, eligibility})`
+   returns the eligible major exits and the skipped ones with reasons without
+   starting anything; later automation can call it per settlement. If no exit is usable, selection continues to the next
    open settlement. If none has a usable exit, the command reports
    `no_usable_exit` with the checked settlement and exit reasons, including
    settlements with no published exits.
@@ -227,9 +237,11 @@ trial has passed.
 
 **Repeat and restart**
 
-9. Run `/roads_outward` again on the same settlement. It must be refused with
-   `no_eligible_settlement`, naming the settlement and why it was skipped (for
-   example, that it already has a built outward road). Record the reply.
+9. Run `/roads_outward` again on the same settlement. It must start a road
+   from the next major gate, not the one already built. Once every major gate
+   has a road it must be refused with `no_usable_exit`, naming each gate and why
+   it was skipped (for example `reserved (outward road built)` or `minor`).
+   Record the replies.
 10. Restart the server during `surveying` or `building`. After restart,
     `/roads_status` must show the operation as interrupted (with writes
     `none` or `unknown`) and must not replay the build. Record the state. A
@@ -279,8 +291,9 @@ run in the engine.
   confirmed the repeat check. That run used the wording from before the
   per-reason presentation change, so the new wording has not been seen in the
   engine.
-- The other published exits got no road, by design: one successful road per
-  settlement.
+- The other published exits got no road in that run, by design at the time: one
+  successful road per settlement. Since #41 each usable major gate may get one
+  road; this has not been run in the engine.
 
 **Not run in the engine (unit tests only):**
 
