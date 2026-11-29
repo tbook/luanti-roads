@@ -579,7 +579,7 @@ test('towns first seen during or after manual or growth jobs wait for a nearby p
     w.run(30)
     local found
     for _, e in ipairs(w.auto:status().pending_list) do if e.settlement_id == 'auto:6:0' then found = e end end
-    assert(not found or not found.chained)
+    assert(found and not found.chained, 'a town seen long after the last job is accepted unchained')
 end)
 
 test('blocked gates wait and retry; they are not reported complete', function()
