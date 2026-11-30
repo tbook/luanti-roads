@@ -139,13 +139,17 @@ test('a landing that cannot sit on the start lattice is rejected and growth fall
     local h = w.h
     local road_id = w.adopt()
     local s, e = west_town(w, 'flat', 2)
-    -- Raise every lattice node of the landing window by one: no flat natural landing remains.
+    -- Raise every lattice node of the landing window by two (one is now tolerated as cut and a
+    -- seam step): no usable natural landing remains.
     for _, x in ipairs({104, 108, 112}) do
-        for _, z in ipairs({-8, -4, 0, 4, 8}) do h.set(x, 1, z, {name = 'mcl_core:obsidian', param2 = 0}) end
+        for _, z in ipairs({-8, -4, 0, 4, 8}) do
+            h.set(x, 1, z, {name = 'mcl_core:obsidian', param2 = 0})
+            h.set(x, 2, z, {name = 'mcl_core:obsidian', param2 = 0})
+        end
     end
     assert(h.run_cycle(road_id))
     local attempt, road = last_attempt(h, road_id)
-    assert(attempt.targets[1].outcome == 'invalid_endpoint' and attempt.targets[1].reason:find('lattice%-compatible'),
+    assert(attempt.targets[1].outcome == 'invalid_endpoint' and attempt.targets[1].reason:find('no natural landing fits'),
         tostring(attempt.targets[1].outcome)..' '..tostring(attempt.targets[1].reason))
     assert(road.connected == nil and claim_of(h, s, e) == nil and attempt.targets[2].kind == 'fallback')
 end)
@@ -544,6 +548,75 @@ test('verification rejects a broken road, a changed exit and a wrong final headi
     plan.request.goal_attachment.headings = headings
     assert(not ok and err.reason:find('final heading'))
     assert(fx.connectors.verify_arrival(plan, env))
+end)
+
+test('a graded arrival over one cut and one fill column is built, verified and attached', function()
+    local w = fx.setup()
+    local h = w.h
+    local road_id = w.adopt()
+    local s, e = west_town(w, 'flat', 2)
+    -- Natural ground is one node high in a seam-strip column (cut) and one node low in a landing-cap column (fill).
+    local cut, fill = {x = 114, z = 0}, {x = 111, z = 1}
+    h.set(cut.x, 1, cut.z, {name = fx.fixture.STONE, param2 = 0})
+    h.set(fill.x, 0, fill.z, {name = 'air', param2 = 0})
+    local captured
+    local real = h.attachments.town
+    h.attachments.town = {resolve = function(self, d, ctx)
+        local resolved, err = real:resolve(d, ctx)
+        if resolved and resolved.verify then
+            local verify = resolved.verify
+            resolved.verify = function(a, result) captured = result; return verify(a, result) end
+        end
+        return resolved, err
+    end}
+    assert(h.run_cycle(road_id))
+    local attempt, road = last_attempt(h, road_id)
+    assert(road.state == 'connected' and captured, tostring(road.stop and road.stop.reason)..' '..tostring(attempt.targets[1] and attempt.targets[1].reason))
+    local c = captured.plan.endpoints.goal.connector
+    local columns = {}
+    for _, p in ipairs(c.transition.surfaces) do columns[p.x..':'..p.z] = p end
+    assert(columns[cut.x..':'..cut.z] and columns[fill.x..':'..fill.z], 'the graded columns are part of the transition')
+    local function name(x, y, z) return h.access.get_node({x = x, y = y, z = z}).name end
+    assert(name(cut.x, 0, cut.z) == 'mcl_core:cobble' and name(cut.x, 1, cut.z) == 'air', 'cut column cleared')
+    assert(name(fill.x, 0, fill.z) == 'mcl_core:cobble' and name(fill.x, -1, fill.z) == fx.fixture.STONE, 'fill column laid')
+    -- The finished world verifies, and it stops verifying when a graded column is broken.
+    local env = {access = w.access, load = function() end, classify = surface.classify, has_timer = function() return false end,
+        raster = fx.raster, owner = 'roads:growth'}
+    assert(fx.connectors.verify_arrival(captured.plan, env))
+    h.set(cut.x, 1, cut.z, {name = fx.fixture.STONE, param2 = 0})
+    local ok, err = fx.connectors.verify_arrival(captured.plan, env)
+    assert(not ok and err.code == 'attachment_unverified' and err.reason:find('three clear nodes'), tostring(err and err.reason))
+    h.set(cut.x, 1, cut.z, {name = 'air', param2 = 0})
+    assert(fx.connectors.verify_arrival(captured.plan, env))
+    assert(claim_of(h, s, e).state ~= nil)
+end)
+
+test('a full-block drop from the exit to the landing is built and verified as a seam step', function()
+    local w = fx.setup()
+    local h = w.h
+    local road_id = w.adopt()
+    local s, e = west_town(w, 'flat', 2)
+    -- The ground past the exit's seam row is one node lower than the exit's last surface.
+    for x = 100, 114 do for z = -12, 12 do h.set(x, 0, z, {name = 'air', param2 = 0}) end end
+    local captured
+    local real = h.attachments.town
+    h.attachments.town = {resolve = function(self, d, ctx)
+        local resolved, err = real:resolve(d, ctx)
+        if resolved and resolved.verify then
+            local verify = resolved.verify
+            resolved.verify = function(a, result) captured = result; return verify(a, result) end
+        end
+        return resolved, err
+    end}
+    assert(h.run_cycle(road_id))
+    local attempt, road = last_attempt(h, road_id)
+    assert(road.state == 'connected' and captured, tostring(road.stop and road.stop.reason)..' '..tostring(attempt.targets[1] and attempt.targets[1].reason))
+    local c = captured.plan.endpoints.goal.connector
+    assert(c.landing.y == -1 and c.path[#c.path].y == 0.5)
+    local env = {access = w.access, load = function() end, classify = surface.classify, has_timer = function() return false end,
+        raster = fx.raster, owner = 'roads:growth'}
+    assert(fx.connectors.verify_arrival(captured.plan, env))
+    assert(claim_of(h, s, e).state ~= nil)
 end)
 
 test('a builder interrupted during a final attachment leaves an uncertain road whose attachment can be inspected, never repaired', function()

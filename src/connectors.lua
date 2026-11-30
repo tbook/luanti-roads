@@ -179,13 +179,19 @@ local function inspect_direction(terrain,read,feet,selection,d,classify,access)
         rows=rows,last_height=previous,selection=selection,min=min,max=max,lateral=lateral}
 end
 
--- Transition columns are deliberately flat: a full-block-only seam cannot
--- safely bridge a half-height slope without introducing new shaped nodes.
+-- The transition surface is flat at the landing height, but the natural ground
+-- under it need not be: each pad column may be cut or filled by one node (the
+-- road planner's own earthwork step), and the seam may step by one full block
+-- from the exit's last surface. Graded Towns exits stop grading where they
+-- meet terrain, so terrain that keeps sloping past the seam has no flat pad at
+-- the exit's height. Anything larger fails closed.
+local MAX_SEAM_STEP=1.0
+local MAX_PAD_EARTHWORK=1
 local function transition(terrain,c,landing)
     local d,t=c.direction,c.lateral
     local along=(landing.x-c.selection.x)*d.x+(landing.z-c.selection.z)*d.z
     if along<c.rows+1 or along>c.rows+8 then return nil end
-    if math.abs(c.last_height-(landing.y+0.5))>0.5 then return nil end
+    if math.abs(c.last_height-(landing.y+0.5))>MAX_SEAM_STEP then return nil end
     local surfaces,seen,walking={}, {},{}
     local function add(x,z)
         local key=x..':'..z
@@ -208,7 +214,7 @@ local function transition(terrain,c,landing)
     local writes,expectations={},{}
     for _,p in ipairs(surfaces) do
         local col=terrain.get_column(p.x,p.z)
-        if type(col)~='table' or col.status~='ok' or col.ground_y~=p.y then return nil end
+        if type(col)~='table' or col.status~='ok' or math.abs(col.ground_y-p.y)>MAX_PAD_EARTHWORK then return nil end
         for y=p.y-1,p.y+3 do
             local e=col.band[y-col.ground_y]
             if not e or (e.kind~='natural' and e.kind~='air' and e.kind~='replaceable')
@@ -263,6 +269,19 @@ local function landing_options(terrain,c,anchor)
         end
     end
     return result
+end
+
+-- Why an exit has no landing at all, with the height it needs and the ground
+-- the seam row actually offers, so a sloped site can be diagnosed from the text.
+local function no_landing(terrain,c)
+    local heights={}
+    for off=c.min,c.max do
+        local col=terrain.get_column(c.selection.x+c.rows*c.direction.x+off*c.lateral.x,
+            c.selection.z+c.rows*c.direction.z+off*c.lateral.z)
+        heights[#heights+1]=type(col)=='table' and col.status=='ok' and tostring(col.ground_y) or '?'
+    end
+    return fail(('no natural landing fits the exit: it ends at surface height %s (landing ground y %s); seam row ground heights %s'):format(
+        tostring(c.last_height),tostring(c.last_height-0.5),table.concat(heights,',')),c.selection)
 end
 
 local function make_endpoint(feet,c,option,extra)
@@ -417,6 +436,7 @@ function connectors.exit_endpoints(terrain,desc,target,access,load,surface,edges
     local origin={origin='published_exit',offsets={min=c.min,max=c.max},
         exit={api_version=desc.api_version,settlement_id=desc.settlement_id,exit_id=desc.exit_id,source=desc.source}}
     for _,o in ipairs(landing_options(terrain,c)) do starts[#starts+1]=make_endpoint(feet,c,o,origin) end
+    if #starts==0 then return no_landing(terrain,c) end
     local matches,reason,position=match_pairs(terrain,starts,function(start)
         local x=start.resolved.x+4*round((goal_feet.x-start.resolved.x)/4)
         local z=start.resolved.z+4*round((goal_feet.z-start.resolved.z)/4)
@@ -496,7 +516,7 @@ function connectors.exit_goal(terrain,desc,start,access,load,surface,edges)
         exit={api_version=desc.api_version,settlement_id=desc.settlement_id,exit_id=desc.exit_id,source=desc.source,kind=desc.kind}}
     local headings=connectors.arrival_headings(desc.direction)
     local options=landing_options(terrain,c,start)
-    if #options==0 then return fail('no lattice-compatible natural connector landing',c.selection) end
+    if #options==0 then return no_landing(terrain,c) end
     local reason,position='no supported landing fits',c.selection
     for _,option in ipairs(options) do
         local inside=inside_any(desc.footprint,option.landing.x,option.landing.z)
@@ -622,7 +642,8 @@ function connectors.verify_arrival(plan,env)
     end
     for i=#c.path,1,-1 do
         local p=c.path[i]
-        stepped,err=step(p.x,p.y,p.z,0.5,1.5626,'the exit is not a connected walking path')
+        -- The first sample is the one crossing the seam, which may be a full block.
+        stepped,err=step(p.x,p.y,p.z,i==#c.path and 1 or 0.5,1.5626,'the exit is not a connected walking path')
         if not stepped then return nil,err end
     end
     return true

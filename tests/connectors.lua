@@ -285,4 +285,142 @@ test('published exit targets are bounded and kept outside the source footprint',
     end)
     assert(not p and err.code=='invalid_endpoint')
 end)
+
+-- Graded exits from the first engine playtest (issue #69): terrain keeps
+-- sloping past the seam instead of providing a flat pad at the exit height.
+local tall={min_x=-48,max_x=47,min_y=-8,max_y=48,min_z=-48,max_z=47}
+local function sloped(spec,mutate,target_mutate)
+    local access,overrides,desc,target=fixture.exit(spec.direction,nil,spec.width,spec.opts)
+    if mutate then mutate(access,overrides,desc) end
+    local terrain=assert(surface.inspect(tall,'roads:outward',access))
+    if target_mutate then target_mutate(target) end
+    local result,err=connectors.exit_endpoints(terrain,desc,target,access,function() end,surface,edges)
+    return result,err,terrain,desc,target,access
+end
+local function with_ground(spec,ground,profile)
+    local opts={profile=profile or spec.opts.profile,ground=ground}
+    return {direction=spec.direction,width=spec.width,opts=opts}
+end
+local function offset_ground(spec,n0,l0,delta)
+    local base=spec.opts.ground
+    return function(n,l) return base(n,l)+((n==n0 and l==l0) and delta or 0) end
+end
+local function world_of(spec,n,l)
+    local d=spec.direction
+    return n*d.x+l*-d.z,n*d.z+l*d.x
+end
+local function surface_columns(c)
+    local columns={}
+    for _,p in ipairs(c.transition.surfaces) do columns[p.x..':'..p.z]=p end
+    return columns
+end
+-- Count transition columns whose natural ground is above (cut) or below (fill) the flat surface.
+local function earthwork(terrain,c)
+    local cut,fill=0,0
+    for _,p in ipairs(c.transition.surfaces) do
+        local g=terrain.get_column(p.x,p.z).ground_y
+        assert(math.abs(g-p.y)<=1 and p.y==c.landing.y)
+        if g>p.y then cut=cut+1 elseif g<p.y then fill=fill+1 end
+    end
+    return cut,fill
+end
+test('graded exits whose terrain keeps sloping resolve to flat landings with one-node earthwork',function()
+    for name,spec in pairs({continues=fixture.slope_continues,across=fixture.slope_across}) do
+        local p,err,terrain,desc=sloped(spec)
+        assert(p,name..': '..(err and err.reason or '?'))
+        local c=p.start.connector
+        assert(c.origin=='published_exit' and c.width==spec.width and c.landing.y==p.start.resolved.y)
+        local cut,fill=earthwork(terrain,c)
+        assert(cut+fill>0,name..' needs earthwork')
+        -- Every written pad node is air above or road at the landing height; fill columns are never written deeper.
+        for _,w in ipairs(c.transition.writes) do
+            assert((w.kind=='road' and w.y==c.landing.y) or (w.kind=='air' and w.y>c.landing.y),name)
+        end
+        -- The planner enters the landing and the composer renders the cap and transition.
+        local search=assert(planner.new(terrain,{start=p.start.resolved,goal=p.goal.resolved,provenance=p},
+            {road_material='mcl_core:cobble'}))
+        local result=search:step({max_expansions=2000})
+        while result.status=='running' do result=search:step({max_expansions=2000}) end
+        assert(result.status=='succeeded',name..': '..tostring(result.error and result.error.reason))
+        local plan,why=plans.compose(terrain,result.route,{road_material='mcl_core:cobble'})
+        assert(plan,name..': '..tostring(why and why.reason)); assert(plan.version==2)
+    end
+end)
+test('graded exit with a cut and a fill column is built, with the cut cleared and the fill laid',function()
+    local build=dofile('src/build.lua')
+    -- Seam row 24 over a landing at 23 is a cut; a hollow in the landing cap is a fill.
+    local spec=fixture.slope_continues
+    spec=with_ground(spec,offset_ground(spec,7,3,-1))
+    local p,err,terrain,desc,_,access=sloped(spec)
+    assert(p,err and err.reason)
+    local c=p.start.connector
+    local cut,fill=earthwork(terrain,c); assert(cut>=1 and fill>=1,cut..','..fill)
+    local search=assert(planner.new(terrain,{start=p.start.resolved,goal=p.goal.resolved,provenance=p},
+        {road_material='mcl_core:cobble'}))
+    local result=search:step({max_expansions=2000})
+    while result.status=='running' do result=search:step({max_expansions=2000}) end
+    local plan=assert(plans.compose(terrain,result.route,{road_material='mcl_core:cobble'}))
+    local written,queue={},{}
+    local ops={now=function() return 0 end,after=function(_,fn) queue[#queue+1]=fn end,load=function() end,
+        classify=surface.classify,has_timer=function() return false end,access=access,
+        write=function(q,node) written[q.x..':'..q.y..':'..q.z]=node.name end}
+    local outcome
+    assert(build.new(plan,ops,function(e) outcome=e or 'ok' end))
+    while #queue>0 do table.remove(queue,1)() end
+    assert(outcome=='ok',type(outcome)=='table' and outcome.reason or tostring(outcome))
+    local saw_cut,saw_fill=false,false
+    for _,q in ipairs(c.transition.surfaces) do
+        local g=terrain.get_column(q.x,q.z).ground_y
+        assert(written[q.x..':'..q.y..':'..q.z]=='mcl_core:cobble' or g==q.y+1,q.x..','..q.z)
+        if g>q.y then
+            saw_cut=true; assert(written[q.x..':'..g..':'..q.z]=='air')
+        elseif g<q.y then
+            saw_fill=true; assert(written[q.x..':'..q.y..':'..q.z]=='mcl_core:cobble')
+        end
+    end
+    assert(saw_cut and saw_fill)
+    for _,n in ipairs(c.preserved) do assert(not written[n.x..':'..n.y..':'..n.z]) end
+end)
+test('graded exits still reject a column more than one node off, a larger seam step and unusable columns',function()
+    local function rejected(spec,mutate)
+        local p,err=sloped(spec,mutate)
+        assert(not p and err.code=='invalid_endpoint' and err.reason:find('no natural landing fits',1,true),
+            err and err.reason or 'accepted')
+    end
+    for _,spec in ipairs({fixture.slope_continues,fixture.slope_across}) do
+        local L=#spec.opts.profile
+        -- Every landing's strip crosses the seam row, so one column more than one node off the landing blocks them all.
+        for _,delta in ipairs({3,-3}) do
+            rejected(with_ground(spec,offset_ground(spec,L,1,delta)))
+        end
+        -- Unusable seam-row columns: water over the ground, an occupied structure column.
+        for _,name in ipairs({'mcl_core:water_source','mcl_chests:chest'}) do
+            rejected(spec,function(access)
+                local x,z=world_of(spec,L,1)
+                local get=access.get_node
+                local top=spec.opts.ground(L,1)
+                access.get_node=function(q)
+                    if q.x==x and q.z==z and q.y==top+1 then return {name=name,param2=0} end
+                    return get(q)
+                end
+            end)
+        end
+    end
+    for _,spec in ipairs({fixture.slope_continues,fixture.slope_across}) do
+        -- Unknown protection status in a seam-row column fails closed.
+        rejected(spec,function(access)
+            local x,z=world_of(spec,#spec.opts.profile,1)
+            access.is_protected=function(q) if q.x==x and q.z==z then return nil end return false end
+        end)
+    end
+    -- A seam step of one and a half blocks: a slab-ended exit (surface 25) over flat ground at 23.
+    local slab_end=with_ground(fixture.slope_continues,function() return 23 end,
+        {{y=26,name='mcl_stairs:slab_cobble',param2=0},{y=25,name='mcl_core:cobble',param2=0},
+         {y=25,name='mcl_core:cobble',param2=0},{y=25,name='mcl_stairs:slab_cobble',param2=0},
+         {y=25,name='mcl_stairs:slab_cobble',param2=0}})
+    rejected(slab_end)
+    -- Half a block lower at the seam resolves.
+    slab_end.opts.ground=function() return 24 end
+    assert(sloped(slab_end))
+end)
 print('ok - '..count..' connector inspection tests')
