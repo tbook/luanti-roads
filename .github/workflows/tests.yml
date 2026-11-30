@@ -20,4 +20,4 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes lua5.1
       - name: Run Lua tests
-        run: stdbuf -oL -eL lua5.1 tests/ci_memwrap.lua
+        run: stdbuf -oL -eL lua5.1 tests/run.lua

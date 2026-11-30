@@ -1,5 +1,18 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Run from the repository root: lua5.1 tests/run.lua
+-- Collect garbage after each top-level suite. Without this the Linux CI runner's
+-- incremental collector fell behind the heavy connector and growth suites and the
+-- process grew past 8 GB before the runner killed it; the suites themselves are fine.
+do
+    local run_suite, depth = dofile, 0
+    dofile = function(path, ...)
+        depth = depth + 1
+        local results = {run_suite(path, ...)}
+        depth = depth - 1
+        if depth == 0 then collectgarbage("collect") end
+        return unpack(results)
+    end
+end
 local raster = dofile("src/raster.lua")
 local edges = dofile("src/edges.lua")
 local terrain_fixture = dofile("tests/terrain.lua")
