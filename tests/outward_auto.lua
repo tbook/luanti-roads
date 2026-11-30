@@ -1,0 +1,633 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- Pure tests for automatic outward starts (#42). Towns, players, the clock,
+-- storage and the outward service are scripted; the real selection policy and
+-- the real Towns exit normalizer run.
+local auto = dofile('src/outward_auto.lua')
+local policy = dofile('src/outward_policy.lua')
+local adapter = dofile('src/towns_adapter.lua')
+local fixture = dofile('tests/towns_fixture.lua')
+local count = 0
+local function test(name, fn)
+    local ok, err = pcall(fn)
+    if not ok then error('outward auto '..name..': '..tostring(err)) end
+    count = count + 1
+end
+
+local normalizer = adapter.new(function() return nil end)
+local function copy(v)
+    if type(v) ~= 'table' then return v end
+    local r = {}; for k, x in pairs(v) do r[k] = copy(x) end; return r
+end
+
+-- A town at (cx, cz) with one major gate per entry of dirs (default four).
+local function exit_at(d, x, z, source)
+    local e = fixture.exit(d, 'flat', 2)
+    local dx, dz = x - e.columns[1].x, z - e.columns[1].z
+    for _, c in ipairs(e.columns) do c.x = c.x + dx; c.z = c.z + dz end
+    e.id = e.id:match('^(..)')..':'..e.columns[1].x..':'..e.columns[1].z
+    e.source = source or 'street'
+    return e
+end
+local function town(id, cx, cz, gates)
+    local half = 40
+    local exits = {}
+    for _, g in ipairs(gates or {'+x', '-x'}) do
+        if g == '+x' then exits[#exits+1] = exit_at({x=1, z=0}, cx + half + 10, cz)
+        elseif g == '-x' then exits[#exits+1] = exit_at({x=-1, z=0}, cx - half - 10, cz)
+        elseif g == '+z' then exits[#exits+1] = exit_at({x=0, z=1}, cx, cz + half + 10)
+        elseif g == 'minor' then exits[#exits+1] = exit_at({x=0, z=-1}, cx, cz - half - 10, 'wall_postern') end
+    end
+    local s = fixture.settlement(id, exits)
+    s.center = {x=cx, y=1, z=cz}
+    s.reservation = {min={x=cx-half, y=-10, z=cz-half}, max={x=cx+half, y=40, z=cz+half}}
+    s.core = {x1=cx-half, z1=cz-half, x2=cx+half, z2=cz+half}; s.structures = {}
+    return s
+end
+
+local function storage()
+    local s = {data = {}, sets = 0}
+    function s.get(key) return s.data[key] end
+    function s.set(key, value)
+        if s.fail then error('disk full') end
+        s.sets = s.sets + 1; s.data[key] = value
+    end
+    return s
+end
+local function serialize(v)
+    local function enc(x)
+        if type(x) == 'table' then
+            local parts = {}
+            for k, y in pairs(x) do parts[#parts+1] = '['..enc(k)..']='..enc(y) end
+            table.sort(parts)
+            return '{'..table.concat(parts, ',')..'}'
+        elseif type(x) == 'string' then return string.format('%q', x) end
+        return tostring(x)
+    end
+    return 'return '..enc(v)
+end
+local function deserialize(text)
+    local f = assert(loadstring(text)); setfenv(f, {}); return f()
+end
+
+-- World: clock, players, Towns registry, outward service and slot.
+local function world(options)
+    options = options or {}
+    local w = {t = 1000, players = {}, towns = {}, store = options.storage or storage(), ops = {}, busy = false,
+        started = {}, state = {}, fail_start = nil, active = nil, scans = 0, build = {}}
+    w.towns_api = {}
+    function w.towns_api:scan(pos, radius, limit)
+        w.scans = w.scans + 1
+        if w.unavailable then return nil, {code = 'towns_unavailable', reason = 'down'} end
+        local list = {}
+        for _, s in ipairs(w.towns) do
+            local d = math.sqrt((s.center.x - pos.x)^2 + (s.center.z - pos.z)^2)
+            if d <= radius then list[#list+1] = {d = d, s = copy(s)} end
+        end
+        table.sort(list, function(a, b) if a.d ~= b.d then return a.d < b.d end return a.s.id < b.s.id end)
+        local result = {}
+        for i, e in ipairs(list) do if i <= 32 then result[#result+1] = e.s end end
+        local returned = #result
+        for _ = 1, w.drop_malformed or 0 do result[#result] = nil end
+        return result, {truncation = 'none', returned = returned}
+    end
+    function w.towns_api:settlement(id)
+        for _, s in ipairs(w.towns) do if s.id == id then return copy(s) end end
+        return nil, {code = 'ineligible_settlement', status = 'not_found'}
+    end
+    function w.towns_api:exit(s, id) return normalizer:exit(s, id) end
+    local service = {}
+    function service:status(sid)
+        if sid == nil then return w.active and copy(w.active) or nil end
+        local op = w.state[sid]
+        return op and copy(op) or nil
+    end
+    function service:eligibility(sid, eid)
+        if w.active and w.active.settlement_id == sid then return 'active', {} end
+        if eid and w.claimed and w.claimed[sid..'/'..eid] then return 'claimed', {} end
+        local op = eid and w.build[sid..'/'..eid]
+        if op and (op.state == 'built' or op.state == 'partial') then return 'reserved', {state = op.state} end
+        return 'open'
+    end
+    function service:start(request)
+        if w.fail_start then return nil, {code = w.fail_start, reason = 'scripted'} end
+        if w.busy or w.active then return nil, {code = 'busy', reason = 'slot'} end
+        w.started[#w.started+1] = request
+        local op = {op_id = request.settlement_id..'/op'..#w.started, settlement_id = request.settlement_id,
+            exit_id = request.exit_id, state = 'planning', active = true}
+        w.active = op; w.state[request.settlement_id] = op
+        return {op_id = op.op_id, state = 'planning'}
+    end
+    w.service = service
+    -- Finish the active operation with a terminal state.
+    function w.finish(state, code)
+        local op = w.active
+        w.active = nil
+        op.state = state; op.active = false
+        if code then op.error = {code = code} end
+        w.build[op.settlement_id..'/'..op.exit_id] = op
+    end
+    function w.make(extra)
+        local o = {enabled = true, now = function() return w.t end, time = function() return w.t end,
+            storage = w.store, serialize = serialize, deserialize = deserialize,
+            connected = function()
+                local names = {}
+                for name in pairs(w.players) do names[#names+1] = name end
+                table.sort(names); return names
+            end,
+            sample = function(name) return w.players[name] end,
+            towns = w.towns_api, policy = policy, service = service,
+            slot_busy = function() return w.busy or w.active ~= nil end,
+            seed = function() return '4242' end}
+        for k, v in pairs(extra or {}) do o[k] = v end
+        local a = assert(auto.new(o))
+        w.auto = a
+        return a
+    end
+    -- Advance time and step until `seconds` have passed.
+    function w.run(seconds)
+        for _ = 1, seconds do w.t = w.t + 1; w.auto:step() end
+    end
+    return w
+end
+
+local function at(w, name, x, z) w.players[name] = {x = x, y = 10, z = z} end
+
+test('seeding does not backfill existing towns, however they are first met', function()
+    local w = world()
+    w.towns = {town('auto:0:0', 0, 0), town('auto:5:0', 300, 0)}
+    at(w, 'p', 0, 0)
+    w.make(); w.run(25)
+    local st = w.auto:status()
+    assert(st.enabled and st.seen == 2 and st.pending == 0 and #w.started == 0, 'seeded without roads')
+    -- A town far away that no poll has covered is baseline when first met, not new.
+    w.towns[#w.towns+1] = town('auto:90:0', 3000, 0)
+    at(w, 'p', 2900, 0)
+    w.run(25)
+    st = w.auto:status()
+    assert(st.seen == 3 and st.pending == 0 and #w.started == 0, 'unvisited existing town is baseline')
+    w.run(60)
+    assert(#w.started == 0)
+end)
+
+test('a town completing in observed land is new and builds every major gate sequentially', function()
+    local w = world()
+    w.towns = {town('auto:0:0', 0, 0)}
+    at(w, 'p', 0, 0)
+    w.make(); w.run(25)
+    w.towns[#w.towns+1] = town('auto:3:0', 200, 0, {'+x', '-x', '+z', 'minor'})
+    w.run(25)
+    local st = w.auto:status()
+    assert(st.accepted == 1 and st.pending == 1 or #w.started == 1, 'accepted')
+    w.run(3)
+    assert(#w.started == 1 and w.started[1].settlement_id == 'auto:3:0' and w.started[1].requester == 'roads:auto')
+    assert(#w.started[1].candidates >= 1)
+    local first = w.started[1].exit_id
+    -- Nothing else starts while the first operation holds the slot.
+    w.run(20)
+    assert(#w.started == 1)
+    w.finish('built')
+    w.run(3)
+    assert(#w.started == 2 and w.started[2].exit_id ~= first)
+    w.finish('built'); w.run(3)
+    assert(#w.started == 3)
+    w.finish('built'); w.run(5)
+    -- Three major gates built; the minor postern is never started and the entry is done.
+    assert(#w.started == 3, #w.started)
+    local seen_exit = {}
+    for _, r in ipairs(w.started) do
+        assert(not seen_exit[r.exit_id] and not r.exit_id:find('^%-z'), r.exit_id)
+        seen_exit[r.exit_id] = true
+    end
+    st = w.auto:status()
+    assert(st.pending == 0 and st.last.outcome == 'complete', tostring(st.last and st.last.outcome))
+end)
+
+test('partial and failed gates are not retried; the next gate still runs', function()
+    local w = world()
+    w.towns = {}
+    at(w, 'p', 0, 0)
+    w.make(); w.run(15)
+    w.towns[1] = town('auto:3:0', 200, 0, {'+x', '-x', '+z'})
+    w.run(40)
+    assert(#w.started == 1)
+    w.finish('failed', 'no_route')           -- zero writes: still "open" in the store, but already tried
+    w.run(3)
+    assert(#w.started == 2 and w.started[2].exit_id ~= w.started[1].exit_id)
+    w.finish('partial'); w.run(3)
+    assert(#w.started == 3)
+    w.finish('failed', 'survey_failed'); w.run(10)
+    assert(#w.started == 3, 'no blind retry of any tried gate')
+    assert(w.auto:status().pending == 0)
+end)
+
+test('restart keeps accepted work and never repeats a tried gate or re-queues a handled town', function()
+    local w = world()
+    w.towns = {}
+    at(w, 'p', 0, 0)
+    w.make(); w.run(15)
+    w.towns[1] = town('auto:3:0', 200, 0, {'+x', '-x'})
+    w.busy = true                                  -- the slot is taken, so the work stays pending
+    w.run(25)
+    assert(w.auto:status().pending == 1 and #w.started == 0)
+    -- Restart: fresh module, same storage, no player online yet.
+    w.players = {}
+    w.busy = false
+    w.make(); w.run(40)
+    assert(w.auto:status().pending == 1 and #w.started == 0, 'offline: nothing starts')
+    at(w, 'p', 150, 0)   -- accepted while the slot was busy, so it waits for a player within 128
+    w.run(5)
+    assert(#w.started == 1)
+    local first = w.started[1].exit_id
+    -- Restart in the middle of the operation: the interrupted gate is tried, not repeated.
+    w.active = nil; w.build['auto:3:0/'..first] = {state = 'partial'}
+    w.make(); w.run(5)
+    assert(#w.started == 2 and w.started[2].exit_id ~= first)
+    w.finish('built'); w.run(5)
+    assert(w.auto:status().pending == 0)
+    -- Another restart: the finished town is not queued again.
+    w.make(); w.run(60)
+    assert(#w.started == 2 and w.auto:status().pending == 0)
+end)
+
+test('duplicate observations of one completion queue it once', function()
+    local w = world()
+    w.towns = {}
+    at(w, 'a', 0, 0); at(w, 'b', 10, 10)
+    w.make(); w.run(15)
+    w.busy = true
+    w.towns[1] = town('auto:3:0', 150, 0)
+    w.run(60)
+    local st = w.auto:status()
+    assert(st.pending == 1 and st.accepted == 1)
+end)
+
+test('polling and the pending list are bounded', function()
+    local w = world()
+    w.towns = {}
+    for i = 1, 10 do at(w, 'p'..i, i, 0) end
+    w.make(); w.run(15)
+    local before = w.scans
+    w.run(10)
+    assert(w.scans - before <= 2 * 2, 'at most POLL_PLAYERS per round: '..(w.scans - before))
+    -- More new towns than the pending bound: the excess stays unseen, nothing is lost silently.
+    w.busy = true
+    for i = 1, auto.MAX_PENDING + 4 do w.towns[#w.towns+1] = town('auto:'..i..':0', 20 * i, 100) end
+    w.run(200)
+    local st = w.auto:status()
+    assert(st.pending == auto.MAX_PENDING and st.deferred_full > 0)
+    assert(st.seen == auto.MAX_PENDING, 'overflow towns are not marked seen')
+    -- When capacity returns they are accepted, not forgotten.
+    w.busy = false
+    for _ = 1, 40 do w.run(30); for _, s in ipairs(w.started) do end; if w.active then w.finish('built') end end
+    assert(w.auto:status().seen >= auto.MAX_PENDING + 1)
+end)
+
+test('disabled setting does nothing and drops coverage', function()
+    local w = world()
+    w.towns = {town('auto:0:0', 0, 0)}
+    at(w, 'p', 0, 0)
+    w.make(); w.run(25)
+    assert(w.auto:status().cells > 0)
+    w.make({enabled = false}); w.run(25)
+    local st = w.auto:status()
+    assert(not st.enabled and st.cells == 0 and #w.started == 0)
+    local scans = w.scans
+    w.towns[#w.towns+1] = town('auto:3:0', 100, 0)
+    w.run(60)
+    assert(w.scans == scans and #w.started == 0)
+    -- Re-enabled: the town completed while off is baseline, not new.
+    w.make(); w.run(30)
+    assert(w.auto:status().pending == 0 and #w.started == 0 and w.auto:status().seen == 2)
+end)
+
+test('administrative pause stops work and persists', function()
+    local w = world()
+    w.towns = {}
+    at(w, 'p', 0, 0)
+    w.make(); w.run(15)
+    assert(w.auto:set_paused(true))
+    w.towns[1] = town('auto:3:0', 100, 0)
+    w.run(40)
+    assert(not w.auto:status().enabled and w.auto:status().pending == 0 and #w.started == 0)
+    w.make()
+    assert(not w.auto:status().enabled and w.auto:status().paused)
+    assert(w.auto:set_paused(false))
+    w.run(30)
+    assert(w.auto:status().pending == 0 and #w.started == 0, 'a town completed while paused is baseline')
+end)
+
+test('no player online means no polling and no work', function()
+    local w = world()
+    w.towns = {town('auto:0:0', 0, 0)}
+    w.make(); w.run(60)
+    assert(w.scans == 0 and w.auto:status().seen == 0)
+end)
+
+test('road-caused towns wait for a player near the town', function()
+    local w = world()
+    w.towns = {town('auto:0:0', 0, 0, {'+x'})}
+    at(w, 'p', 0, 0)
+    w.make(); w.run(15)
+    w.towns[#w.towns+1] = town('auto:3:0', 200, 0, {'+x'})
+    w.run(25)
+    assert(#w.started == 1)
+    -- While the first operation runs, another town appears in observed land.
+    w.towns[#w.towns+1] = town('auto:4:0', 400, 0, {'+x'})
+    w.run(15)
+    w.finish('built')
+    w.run(10)
+    local st = w.auto:status()
+    assert(#w.started == 1 and st.pending == 1 and st.pending_list[1].chained, 'deferred, not started')
+    at(w, 'p', 300, 0)                           -- still 100 away from auto:4:0 -> within 128
+    w.run(5)
+    assert(#w.started == 2 and w.started[2].settlement_id == 'auto:4:0')
+end)
+
+test('towns outage fails closed and recovers', function()
+    local w = world()
+    w.towns = {}
+    at(w, 'p', 0, 0)
+    w.make(); w.run(15)
+    w.towns[1] = town('auto:3:0', 100, 0, {'+x'})
+    w.unavailable = true
+    w.run(60)
+    local st = w.auto:status()
+    assert(st.pending == 0 and st.poll_errors > 0 and st.last_error.code == 'towns_unavailable')
+    w.unavailable = false
+    w.run(25)
+    assert(w.auto:status().accepted == 1 and #w.started == 1)
+end)
+
+test('transient start failures back off and are bounded; refusals mark the gate tried', function()
+    local w = world()
+    w.towns = {}
+    at(w, 'p', 0, 0)
+    w.make(); w.run(15)
+    w.towns[1] = town('auto:3:0', 100, 0, {'+x', '-x'})
+    w.fail_start = 'storage_failed'
+    w.run(25)
+    assert(#w.started == 0 and w.auto:status().last_error.code == 'storage_failed')
+    w.run(auto.RETRY_DELAY * (auto.MAX_TRANSIENT + 3))
+    st = w.auto:status()
+    assert(st.pending == 0 and st.last.outcome == 'failed' and #w.started == 0)
+    -- A per-gate refusal keeps that gate tried, and the next gate is attempted.
+    local w2 = world()
+    w2.towns = {}
+    at(w2, 'p', 0, 0)
+    w2.make(); w2.run(15)
+    w2.towns[1] = town('auto:3:0', 100, 0, {'+x', '-x'})
+    w2.fail_start = 'already_reserved'
+    w2.run(30)
+    assert(w2.auto:status().pending == 0 and #w2.started == 0)
+end)
+
+test('an administrator cancel stops the settlement', function()
+    local w = world()
+    w.towns = {}
+    at(w, 'p', 0, 0)
+    w.make(); w.run(15)
+    w.towns[1] = town('auto:3:0', 100, 0, {'+x', '-x', '+z'})
+    w.run(30)
+    assert(#w.started == 1)
+    w.finish('cancelled', 'cancelled'); w.run(10)
+    assert(#w.started == 1 and w.auto:status().pending == 0 and w.auto:status().last.outcome == 'cancelled')
+end)
+
+test('unreadable stored state fails closed and is not overwritten', function()
+    local s = storage()
+    s.data[auto.KEY] = 'return {oops'
+    local w = world({storage = s})
+    w.towns = {town('auto:0:0', 0, 0)}
+    at(w, 'p', 0, 0)
+    w.make(); w.run(60)
+    local st = w.auto:status()
+    assert(not st.enabled and st.unreadable and w.scans == 0 and s.data[auto.KEY] == 'return {oops')
+    assert(not w.auto:set_paused(true))
+end)
+
+test('the admin command shows state and pauses', function()
+    local commands = dofile('src/commands.lua')
+    local w = world()
+    w.towns = {town('auto:0:0', 0, 0)}
+    at(w, 'p', 0, 0)
+    w.make(); w.run(25)
+    local registered = {}
+    local engine = {register_chatcommand = function(name, d) registered[name] = d end}
+    local surface = {player_feet = function() return {x = 0, y = 0, z = 0} end}
+    assert(commands.register(engine, {status = function() return {state = 'idle'} end}, surface, function() return {} end, nil,
+        {service = w.service, towns = w.towns_api, policy = policy, seed = function() return '1' end, auto = w.auto}))
+    local cmd = assert(registered.roads_outward_auto)
+    local ok, text = cmd.func('admin', '')
+    assert(ok and text:find('enabled', 1, true) and text:find('Seen 1/4096', 1, true), text)
+    ok, text = cmd.func('admin', 'off')
+    assert(ok and text:find('paused by an administrator', 1, true), text)
+    ok, text = cmd.func('admin', 'on')
+    assert(ok and text:find(': enabled', 1, true), text)
+    ok = cmd.func('admin', 'bogus')
+    assert(not ok)
+end)
+
+local function stored(w) return deserialize(w.store.data[auto.KEY]) end
+local function cell_set(w)
+    local set, n = {}, 0
+    for _, key in ipairs(stored(w).cells) do set[key] = true; n = n + 1 end
+    return set, n
+end
+
+test('coverage cells are exactly those wholly inside the disc, including negative coordinates', function()
+    for _, p in ipairs({{0, 0}, {-100.5, -37}, {63.9, 64}, {-64, -64}, {-0.5, 200}}) do
+        local w = world()
+        w.towns = {}
+        at(w, 'p', p[1], p[2])
+        w.make(); w.run(40)
+        local got, n = cell_set(w)
+        local want, wn = {}, 0
+        for ax = math.floor(p[1] / 64) - 30, math.floor(p[1] / 64) + 30 do
+            for az = math.floor(p[2] / 64) - 30, math.floor(p[2] / 64) + 30 do
+                local inside = true
+                for _, c in ipairs({{ax, az}, {ax + 1, az}, {ax, az + 1}, {ax + 1, az + 1}}) do
+                    if (c[1] * 64 - p[1])^2 + (c[2] * 64 - p[2])^2 > 512 * 512 then inside = false end
+                end
+                if inside then want[ax..':'..az] = true; wn = wn + 1 end
+            end
+        end
+        assert(n == wn and n > 0, p[1]..','..p[2]..': '..n..' vs '..wn)
+        for key in pairs(want) do assert(got[key], 'missing '..key) end
+    end
+end)
+
+test('a 32-result listing shrinks coverage and never backfills the towns beyond it', function()
+    local w = world()
+    w.towns = {}
+    for i = 1, 40 do w.towns[#w.towns+1] = town('auto:'..i..':0', 10 * i, 300) end
+    at(w, 'p', 0, 0)
+    w.make(); w.run(15)
+    local st = w.auto:status()
+    assert(st.seen == 32 and st.pending == 0, st.seen)
+    local d32 = math.sqrt(320^2 + 300^2)
+    local cells = cell_set(w)
+    -- Coverage reaches only the 32nd town's distance (minus one), never the 512 disc.
+    assert(next(cells))
+    for key in pairs(cells) do
+        local cx, cz = key:match('^(-?%d+):(-?%d+)$')
+        for _, c in ipairs({{0, 0}, {1, 0}, {0, 1}, {1, 1}}) do
+            local x, z = (tonumber(cx) + c[1]) * 64, (tonumber(cz) + c[2]) * 64
+            assert(math.sqrt(x^2 + z^2) <= d32 - 1, key)
+        end
+    end
+    -- A player moving next to the rest finds them as first sight: baseline, no roads.
+    at(w, 'p', 350, 300)
+    w.run(60)
+    st = w.auto:status()
+    assert(st.seen == 40 and st.pending == 0 and #w.started == 0, st.seen)
+end)
+
+test('a truncated listing with malformed entries covers nothing', function()
+    local w = world()
+    w.towns = {}
+    for i = 1, 35 do w.towns[#w.towns+1] = town('auto:'..i..':0', 10 * i, 50) end
+    w.drop_malformed = 2
+    at(w, 'p', 0, 0)
+    w.make(); w.run(40)
+    local _, n = cell_set(w)
+    assert(n == 0, n)
+    -- A completion in that land is therefore baseline, not new.
+    w.drop_malformed = 0
+    w.towns[#w.towns+1] = town('auto:99:0', 5, 5)
+    w.run(40)
+    assert(w.auto:status().pending == 0 and #w.started == 0)
+end)
+
+test('seen and cell caps stop growth instead of forgetting', function()
+    local old_cells, old_seen = auto.MAX_CELLS, auto.MAX_SEEN
+    auto.MAX_CELLS, auto.MAX_SEEN = 10, 3
+    local ok, e = pcall(function()
+        local w = world()
+        w.towns = {}
+        for i = 1, 5 do w.towns[#w.towns+1] = town('auto:'..i..':0', 20 * i, 0) end
+        at(w, 'p', 0, 0)
+        w.make(); w.run(15)
+        local st = w.auto:status()
+        assert(st.seen == 3 and st.cells == 10, st.seen..'/'..st.cells)
+        -- With seen full a new town is not accepted and nothing is dropped.
+        w.towns[#w.towns+1] = town('auto:9:0', 30, 30)
+        w.run(40)
+        st = w.auto:status()
+        assert(st.seen == 3 and st.pending == 0 and #w.started == 0)
+    end)
+    auto.MAX_CELLS, auto.MAX_SEEN = old_cells, old_seen
+    assert(ok, e)
+end)
+
+test('a failed save in accept rolls back and the town is found again', function()
+    local w = world()
+    w.towns = {}
+    at(w, 'p', 0, 0)
+    w.make(); w.run(15)
+    w.towns[1] = town('auto:3:0', 100, 0, {'+x'})
+    w.busy = true
+    w.store.fail = true
+    w.run(25)
+    local st = w.auto:status()
+    assert(st.pending == 0 and st.seen == 0 and st.last_error.code == 'storage_failed', st.seen)
+    w.store.fail = false
+    w.run(25)
+    assert(w.auto:status().pending == 1 and w.auto:status().seen == 1)
+end)
+
+test('a different operation id in the slot is reported unknown and does not stop the town', function()
+    local w = world()
+    w.towns = {}
+    at(w, 'p', 0, 0)
+    w.make(); w.run(15)
+    w.towns[1] = town('auto:3:0', 100, 0, {'+x', '-x'})
+    w.run(30)
+    assert(#w.started == 1)
+    local op = w.active
+    w.active = nil
+    w.state['auto:3:0'] = {op_id = 'auto:3:0/other', state = 'built'}
+    w.run(2)
+    assert(w.auto:status().last.state == 'unknown')
+    w.run(3)
+    assert(#w.started == 2 and w.started[2].exit_id ~= op.exit_id)
+end)
+
+test('towns first seen during or after manual or growth jobs wait for a nearby player', function()
+    local w = world()
+    w.towns = {}
+    at(w, 'p', 0, 0)
+    w.make(); w.run(15)
+    w.busy = true                                  -- a manual plan or growth cycle holds the slot
+    w.towns[1] = town('auto:3:0', 300, 0, {'+x'})
+    w.run(15)
+    w.busy = false
+    w.run(auto.QUIET - 60)                         -- still inside the window after release
+    w.towns[2] = town('auto:4:0', -300, 0, {'+x'})
+    w.run(30)
+    local st = w.auto:status()
+    assert(st.pending == 2 and #w.started == 0, st.pending)
+    assert(st.pending_list[1].chained and st.pending_list[2].chained)
+    at(w, 'p', 250, 0)                             -- within 128 of the first only
+    w.run(5)
+    assert(#w.started == 1 and w.started[1].settlement_id == 'auto:3:0')
+    w.finish('built'); w.run(10)
+    assert(#w.started == 1, 'the second stays waiting')
+    -- Long after the last job, a new town is an ordinary one (512 nodes).
+    w.towns[3] = town('auto:5:0', 450, 0, {'+x'})
+    w.run(auto.QUIET + 60)
+    w.towns[4] = town('auto:6:0', 400, 100, {'+x'})
+    w.run(30)
+    local found
+    for _, e in ipairs(w.auto:status().pending_list) do if e.settlement_id == 'auto:6:0' then found = e end end
+    assert(found and not found.chained, 'a town seen long after the last job is accepted unchained')
+end)
+
+test('blocked gates wait and retry; they are not reported complete', function()
+    local w = world()
+    w.towns = {}
+    at(w, 'p', 0, 0)
+    w.make(); w.run(15)
+    w.towns[1] = town('auto:3:0', 100, 0, {'+x'})
+    w.claimed = {}
+    for _, e in ipairs(w.towns[1].exits) do w.claimed['auto:3:0/'..e.id] = true end
+    w.run(30)
+    local st = w.auto:status()
+    assert(st.pending == 1 and st.last_error.code == 'blocked' and #w.started == 0)
+    w.claimed = nil
+    w.run(auto.RETRY_DELAY + 5)
+    assert(#w.started == 1)
+    w.finish('built'); w.run(5)
+    assert(w.auto:status().last.outcome == 'complete')
+    -- A gate that stays blocked is abandoned after the bounded retries and said so.
+    local w2 = world()
+    w2.towns = {}
+    at(w2, 'p', 0, 0)
+    w2.make(); w2.run(15)
+    w2.towns[1] = town('auto:3:0', 100, 0, {'+x'})
+    w2.claimed = {}
+    for _, e in ipairs(w2.towns[1].exits) do w2.claimed['auto:3:0/'..e.id] = true end
+    w2.run(auto.RETRY_DELAY * (auto.MAX_TRANSIENT + 3))
+    assert(w2.auto:status().pending == 0 and w2.auto:status().last.outcome == 'blocked')
+end)
+
+test('a cancel whose save fails keeps the town stopped and finishes later', function()
+    local w = world()
+    w.towns = {}
+    at(w, 'p', 0, 0)
+    w.make(); w.run(15)
+    w.towns[1] = town('auto:3:0', 100, 0, {'+x', '-x', '+z'})
+    w.run(30)
+    assert(#w.started == 1)
+    w.store.fail = true
+    w.finish('cancelled', 'cancelled'); w.run(3)
+    assert(w.auto:status().pending == 1 and #w.started == 1, 'no further gate while unsaved')
+    w.run(auto.RETRY_DELAY + 3)
+    assert(#w.started == 1)
+    w.store.fail = false
+    w.run(auto.RETRY_DELAY + 3)
+    assert(#w.started == 1 and w.auto:status().pending == 0 and w.auto:status().last.outcome == 'cancelled')
+    w.make(); w.run(60)
+    assert(#w.started == 1 and w.auto:status().pending == 0, 'stays cancelled across restart')
+end)
+
+print('ok - '..count..' automatic outward start tests')

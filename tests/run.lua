@@ -293,6 +293,7 @@ dofile("tests/outward_store.lua")
 dofile("tests/outward.lua")
 dofile("tests/outward_policy.lua")
 dofile("tests/outward_command.lua")
+dofile("tests/outward_auto.lua")
 dofile("tests/survey.lua")
 
 dofile("tests/survey_job.lua")

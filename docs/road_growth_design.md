@@ -836,3 +836,12 @@ Lua 5.1, with the real growth service in its last tests. Interpretations of the 
   multi-segment, both-arrival, blocked, edited-seam and interruption world trials for this slice are
   not done. The storage ordering checks tracked by #38 also remain open. Automatic growth stays
   disabled until those are complete.
+
+## #42 automatic initial outward roads
+
+Implemented in `src/outward_auto.lua`; see `roads_outward.md` section 8. It does
+not add a worker: starts go through `service:start` and the shared job slot, and
+wait when growth, a manual plan or another outward road holds it. The bounded keyed
+`scheduler.queue` was not reused because accepted work must survive a restart and
+the pending list is persisted instead. Setting `roads_outward_automatic` defaults to
+`false` pending the #38 engine trials.
