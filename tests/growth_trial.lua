@@ -12,7 +12,9 @@ local layout = dofile('tools/growth_trial/layout.lua')
 local fixture = dofile('tests/growth_fixture.lua')
 local count = 0
 local function test(name, fn)
+    print(('trial-debug start %s mem=%.0fKB clock=%.1f'):format(name, collectgarbage('count'), os.clock()))
     local ok, err = pcall(fn)
+    print(('trial-debug end %s mem=%.0fKB clock=%.1f'):format(name, collectgarbage('count'), os.clock()))
     if not ok then error('growth trial '..name..': '..tostring(err)) end
     count = count + 1
 end
