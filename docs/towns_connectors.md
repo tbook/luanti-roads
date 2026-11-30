@@ -78,6 +78,18 @@ nodes where a secondary ramp requires it, then meet the cap. Generate transition
 operations with the existing natural-material, support, clearance, and protection
 rules; do not add arbitrary stair writes. Reject a site whose seam needs them.
 
+The transition surface is flat at the landing height, but the natural ground
+under it need not be. Towns grades an exit only until it meets terrain, so
+terrain that keeps sloping past the seam (or across the strip) has no flat pad at
+the exit height. Each transition and cap column may therefore sit within one node
+of natural ground: a column below the surface is filled by one node (it needs
+natural support beneath), a column above it is cut by one node (air is written
+over natural ground), both under the usual protection and structure rules. The
+seam may step by one full block between the exit's last walking surface and the
+transition. The landing column stays at natural ground, so the planner lattice is
+unchanged. Larger differences, unknown, water, structure or protected columns
+fail closed.
+
 Choose the start natural landing first; it anchors the existing four-node
 lattice. Resolve the goal connector to a natural landing on that same lattice.
 Enumerate bounded candidates deterministically, ordered by lateral distance from the strip centre (so the road continues the strip straight when it can), then by distance along, validate the complete transition,
@@ -110,7 +122,7 @@ Connector endpoints explicitly extend it:
 Here `ground` is the selected support node, not necessarily a natural full block;
 `resolved` and `landing` are identical natural planner points. Record fractional
 walking elevations only in connector geometry; do not pass them into the A*
-lattice. `transition.path` records the physical centerline of the flat transition
+lattice. `transition.path` records the physical centerline of the transition (flat at the landing height)
 for preview and length reporting. Endpoint resolution, planner input validation, and composer provenance
 validation must agree on this alternative contract. Keep route search, raster
 segments, and edge costs unchanged except for the connector constraints below.
@@ -144,8 +156,8 @@ valid detours rather than finding a forbidden shortcut that only fails compositi
 Derive each piece's walking surface from its allowed name and upright facedir,
 including the player's position within the selected stair. Use half-cell samples
 along the ramp so both stair halves are checked. Adjacent connector walking
-surfaces and its terminal seam must have rises/drops no larger than half a node;
-retain appropriate player headroom over the whole walking envelope. Do not claim
+surfaces must have rises/drops no larger than half a node, except the terminal
+seam, which may step by one full node (the player jumps one block there); retain appropriate player headroom over the whole walking envelope. Do not claim
 that the rest of the existing full-block road is stair-smooth. Reject top slabs,
 upside-down stairs, corner stairs, transverse misorientation, missing rows, and
 unsupported or obstructed profiles.
@@ -193,7 +205,9 @@ a connection. Preview remains owner-only, temporary, and bounded.
 
 Use `invalid_endpoint` with a concrete reason and position for ambiguous strips,
 unsupported forms, unsafe seams, excessive length, missing support/headroom,
-metadata, protection, unknown terrain, and lack of a lattice-compatible landing.
+metadata, protection, unknown terrain, and lack of a lattice-compatible landing. A published exit with
+no landing at all reports the surface height it needs and the seam row's ground
+heights.
 Construction uses `stale_plan` for changed expectations and a clear unsupported
 connector-version failure before any writes.
 

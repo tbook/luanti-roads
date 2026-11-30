@@ -179,13 +179,19 @@ local function inspect_direction(terrain,read,feet,selection,d,classify,access)
         rows=rows,last_height=previous,selection=selection,min=min,max=max,lateral=lateral}
 end
 
--- Transition columns are deliberately flat: a full-block-only seam cannot
--- safely bridge a half-height slope without introducing new shaped nodes.
+-- The transition surface is flat at the landing height, but the natural ground
+-- under it need not be: each pad column may be cut or filled by one node (the
+-- road planner's own earthwork step), and the seam may step by one full block
+-- from the exit's last surface. Graded Towns exits stop grading where they
+-- meet terrain, so terrain that keeps sloping past the seam has no flat pad at
+-- the exit's height. Anything larger fails closed.
+local MAX_SEAM_STEP=1.0
+local MAX_PAD_EARTHWORK=1
 local function transition(terrain,c,landing)
     local d,t=c.direction,c.lateral
     local along=(landing.x-c.selection.x)*d.x+(landing.z-c.selection.z)*d.z
     if along<c.rows+1 or along>c.rows+8 then return nil end
-    if math.abs(c.last_height-(landing.y+0.5))>0.5 then return nil end
+    if math.abs(c.last_height-(landing.y+0.5))>MAX_SEAM_STEP then return nil end
     local surfaces,seen,walking={}, {},{}
     local function add(x,z)
         local key=x..':'..z
@@ -208,7 +214,7 @@ local function transition(terrain,c,landing)
     local writes,expectations={},{}
     for _,p in ipairs(surfaces) do
         local col=terrain.get_column(p.x,p.z)
-        if type(col)~='table' or col.status~='ok' or col.ground_y~=p.y then return nil end
+        if type(col)~='table' or col.status~='ok' or math.abs(col.ground_y-p.y)>MAX_PAD_EARTHWORK then return nil end
         for y=p.y-1,p.y+3 do
             local e=col.band[y-col.ground_y]
             if not e or (e.kind~='natural' and e.kind~='air' and e.kind~='replaceable')
@@ -636,7 +642,8 @@ function connectors.verify_arrival(plan,env)
     end
     for i=#c.path,1,-1 do
         local p=c.path[i]
-        stepped,err=step(p.x,p.y,p.z,0.5,1.5626,'the exit is not a connected walking path')
+        -- The first sample is the one crossing the seam, which may be a full block.
+        stepped,err=step(p.x,p.y,p.z,i==#c.path and 1 or 0.5,1.5626,'the exit is not a connected walking path')
         if not stepped then return nil,err end
     end
     return true

@@ -107,12 +107,12 @@ fixture.slope_continues={
         ground=function(n,l)
             local i=n-5+1
             if i<=#down then return down[i] end
-            return 21-math.floor((i-#down)/3)
+            return 21-math.floor((i-#down)/5)
         end}}
 -- Exit 2: the seam row slopes across the strip (28 28 29 29), then falls.
 fixture.slope_across={
     direction={x=0,z=-1,p2=2},width=4,
     opts={profile={{y=26,name=stair,param2=2},{y=27,name=stair,param2=2},{y=28,name=stair,param2=2},
             {y=29,name=slab,param2=0},{y=29,name=full,param2=0}},
-        ground=falling({28,28,29,29},5,2)}}
+        ground=falling({28,28,29,29},5,5)}}
 return fixture

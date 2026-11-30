@@ -157,7 +157,7 @@ local function validate_preserved(endpoint,c,raw,transition_columns)
             if not supported then return nil,'preserved support exceeds depth limit' end
             if row==#c.path/2-1 then
                 local seam=transition_columns[(sx+direction.x)..':'..(sz+direction.z)]
-                if not seam or math.abs(seam.y+.5-h2)>.5 then return nil,'terminal seam does not cover full approach width' end
+                if not seam or math.abs(seam.y+.5-h2)>1 then return nil,'terminal seam does not cover full approach width' end
             end
         end
         previous=h2
@@ -236,7 +236,7 @@ function edges.connector_constraints(provenance)
             local last=c.path[#c.path]; local seam=false
             for _,p in ipairs(c.transition.surfaces) do
                 if math.abs(p.x-last.x)<=1.25 and math.abs(p.z-last.z)<=1.25
-                    and math.abs((p.y+0.5)-last.y)<=0.5 then seam=true; break end
+                    and math.abs((p.y+0.5)-last.y)<=1 then seam=true; break end
             end
             if not seam then return nil,'disconnected connector seam' end
             for _,name in ipairs({'expectations','writes'}) do

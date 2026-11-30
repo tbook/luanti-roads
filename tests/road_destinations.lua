@@ -362,7 +362,10 @@ test('a T whose landing is not natural flat ground at the road level is refused 
     local h = w.h
     local a = w.target()
     local b = w.incoming(28, -60, -20)
-    for x = 0, 60 do for z = -14, -2 do h.set(x, 1, z, {name = fx.fixture.STONE, param2 = 0}) end end
+    -- Two nodes higher: one node would now be accepted as a cut with a full-block seam step.
+    for x = 0, 60 do for z = -14, -2 do
+        h.set(x, 1, z, {name = fx.fixture.STONE, param2 = 0}); h.set(x, 2, z, {name = fx.fixture.STONE, param2 = 0})
+    end end
     local before = a_snapshot(h)
     assert(h.run_cycle(b))
     local attempt, road = last_attempt(h, b)
