@@ -145,7 +145,7 @@ test('a landing that cannot sit on the start lattice is rejected and growth fall
     end
     assert(h.run_cycle(road_id))
     local attempt, road = last_attempt(h, road_id)
-    assert(attempt.targets[1].outcome == 'invalid_endpoint' and attempt.targets[1].reason:find('lattice%-compatible'),
+    assert(attempt.targets[1].outcome == 'invalid_endpoint' and attempt.targets[1].reason:find('no natural landing fits'),
         tostring(attempt.targets[1].outcome)..' '..tostring(attempt.targets[1].reason))
     assert(road.connected == nil and claim_of(h, s, e) == nil and attempt.targets[2].kind == 'fallback')
 end)

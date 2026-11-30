@@ -265,6 +265,19 @@ local function landing_options(terrain,c,anchor)
     return result
 end
 
+-- Why an exit has no landing at all, with the height it needs and the ground
+-- the seam row actually offers, so a sloped site can be diagnosed from the text.
+local function no_landing(terrain,c)
+    local heights={}
+    for off=c.min,c.max do
+        local col=terrain.get_column(c.selection.x+c.rows*c.direction.x+off*c.lateral.x,
+            c.selection.z+c.rows*c.direction.z+off*c.lateral.z)
+        heights[#heights+1]=type(col)=='table' and col.status=='ok' and tostring(col.ground_y) or '?'
+    end
+    return fail(('no natural landing fits the exit: it ends at surface height %s (landing ground y %s); seam row ground heights %s'):format(
+        tostring(c.last_height),tostring(c.last_height-0.5),table.concat(heights,',')),c.selection)
+end
+
 local function make_endpoint(feet,c,option,extra)
     local connector={version=1,direction=c.direction,width=c.width,path=c.path,landing=copy(option.landing),
         preserved=c.preserved,transition=option.transition}
@@ -417,6 +430,7 @@ function connectors.exit_endpoints(terrain,desc,target,access,load,surface,edges
     local origin={origin='published_exit',offsets={min=c.min,max=c.max},
         exit={api_version=desc.api_version,settlement_id=desc.settlement_id,exit_id=desc.exit_id,source=desc.source}}
     for _,o in ipairs(landing_options(terrain,c)) do starts[#starts+1]=make_endpoint(feet,c,o,origin) end
+    if #starts==0 then return no_landing(terrain,c) end
     local matches,reason,position=match_pairs(terrain,starts,function(start)
         local x=start.resolved.x+4*round((goal_feet.x-start.resolved.x)/4)
         local z=start.resolved.z+4*round((goal_feet.z-start.resolved.z)/4)
@@ -496,7 +510,7 @@ function connectors.exit_goal(terrain,desc,start,access,load,surface,edges)
         exit={api_version=desc.api_version,settlement_id=desc.settlement_id,exit_id=desc.exit_id,source=desc.source,kind=desc.kind}}
     local headings=connectors.arrival_headings(desc.direction)
     local options=landing_options(terrain,c,start)
-    if #options==0 then return fail('no lattice-compatible natural connector landing',c.selection) end
+    if #options==0 then return no_landing(terrain,c) end
     local reason,position='no supported landing fits',c.selection
     for _,option in ipairs(options) do
         local inside=inside_any(desc.footprint,option.landing.x,option.landing.z)

@@ -285,4 +285,24 @@ test('published exit targets are bounded and kept outside the source footprint',
     end)
     assert(not p and err.code=='invalid_endpoint')
 end)
+
+-- Graded exits from the first engine playtest (issue #69): terrain keeps
+-- sloping past the seam instead of providing a flat pad at the exit height.
+local tall={min_x=-48,max_x=47,min_y=-8,max_y=48,min_z=-48,max_z=47}
+local function sloped(spec,mutate,target_mutate)
+    local access,overrides,desc,target=fixture.exit(spec.direction,nil,spec.width,spec.opts)
+    if mutate then mutate(access,overrides,desc) end
+    local terrain=assert(surface.inspect(tall,'roads:outward',access))
+    if target_mutate then target_mutate(target) end
+    local result,err=connectors.exit_endpoints(terrain,desc,target,access,function() end,surface,edges)
+    return result,err,terrain,desc,target,access
+end
+test('sloped exits without a flat landing are rejected with the height and seam ground',function()
+    local p,err=sloped(fixture.slope_continues)
+    assert(not p and err.code=='invalid_endpoint')
+    assert(err.reason:find('landing ground y 24',1,true) and err.reason:find('24,24,24,24',1,true),err.reason)
+    p,err=sloped(fixture.slope_across)
+    assert(not p and err.code=='invalid_endpoint')
+    assert(err.reason:find('landing ground y 29',1,true) and err.reason:find('28,28,29,29',1,true),err.reason)
+end)
 print('ok - '..count..' connector inspection tests')
