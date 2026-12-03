@@ -11,23 +11,29 @@ in `../towns/docs/roads_integration.md` (`towns_api` version 1).
 ## 1. Command
 
 ```
-/roads_outward
+/roads_outward [all|list|gate <exit-id>]
 ```
 
 - Requires the `server` privilege, like every Roads command.
-- Takes no arguments. Its help text says that it **may generate terrain and
-  automatically builds a road**. No endpoint selection and no build step are
-  needed.
-- Runs at most one road per explicit invocation. Repeating it builds the next
-  eligible **major gate** (see section 2); a gate that already has a built,
-  partial or uncertain road is never built again. Nothing starts at server start
-  or when a town completes, unless automatic starts (section 8) are enabled.
+- With no arguments or `all`, attempts every eligible major gate of the selected
+  settlement, sequentially. `list` shows published exit IDs and their current
+  eligibility; `gate <exit-id>` attempts just that gate. Selection still chooses
+  the nearest settlement with a usable major gate before applying the selector;
+  it does not search farther to find a matching ID. If none has a usable gate,
+  `list` shows the nearest open settlement's exits.
+- The command may generate terrain and automatically builds roads; no endpoint
+  selection or build step is needed. Each gate is considered once per run, even
+  after a no-write failure. A later command can deliberately retry that gate.
+  Built, partial, interrupted with uncertain writes, claimed, and unreadable
+  reservations remain protected. More than 64 published exits are refused.
+- The run is memory-only: cancellation stops the current gate and the rest of
+  the run, and a server restart never resumes the remaining gates automatically.
 
 Related commands, extended for outward work:
 
 - `/roads_status` shows the active outward operation (for any `server` player)
-  or, when you are idle, the most recent outward operation you requested in this
-  server session.
+  or the current manual run, its remaining gates and completed outcomes. When idle it
+  shows your most recent run in this server session.
 - `/roads_cancel` cancels an active outward operation when one is running, and
   releases the shared slot. Otherwise it behaves as before and cancels your manual
   plan job.
@@ -52,7 +58,7 @@ and never touches the service lifecycle.
    `source` (`policy.is_major_exit`): `wall_gatehouse` and `street` are major;
    `wall_postern` and `wall_opening` are minor and skipped. The first major exit
    that normalizes (`towns_adapter.exit`) and is `open` for the service is
-   chosen, so successive requests walk through the gates in id order. Minor,
+   chosen for settlement selection; the command then attempts its eligible gates in id order. Minor,
    built, partial, interrupted or uncertain exits, and unsupported exits, are
    skipped and reported with the reason. No exit is invented, and four cardinal
    gates are not required. `policy.exits({settlement, exit, eligibility})`
@@ -113,8 +119,7 @@ Every failure is a single clear line with a code. Examples:
 | World seed unreadable | `unavailable` | No work is started. |
 | Blocked terrain (every target) | the last attempt's code, e.g. `bounded_no_route` | Each attempt is listed in `/roads_status`. |
 
-On success the reply names the operation, settlement, exit, the requester's
-distance to the settlement, and the four targets.
+On success the reply names the first operation, settlement and gate. Status reports each gate and its outcome, and the active operation includes its targets.
 
 `/roads_status` (for an active or most recent outward operation) shows:
 
@@ -152,9 +157,9 @@ Pure Lua 5.1, run with `lua5.1 tests/run.lua` (about 35 s):
   requests and caps, `no_target`, exact separation limits, persisted policy,
   realistic 64-bit and negative seed text (reproducible, distinct per seed,
   refused when a number cannot be exact, `|` and over-length refused).
-- `tests/outward_command.lua` (14 tests): privilege and help text, online
-  player, unreadable seed, Towns absent and unsupported, a success run with live
-  status and the built outcome, repeat refused after built, busy against a manual
+- `tests/outward_command.lua`: privilege and help text, online
+  player, unreadable seed, Towns absent and unsupported, a multi-gate run with live status, failed-gate continuation, selection and retry,
+  claims, cancellation and restart, repeat refused after built, busy against a manual
   plan and against an outward run, no eligible settlement beyond the radius, a
   partial exit skipped, cancellation with the exit reopened, blocked terrain
   with per-attempt report and zero writes, presentation of budgets and
@@ -199,8 +204,7 @@ interaction) and real VoxeLibre geometry.
 - **Retries are explicit and deterministic.** Each `/roads_outward` repeats
   selection with the same identity, so unchanged terrain produces the same
   targets and probably the same failure. Nothing retries automatically.
-- **One successful road per settlement, and only the chosen exit blocks.** These
-  are service rules (#34). A partial or uncertain road blocks its exit only.
+- **Per-exit reservations.** A built, partial or uncertain road blocks its own exit.
 - **Versioned targets.** Changing `policy.VERSION` changes every target for every
   settlement.
 
@@ -237,8 +241,7 @@ trial has passed.
 
 **Repeat and restart**
 
-9. Run `/roads_outward` again on the same settlement. It must start a road
-   from the next major gate, not the one already built. Once every major gate
+9. Run `/roads_outward` again on the same settlement. Once every major gate
    has a road it must be refused with `no_usable_exit`, naming each gate and why
    it was skipped (for example `reserved (outward road built)` or `minor`).
    Record the replies.

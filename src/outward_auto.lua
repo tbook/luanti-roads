@@ -315,8 +315,10 @@ function auto.new(ops)
 
     local function collect(now)
         local status = ops.service:status()
-        if status then return false end -- an operation is running; wait
-        local latest = ops.service:status(current.settlement_id)
+        if status and status.op_id == current.op_id then return false end
+        -- Another run may have started since this operation finished. Look up
+        -- our exact operation, rather than that settlement's latest record.
+        local latest = ops.service:operation(current.op_id)
         local entry = pending_entry(current.settlement_id)
         local cur = current
         current = nil

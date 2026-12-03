@@ -164,6 +164,7 @@ function outward.new(ops)
         self.active = nil
         jobs:release(act.slot)
         notify(op)
+        if act.done then pcall(act.done, summarize(op)) end
     end
 
     local function current(act, token) return self.active == act and act.token == token end
@@ -488,7 +489,7 @@ function outward.new(ops)
         end
         local _, claim_err = claimed(request.settlement_id, request.exit_id)
         if claim_err then return nil, claim_err end
-        local act = {token = 0, index = 0, stage = "planning", chunks = {}, max_union = 0, outcomes = {},
+        local act = {token = 0, index = 0, stage = "planning", chunks = {}, max_union = 0, outcomes = {}, done = request.on_done,
             agg = new_aggregate(), descriptor = descriptor, settlement = settlement, config = config}
         local policy_ok, policy = pcall(copy, request.policy or {})
         if not policy_ok then return nil, error_result("invalid_request", "policy cannot be copied") end
