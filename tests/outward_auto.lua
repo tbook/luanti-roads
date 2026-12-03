@@ -75,6 +75,19 @@ local function world(options)
     local w = {t = 1000, players = {}, towns = {}, store = options.storage or storage(), ops = {}, busy = false,
         started = {}, state = {}, fail_start = nil, active = nil, scans = 0, build = {}}
     w.towns_api = {}
+    w.head = 0
+    w.sequence_ids = {}
+    function w.towns_api:completion_head()
+        if w.unavailable then return nil, {code = 'towns_unavailable', reason = 'down'} end
+        for _, s in ipairs(w.towns) do
+            if not w.sequence_ids[s.id] then
+                w.head = w.head + 1
+                w.sequence_ids[s.id] = w.head
+                s.completion_seq = s.completion_seq or w.head
+            end
+        end
+        return w.head
+    end
     function w.towns_api:scan(pos, radius, limit)
         w.scans = w.scans + 1
         if w.unavailable then return nil, {code = 'towns_unavailable', reason = 'down'} end
@@ -154,13 +167,12 @@ local function at(w, name, x, z) w.players[name] = {x = x, y = 10, z = z} end
 
 test('seeding does not backfill existing towns, however they are first met', function()
     local w = world()
-    w.towns = {town('auto:0:0', 0, 0), town('auto:5:0', 300, 0)}
+    w.towns = {town('auto:0:0', 0, 0), town('auto:5:0', 300, 0), town('auto:90:0', 3000, 0)}
     at(w, 'p', 0, 0)
     w.make(); w.run(25)
     local st = w.auto:status()
     assert(st.enabled and st.seen == 2 and st.pending == 0 and #w.started == 0, 'seeded without roads')
     -- A town far away that no poll has covered is baseline when first met, not new.
-    w.towns[#w.towns+1] = town('auto:90:0', 3000, 0)
     at(w, 'p', 2900, 0)
     w.run(25)
     st = w.auto:status()
@@ -282,12 +294,12 @@ test('polling and the pending list are bounded', function()
     assert(w.auto:status().seen >= auto.MAX_PENDING + 1)
 end)
 
-test('disabled setting does nothing and drops coverage', function()
+test('disabled setting does nothing and clears the floor', function()
     local w = world()
     w.towns = {town('auto:0:0', 0, 0)}
     at(w, 'p', 0, 0)
     w.make(); w.run(25)
-    assert(w.auto:status().cells > 0)
+    assert(w.auto:status().completion_floor == 1)
     w.make({enabled = false}); w.run(25)
     local st = w.auto:status()
     assert(not st.enabled and st.cells == 0 and #w.started == 0)
@@ -352,7 +364,7 @@ test('towns outage fails closed and recovers', function()
     w.unavailable = true
     w.run(60)
     local st = w.auto:status()
-    assert(st.pending == 0 and st.poll_errors > 0 and st.last_error.code == 'towns_unavailable')
+    assert(st.pending == 0 and st.last_error.code == 'towns_unavailable')
     w.unavailable = false
     w.run(25)
     assert(w.auto:status().accepted == 1 and #w.started == 1)
@@ -425,98 +437,6 @@ test('the admin command shows state and pauses', function()
     assert(ok and text:find(': enabled', 1, true), text)
     ok = cmd.func('admin', 'bogus')
     assert(not ok)
-end)
-
-local function stored(w) return deserialize(w.store.data[auto.KEY]) end
-local function cell_set(w)
-    local set, n = {}, 0
-    for _, key in ipairs(stored(w).cells) do set[key] = true; n = n + 1 end
-    return set, n
-end
-
-test('coverage cells are exactly those wholly inside the disc, including negative coordinates', function()
-    for _, p in ipairs({{0, 0}, {-100.5, -37}, {63.9, 64}, {-64, -64}, {-0.5, 200}}) do
-        local w = world()
-        w.towns = {}
-        at(w, 'p', p[1], p[2])
-        w.make(); w.run(40)
-        local got, n = cell_set(w)
-        local want, wn = {}, 0
-        for ax = math.floor(p[1] / 64) - 30, math.floor(p[1] / 64) + 30 do
-            for az = math.floor(p[2] / 64) - 30, math.floor(p[2] / 64) + 30 do
-                local inside = true
-                for _, c in ipairs({{ax, az}, {ax + 1, az}, {ax, az + 1}, {ax + 1, az + 1}}) do
-                    if (c[1] * 64 - p[1])^2 + (c[2] * 64 - p[2])^2 > 512 * 512 then inside = false end
-                end
-                if inside then want[ax..':'..az] = true; wn = wn + 1 end
-            end
-        end
-        assert(n == wn and n > 0, p[1]..','..p[2]..': '..n..' vs '..wn)
-        for key in pairs(want) do assert(got[key], 'missing '..key) end
-    end
-end)
-
-test('a 32-result listing shrinks coverage and never backfills the towns beyond it', function()
-    local w = world()
-    w.towns = {}
-    for i = 1, 40 do w.towns[#w.towns+1] = town('auto:'..i..':0', 10 * i, 300) end
-    at(w, 'p', 0, 0)
-    w.make(); w.run(15)
-    local st = w.auto:status()
-    assert(st.seen == 32 and st.pending == 0, st.seen)
-    local d32 = math.sqrt(320^2 + 300^2)
-    local cells = cell_set(w)
-    -- Coverage reaches only the 32nd town's distance (minus one), never the 512 disc.
-    assert(next(cells))
-    for key in pairs(cells) do
-        local cx, cz = key:match('^(-?%d+):(-?%d+)$')
-        for _, c in ipairs({{0, 0}, {1, 0}, {0, 1}, {1, 1}}) do
-            local x, z = (tonumber(cx) + c[1]) * 64, (tonumber(cz) + c[2]) * 64
-            assert(math.sqrt(x^2 + z^2) <= d32 - 1, key)
-        end
-    end
-    -- A player moving next to the rest finds them as first sight: baseline, no roads.
-    at(w, 'p', 350, 300)
-    w.run(60)
-    st = w.auto:status()
-    assert(st.seen == 40 and st.pending == 0 and #w.started == 0, st.seen)
-end)
-
-test('a truncated listing with malformed entries covers nothing', function()
-    local w = world()
-    w.towns = {}
-    for i = 1, 35 do w.towns[#w.towns+1] = town('auto:'..i..':0', 10 * i, 50) end
-    w.drop_malformed = 2
-    at(w, 'p', 0, 0)
-    w.make(); w.run(40)
-    local _, n = cell_set(w)
-    assert(n == 0, n)
-    -- A completion in that land is therefore baseline, not new.
-    w.drop_malformed = 0
-    w.towns[#w.towns+1] = town('auto:99:0', 5, 5)
-    w.run(40)
-    assert(w.auto:status().pending == 0 and #w.started == 0)
-end)
-
-test('seen and cell caps stop growth instead of forgetting', function()
-    local old_cells, old_seen = auto.MAX_CELLS, auto.MAX_SEEN
-    auto.MAX_CELLS, auto.MAX_SEEN = 10, 3
-    local ok, e = pcall(function()
-        local w = world()
-        w.towns = {}
-        for i = 1, 5 do w.towns[#w.towns+1] = town('auto:'..i..':0', 20 * i, 0) end
-        at(w, 'p', 0, 0)
-        w.make(); w.run(15)
-        local st = w.auto:status()
-        assert(st.seen == 3 and st.cells == 10, st.seen..'/'..st.cells)
-        -- With seen full a new town is not accepted and nothing is dropped.
-        w.towns[#w.towns+1] = town('auto:9:0', 30, 30)
-        w.run(40)
-        st = w.auto:status()
-        assert(st.seen == 3 and st.pending == 0 and #w.started == 0)
-    end)
-    auto.MAX_CELLS, auto.MAX_SEEN = old_cells, old_seen
-    assert(ok, e)
 end)
 
 test('a failed save in accept rolls back and the town is found again', function()
@@ -628,6 +548,131 @@ test('a cancel whose save fails keeps the town stopped and finishes later', func
     assert(#w.started == 1 and w.auto:status().pending == 0 and w.auto:status().last.outcome == 'cancelled')
     w.make(); w.run(60)
     assert(#w.started == 1 and w.auto:status().pending == 0, 'stays cancelled across restart')
+end)
+
+test('completion before first poll is eligible and existing unsequenced towns are baseline', function()
+    local w = world()
+    w.towns = {town('old', 10, 0)}
+    w.make()
+    w.towns[1].completion_seq = nil -- legacy record does not contribute to the contract
+    w.towns[#w.towns + 1] = town('new', 200, 0, {'+x'})
+    at(w, 'p', 0, 0); w.run(15)
+    assert(w.auto:status().accepted == 1 and #w.started == 1)
+    assert(w.started[1].settlement_id == 'new')
+end)
+
+test('restart retains floor and chains completions first discovered after restart', function()
+    local w = world(); w.make()
+    w.towns[1] = town('new', 300, 0, {'+x'})
+    w.make(); at(w, 'p', 0, 0); w.run(15)
+    local st = w.auto:status()
+    assert(st.completion_floor == 0 and st.pending == 1 and st.pending_list[1].chained and #w.started == 0)
+    at(w, 'p', 200, 0); w.run(5)
+    assert(#w.started == 1)
+end)
+
+test('head rollback and unsupported API halt detection and work', function()
+    local w = world(); w.make(); at(w, 'p', 0, 0)
+    w.towns[1] = town('new', 200, 0, {'+x'})
+    w.busy = true; w.run(15); assert(w.auto:status().pending == 1)
+    local normal = w.towns_api.completion_head
+    w.towns_api.completion_head = function() return 0 end
+    w.busy = false; w.run(15)
+    assert(#w.started == 0 and w.auto:status().last_error.code == 'towns_head_rollback')
+    w.towns_api.completion_head = function() return nil, {code='towns_unsupported', reason='missing completion_head'} end
+    w.run(2); assert(#w.started == 0 and w.auto:status().last_error.code == 'towns_unsupported')
+    at(w, 'p', 150, 0); w.towns_api.completion_head = normal; w.run(2); assert(#w.started == 1)
+end)
+
+test('floor save failure cannot classify or start towns', function()
+    local w = world(); w.store.fail = true; w.make()
+    w.towns[1] = town('new', 100, 0); at(w, 'p', 0, 0); w.run(15)
+    assert(not w.auto:status().enabled and #w.started == 0 and w.scans == 0)
+    w.store.fail = false; w.run(15)
+    assert(w.auto:status().completion_floor == 1 and #w.started == 0)
+end)
+
+test('invalid sequence pauses work until a valid scan', function()
+    local w = world(); w.make(); at(w, 'p', 0, 0)
+    w.towns[1] = town('bad', 100, 0); w.towns[1].completion_seq = 999
+    w.run(15); assert(not w.auto:status().enabled and #w.started == 0)
+    w.towns[1].completion_seq = 1; w.run(15)
+    assert(w.auto:status().enabled and #w.started == 1)
+end)
+
+test('legacy state migrates at the current head and preserves pending and seen', function()
+    local w = world(); w.make()
+    local old = deserialize(w.store.data[auto.KEY])
+    old.floor, old.head = nil, nil
+    old.seen = {'previous'}
+    w.store.data[auto.KEY] = serialize(old)
+    w.towns[1] = town('preexisting', 100, 0)
+    w.make(); at(w, 'p', 0, 0); w.run(15)
+    assert(w.auto:status().completion_floor == 1 and w.auto:status().seen == 2 and #w.started == 0)
+end)
+
+test('seen cap leaves eligible towns unconsumed', function()
+    local limit = auto.MAX_SEEN; auto.MAX_SEEN = 1
+    local ok, why = pcall(function()
+        local w = world(); w.make(); w.busy = true; at(w, 'p', 0, 0)
+        w.towns = {town('one', 50, 0), town('two', 100, 0)}
+        w.run(25)
+        assert(w.auto:status().seen == 1 and w.auto:status().pending == 1 and w.auto:status().deferred_full > 0)
+    end)
+    auto.MAX_SEEN = limit; assert(ok, why)
+end)
+
+test('invalid sequence in either player scan blocks work for the entire round', function()
+    local w = world(); w.make(); w.busy = true
+    at(w, 'a', 0, 0); at(w, 'b', 2000, 0)
+    w.towns[1] = town('pending', 100, 0, {'+x'}); w.run(15)
+    assert(w.auto:status().pending == 1)
+    w.towns[2] = town('bad', 200, 0); w.towns[2].completion_seq = 999
+    w.run(15); w.busy = false; w.run(3)
+    assert(not w.auto:status().enabled and #w.started == 0 and w.auto:status().last_error.code == 'towns_invalid_sequence')
+    w.towns[2].completion_seq = 2; w.run(15)
+    assert(w.auto:status().enabled and #w.started == 1)
+end)
+
+test('delayed discovery retains busy-period guard after quiet window and restart', function()
+    local w = world(); w.make(); w.busy = true
+    w.towns[1] = town('delayed', 300, 0, {'+x'}); w.run(5)
+    w.busy = false; w.run(auto.QUIET + 10)
+    w.make(); at(w, 'p', 0, 0); w.run(15)
+    assert(w.auto:status().pending == 1 and w.auto:status().pending_list[1].chained and #w.started == 0)
+    at(w, 'p', 200, 0); w.run(5); assert(#w.started == 1)
+end)
+
+test('capacity deferral retains busy-period guard after quiet window', function()
+    local old = auto.MAX_PENDING; auto.MAX_PENDING = 1
+    local ok, why = pcall(function()
+        local w = world(); w.make(); w.busy = true; at(w, 'p', 0, 0)
+        w.towns = {town('first', 50, 0), town('later', 300, 0, {'+x'})}; w.run(15)
+        assert(w.auto:status().pending == 1 and w.auto:status().deferred_full > 0)
+        w.busy = false; w.run(auto.QUIET + 20)
+        if w.active then w.finish('built') end
+        w.run(10); if w.active then w.finish('built') end
+        w.run(20)
+        local st = w.auto:status(); assert(st.pending == 1 and st.pending_list[1].settlement_id == 'later' and st.pending_list[1].chained)
+    end)
+    auto.MAX_PENDING = old; assert(ok, why)
+end)
+
+test('outage spanning a road job and quiet window conservatively guards later head advance', function()
+    local w = world(); w.make(); w.unavailable = true; w.busy = true
+    w.towns[1] = town('delayed', 300, 0, {'+x'}); w.run(10)
+    w.busy = false; w.run(auto.QUIET + 10)
+    w.unavailable = false; at(w, 'p', 0, 0); w.run(15)
+    assert(w.auto:status().pending == 1 and w.auto:status().pending_list[1].chained and #w.started == 0)
+end)
+
+test('saved busy-period ceiling survives restart even for a later startup head', function()
+    local w = world(); w.make(); w.busy = true
+    w.towns[1] = town('delayed', 300, 0, {'+x'}); w.run(5)
+    local saved = deserialize(w.store.data[auto.KEY]); assert(saved.chain_through == 1)
+    w.busy = false; w.make(); w.run(auto.QUIET + 10)
+    at(w, 'p', 0, 0); w.run(15)
+    assert(w.auto:status().pending_list[1].chained and #w.started == 0)
 end)
 
 print('ok - '..count..' automatic outward start tests')
