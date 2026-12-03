@@ -237,6 +237,149 @@ test('published exit plans, composes and preserves approach nodes',function()
         local stale,none=run(true); assert(type(stale)=='table' and stale.code=='stale_plan' and #none==0)
     end
 end)
+test('coarse dirt at connector landing and as filler survives survey, planning and build checks',function()
+    local build=dofile('src/build.lua')
+    local d={x=1,z=0,p2=1}
+    local access,_,desc=fixture.exit(d,'flat',2)
+    local original=access.get_node
+    access.get_node=function(p)
+        local node=original(p)
+        -- The exposed terrain after the ramp is coarse dirt, including the
+        -- connector landing and route support beneath its surface.
+        if p.x>=7 and p.x<=26 and node.name=='mcl_core:stone' then
+            return {name='mcl_core:coarse_dirt',param2=0}
+        end
+        return node
+    end
+    local terrain=assert(surface.inspect(bounds,'roads:outward',access))
+    local result,err=connectors.exit_endpoints(terrain,desc,{x=26,z=0},access,function() end,surface,edges)
+    assert(result,err and err.reason)
+    assert(result.start.resolved.x==7 and terrain.get_column(7,0).material=='mcl_core:coarse_dirt')
+    assert(terrain.get_column(7,0).band[-1].material=='mcl_core:coarse_dirt')
+    local search=assert(planner.new(terrain,{start=result.start.resolved,goal=result.goal.resolved,provenance=result},
+        {road_material='mcl_core:cobble'}))
+    local found=search:step({max_expansions=1000})
+    while found.status=='running' do found=search:step({max_expansions=1000}) end
+    assert(found.status=='succeeded',found.error and found.error.reason)
+    local plan=assert(plans.compose(terrain,found.route,{road_material='mcl_core:cobble'}))
+    local queue,writes={},{}
+    local ops={now=function() return 0 end,after=function(_,fn) queue[#queue+1]=fn end,
+        load=function() end,classify=surface.classify,has_timer=function() return false end,
+        access=access,write=function(p,node) writes[#writes+1]={pos=p,node=node} end}
+    local outcome
+    assert(build.new(plan,ops,function(e) outcome=e or 'ok' end))
+    while #queue>0 do table.remove(queue,1)() end
+    assert(outcome=='ok' and #writes>0)
+    for _,bad in ipairs({
+        function(a) a.has_metadata=function(p) return a.get_node(p).name=='mcl_core:coarse_dirt' end end,
+        function(a) a.is_protected=function(p) return a.get_node(p).name=='mcl_core:coarse_dirt' end end,
+        function(a) local get=a.get_node; a.get_node=function(p)
+            if p.x>=7 and p.x<=26 then return nil end
+            return get(p)
+        end end,
+    }) do
+        local changed=select(1,fixture.exit(d,'flat',2)); local get=changed.get_node
+        changed.get_node=function(p)
+            local n=get(p)
+            if p.x>=7 and p.x<=26 and n.name=='mcl_core:stone' then return {name='mcl_core:coarse_dirt'} end
+            return n
+        end
+        bad(changed)
+        local snapshot=assert(surface.inspect(bounds,'roads:outward',changed))
+        local rejected=connectors.exit_endpoints(snapshot,desc,{x=26,z=0},changed,function() end,surface,edges)
+        assert(not rejected)
+    end
+end)
+test('Testlandia west gate descending -x coarse-dirt regression and build revalidation',function()
+    local build=dofile('src/build.lua')
+    local ox,oz=5574,2402
+    local d={x=-1,z=0,p2=3}
+    local profile={}
+    for row=0,4 do
+        profile[#profile+1]={y=26-row,name='mcl_stairs:stair_cobble',param2=1}
+    end
+    local local_access,_,local_desc=fixture.exit(d,nil,2,{profile=profile,ground=function() return 21 end})
+    local get_local=local_access.get_node
+    local access={}
+    function access.get_node(p)
+        local local_pos={x=p.x-ox,y=p.y,z=p.z-oz}
+        local node=get_local(local_pos)
+        -- The reported grassy seam covers coarse dirt filler; the landing and
+        -- outward road bed have the same two-node soil profile.
+        if local_pos.x<=-5 and local_pos.x>=-25 and node.name=='mcl_core:stone' then
+            return {name=p.y==21 and 'mcl_core:dirt_with_grass' or 'mcl_core:coarse_dirt',param2=0}
+        end
+        return node
+    end
+    access.has_metadata=function() return false end
+    access.is_protected=function() return false end
+    access.get_natural_light=function() return 15 end
+    local desc={api_version=local_desc.api_version,settlement_id='auto:5:2',exit_id='-x:5574:2402',
+        source='street',direction=d,anchor={x=ox,y=profile[1].y,z=oz},offsets={min=0,max=1},
+        length=#profile,profile=profile}
+    local testlandia_bounds={min_x=5536,max_x=5599,min_y=16,max_y=31,min_z=2384,max_z=2431}
+    local terrain=assert(surface.inspect(testlandia_bounds,'roads:outward',access))
+    local target={x=ox-25,z=oz}
+    local result,err=connectors.exit_endpoints(terrain,desc,target,access,function() end,surface,edges)
+    assert(result,err and err.reason)
+    assert(result.start.ground.x==ox and result.start.ground.z==oz)
+    assert(#result.start.connector.path==10 and result.start.resolved.x<ox)
+    assert(terrain.get_column(result.start.resolved.x,result.start.resolved.z).material=='mcl_core:dirt_with_grass')
+    assert(terrain.get_column(result.start.resolved.x,result.start.resolved.z).band[-1].material=='mcl_core:coarse_dirt')
+
+    -- Counterfactual with the issue's former classifier: the same gate has no
+    -- supported connector because coarse dirt below its stairs is an obstacle.
+    local old_surface={ground=surface.ground,classify=function(node,metadata)
+        if node and node.name=='mcl_core:coarse_dirt' and not metadata then
+            return {kind='obstacle',material=node.name}
+        end
+        return surface.classify(node,metadata)
+    end}
+    local old_terrain=assert(surface.inspect(testlandia_bounds,'roads:outward',access,old_surface.classify))
+    local rejected=connectors.exit_endpoints(old_terrain,desc,target,access,function() end,old_surface,edges)
+    assert(not rejected,'counterfactual coarse-dirt obstacle unexpectedly attached')
+
+    local search=assert(planner.new(terrain,{start=result.start.resolved,goal=result.goal.resolved,provenance=result},
+        {road_material='mcl_core:cobble'}))
+    local found=search:step({max_expansions=1000})
+    while found.status=='running' do found=search:step({max_expansions=1000}) end
+    assert(found.status=='succeeded',found.error and found.error.reason)
+    local plan=assert(plans.compose(terrain,found.route,{road_material='mcl_core:cobble'}))
+    local function build_with(changed)
+        local queue,writes={},{}
+        local current={get_node=access.get_node,has_metadata=access.has_metadata,is_protected=access.is_protected}
+        if changed then changed(current) end
+        local outcome
+        local ops={now=function() return 0 end,after=function(_,fn) queue[#queue+1]=fn end,
+            load=function() end,classify=surface.classify,has_timer=function() return false end,
+            access=current,write=function(p,node) writes[#writes+1]={pos=p,node=node} end}
+        assert(build.new(plan,ops,function(e) outcome=e or 'ok' end))
+        while #queue>0 do table.remove(queue,1)() end
+        return outcome,writes
+    end
+    local outcome,writes=build_with()
+    assert(outcome=='ok' and #writes>0)
+    local coarse_expectation
+    for _,e in ipairs(plan.expectations) do
+        if e.material=='mcl_core:coarse_dirt' then coarse_expectation=e; break end
+    end
+    assert(coarse_expectation,'plan did not capture coarse-dirt expectations')
+    for _,change in ipairs({
+        function(current) current.has_metadata=function(p)
+            return p.x==coarse_expectation.x and p.y==coarse_expectation.y and p.z==coarse_expectation.z
+        end end,
+        function(current) current.is_protected=function(p)
+            return p.x==coarse_expectation.x and p.y==coarse_expectation.y and p.z==coarse_expectation.z
+        end end,
+        function(current) current.get_node=function(p)
+            if p.x==coarse_expectation.x and p.y==coarse_expectation.y and p.z==coarse_expectation.z then return nil end
+            return access.get_node(p)
+        end end,
+    }) do
+        local stale,none=build_with(change)
+        assert(type(stale)=='table' and stale.code=='stale_plan' and #none==0)
+    end
+end)
 test('published exit rejects changed, unsupported, blocked and exposed nodes',function()
     local d={x=1,z=0,p2=1}
     local cases={

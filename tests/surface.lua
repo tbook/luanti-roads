@@ -5,7 +5,7 @@ local function test(name, fn)
     if not ok then error(name .. ": " .. tostring(err)) end
     count = count + 1
 end
-local bounds = {min_x=-1,max_x=9,min_y=-6,max_y=8,min_z=0,max_z=0}
+local bounds = {min_x=-1,max_x=15,min_y=-6,max_y=8,min_z=0,max_z=0}
 local overrides, metadata, protection, reads, light = {}, {}, {}, 0, {}
 local function key(p) return p.x .. ":" .. p.y .. ":" .. p.z end
 local access = {
@@ -31,11 +31,11 @@ local function snap() return assert(surface.inspect(bounds,"alice",access)) end
 local function set(x,y,name) overrides[x .. ":" .. y .. ":0"] = name end
 test("full bounded scan, band, protection and stable snapshot", function()
     reset(); protection["1:2:0"] = true
-    local s = snap(); assert(reads == 11*15)
+    local s = snap(); assert(reads == 17*15)
     local c=s.get_column(1,0); assert(c.status == "ok" and c.ground_y == 0)
     assert(c.band[-3].kind == "natural" and c.band[5].kind == "air" and c.band[2].protected)
     set(1,1,"mcl_core:water_source"); assert(s.get_column(1,0).status == "ok")
-    assert(s.get_column(10,0).status == "outside")
+    assert(s.get_column(16,0).status == "outside")
 end)
 test("canopy and obstruction in excavation band", function()
     reset(); set(1,4,"mcl_core:leaves"); set(1,-1,"mcl_core:glass")
@@ -137,15 +137,27 @@ test("noon natural daylight distinguishes open sky from dark or unavailable", fu
 end)
 test("VoxeLibre biome surface materials are natural and retain identity", function()
     reset()
-    for x, name in ipairs({"mcl_core:dirt_with_grass_snow", "mcl_core:podzol", "mcl_core:redsand"}) do
+    local materials={"mcl_core:dirt_with_grass_snow", "mcl_core:podzol", "mcl_core:redsand",
+        "mcl_core:coarse_dirt", "mcl_core:mycelium", "mcl_mud:mud",
+        "mcl_colorblocks:hardened_clay", "mcl_colorblocks:hardened_clay_red",
+        "mcl_colorblocks:hardened_clay_orange", "mcl_colorblocks:hardened_clay_yellow",
+        "mcl_colorblocks:hardened_clay_brown", "mcl_colorblocks:hardened_clay_white",
+        "mcl_colorblocks:hardened_clay_silver"}
+    for x, name in ipairs(materials) do
         set(x,0,name)
+        set(x,-1,name) -- generated surface material is also valid filler
     end
     local s=snap()
-    for x, name in ipairs({"mcl_core:dirt_with_grass_snow", "mcl_core:podzol", "mcl_core:redsand"}) do
+    for x, name in ipairs(materials) do
         local col=s.get_column(x,0)
         assert(col.status == "ok" and col.ground_y == 0 and col.material == name)
         assert(col.band[0].kind == "natural" and col.band[0].material == name)
+        assert(col.band[-1].kind == "natural" and col.band[-1].material == name)
         assert(surface.classify({name=name},true).kind == "obstacle")
+    end
+    for _,name in ipairs({"mcl_colorblocks:hardened_clay_blue", "mcl_core:tree",
+        "mcl_mud:packed_mud", "other:coarse_dirt"}) do
+        assert(surface.classify({name=name},false).kind=="obstacle",name)
     end
 end)
 print("ok - " .. count .. " surface inspection tests")

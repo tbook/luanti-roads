@@ -1,6 +1,6 @@
 # Surface inspection
 
-`src/surface.lua` returns a read-only adapter. `inspect(bounds, owner, access)`
+`src/surface.lua` returns a read-only adapter. `inspect(bounds, owner, access, classify)`
 accepts inclusive integer bounds using `min_x`, `max_x`, `min_y`, `max_y`,
 `min_z`, and `max_z`. Its access object provides `get_node(pos)`,
 `has_metadata(pos)`, `is_protected(pos, owner)`, and
@@ -9,7 +9,10 @@ unknown. `engine_access(core)` provides these functions for Luanti. The caller
 must emerge the bounded patch and apply survey budgets before invoking it. The
 inspector additionally rejects volumes over two million nodes. It reads the
 whole vertical window, one column at a time, and keeps only summaries afterward.
-It performs no map writes. Its snapshot getter makes no engine calls.
+It performs no map writes. Its snapshot getter makes no engine calls. The
+optional `classify(node, metadata)` argument defaults to the production
+VoxeLibre allowlist and allows a snapshot to be compared under another explicit
+classification policy.
 
 The adapter deliberately recognizes only specific VoxeLibre node names. Other
 nodes, including metadata-bearing nodes and tree trunks, are obstacles. It
@@ -23,6 +26,34 @@ practical outdoor signal, not proof of an unobstructed sky: transparent roofs
 and stale lighting can cause misclassification. Artificial light must not be
 substituted. The light read is at the same top-window node, with no additional
 emerge or unbounded scan.
+
+## VoxeLibre overworld ground audit
+
+The explicit natural-material allowlist includes the full-block ground and
+bounded earthwork materials Roads currently handles: stone and its exposed ore
+variants, dirt and grass-covered dirt, snow-covered dirt, coarse dirt, podzol,
+mycelium, sand/red sand, gravel, clay, sandstone, common stone variants,
+snow blocks, cobble, and mud. These are solid terrain materials; allowing them
+does not grant permission to write through metadata or protected positions.
+Coarse dirt is included both as a surface and as filler, which covers the
+Testlandia seam reported in issue #75. Mycelium and podzol are natural soil
+surfaces. Mud is the exact `mcl_mud:mud` terrain node; no `mcl_mud` group is
+trusted.
+
+Badlands terracotta is limited to the explicit full-block colors used by
+generated terrain: base, red, orange, yellow, brown, white, and silver
+(light-gray). The `hardened_clay` group is not trusted: other colors or future
+members remain obstacles until their world-generation role and shape are
+audited. Likewise, no general `soil`, `stone`, or `dirt` group is used.
+
+The allowlist remains intentionally incomplete. Tree trunks and roots, logs,
+leaves, structures, liquids, unknown mods, and non-listed terracotta colors
+remain obstacles or are replaceable only where already explicitly permitted.
+Metadata and protection still block writes. A player-placed block whose name
+matches an allowed natural node is indistinguishable from generated terrain
+and remains allowed when it has no metadata and is unprotected. Roads also
+does not yet classify additional overworld materials such as moss, ice, powder
+snow, or dripstone as road ground.
 
 `player_feet(player)` converts the player reference position using the player's
 collision box. `endpoints(snapshot, first_feet, second_feet)` checks both

@@ -7,7 +7,12 @@ local function allow(kind, names)
     for _, name in ipairs(names) do classes[name] = kind end
 end
 allow("natural", {"mcl_core:stone", "mcl_core:dirt", "mcl_core:dirt_with_grass",
-    "mcl_core:dirt_with_grass_snow", "mcl_core:podzol", "mcl_core:redsand",
+    "mcl_core:dirt_with_grass_snow", "mcl_core:coarse_dirt", "mcl_core:mycelium",
+    "mcl_core:podzol", "mcl_core:redsand", "mcl_mud:mud",
+    "mcl_colorblocks:hardened_clay", "mcl_colorblocks:hardened_clay_red",
+    "mcl_colorblocks:hardened_clay_orange", "mcl_colorblocks:hardened_clay_yellow",
+    "mcl_colorblocks:hardened_clay_brown", "mcl_colorblocks:hardened_clay_white",
+    "mcl_colorblocks:hardened_clay_silver",
     "mcl_core:sand", "mcl_core:gravel", "mcl_core:clay", "mcl_core:sandstone",
     "mcl_core:granite", "mcl_core:andesite", "mcl_core:diorite", "mcl_core:snowblock",
     "mcl_core:cobble", "mcl_core:stone_with_coal", "mcl_core:stone_with_iron",
@@ -60,10 +65,12 @@ local function error_result(code, reason) return nil, {code=code, reason=reason}
 -- and get_natural_light(pos, time_of_day).
 -- All must read only, and report missing/unloaded data as nil. Snapshot memory
 -- is proportional to the number of columns, while reads are bounded by volume.
-function surface.inspect(bounds, owner, access)
+function surface.inspect(bounds, owner, access, classify)
+    classify = classify or surface.classify
     if type(bounds) ~= "table" or type(owner) ~= "string" or type(access) ~= "table"
         or type(access.get_node) ~= "function" or type(access.has_metadata) ~= "function"
-        or type(access.is_protected) ~= "function" or type(access.get_natural_light) ~= "function" then
+        or type(access.is_protected) ~= "function" or type(access.get_natural_light) ~= "function"
+        or type(classify) ~= "function" then
         return error_result("invalid_config", "missing bounds, owner, or read functions")
     end
     for _, key in ipairs({"min_x", "max_x", "min_y", "max_y", "min_z", "max_z"}) do
@@ -83,7 +90,7 @@ function surface.inspect(bounds, owner, access)
                 local node = access.get_node(pos)
                 local metadata
                 if node then metadata = access.has_metadata(pos) end
-                local entry = surface.classify(node, metadata)
+                local entry = classify(node, metadata)
                 nodes[y] = entry
                 if entry.kind == "unknown" then unknown = true end
                 if not ground then
