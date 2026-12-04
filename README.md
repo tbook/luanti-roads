@@ -53,10 +53,15 @@ onto it; the road is only reported connected after its walking path is re-checke
 ### Automatic outward roads for new towns (disabled by default)
 
 Setting `roads_outward_automatic` (boolean, default `false`) lets Roads detect a
-newly completed Towns settlement near a player and build one outward road from each
-usable major gate, one at a time. Existing towns are never backfilled. See
+newly completed Towns settlement near a player and build up to four outward roads,
+one intended to grow north (`+z`), east, south and west, one at a time. Each starts
+from a gate facing its direction or, outside the walls, turns from a perpendicular one;
+minor exits (postern, opening) may be used, and a direction that cannot be served is
+reported with a reason (two attempts per direction). Existing towns are never
+backfilled. See
 `docs/roads_outward.md` section 8. `/roads_outward_auto [status|on|off]` shows
-state and pauses it.
+state and pauses it. `/roads_outward [all|list|gate <exit-id>]` does the same four-direction
+planning by hand; `gate <id>` builds a road from one extra major gate.
 
 ### Automatic growth (enabled by default)
 

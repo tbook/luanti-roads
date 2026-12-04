@@ -282,6 +282,14 @@ automatic activation are specified in [the road growth design](road_growth_desig
 for epic #44. That design describes future behavior and preserves the existing
 manual planner and outward-service contracts.
 
+Four-direction outward roads (#74) are described in `docs/roads_outward.md`
+(sections 2a and 8): a pure cardinal assignment (`src/outward_cardinal.lua`) picks one
+exit per direction (aligned, or a turn from a perpendicular exit; opposite exits are
+never used), the policy draws turn targets 45 to 80 degrees from the gate, and a
+published-exit road may only depart within 45 degrees of the gate heading. Surveying,
+planning, rasterization and construction are unchanged and still run one job at a
+time through the shared slot.
+
 ## References
 
 - [Luanti mod structure](https://api.luanti.org/mods/).

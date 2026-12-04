@@ -481,6 +481,19 @@ test('the admin command shows state and pauses', function()
     assert(not ok)
 end)
 
+test('the admin summary lists the last settlement\'s per-direction results', function()
+    local commands = dofile('src/commands.lua')
+    local text = commands.auto_summary({setting = true, enabled = true, last = {settlement_id = 'auto:1:1', outcome = 'complete',
+        directions = {
+            N = {status = 'served', code = 'served', exit_id = '+z:1:2', relation = 'aligned', attempts = 1},
+            E = {status = 'unavailable', code = 'attempts_exhausted', reason = 'E has used 2 attempts', attempts = 2},
+            S = {status = 'unavailable', code = 'no_exit_for_direction', reason = 'no open supported exit', attempts = 1}}}})
+    assert(text:find('N: served by +z:1:2 (aligned), 1 attempt(s)', 1, true), text)
+    assert(text:find('E: unavailable [attempts_exhausted], 2 attempt(s) - E has used 2 attempts', 1, true), text)
+    assert(text:find('S: unavailable [no_exit_for_direction]', 1, true), text)
+    assert(not text:find('W:', 1, true), text)
+end)
+
 test('a failed save in accept rolls back and the town is found again', function()
     local w = world()
     w.towns = {}
