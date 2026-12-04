@@ -297,10 +297,87 @@ test('invalid input fails closed', function()
     assert(not ok and why.code == 'invalid_input')
     ok, why = cardinal.plan(input(four_gates(), {states={g_n='bogus'}}))
     assert(not ok and why.code == 'invalid_input')
-    ok, why = cardinal.plan(input(four_gates(), {operations={{exit_id='g_n', status='mystery'}}}))
+    ok, why = cardinal.plan(input(four_gates(), {operations={{status='built', assigned='N'}}}))
     assert(not ok and why.code == 'invalid_input')
     ok, why = cardinal.plan(input(four_gates(), {attempts={N=-1}}))
     assert(not ok and why.code == 'invalid_input')
+end)
+
+test('terminal, unrecognized and known-write interrupted operations are ignored', function()
+    for _, s in ipairs({'failed', 'cancelled', 'succeeded', 'mystery'}) do
+        local r = plan(input(four_gates(), {operations={{exit_id='g_n', status=s, assigned='N'}}}))
+        assert(r.directions.N.status == 'assigned' and r.directions.N.exit_id == 'g_n', s)
+    end
+    local known = plan(input(four_gates(), {operations={
+        {exit_id='g_n', status='interrupted', writes_known=true, assigned='N'}}}))
+    assert(known.directions.N.status == 'assigned')
+end)
+
+test('several operations on one exit resolve by status, not input order', function()
+    local uncertain = {exit_id='g_n', status='interrupted', writes_known=false, assigned='N', id=1}
+    local served = {exit_id='g_n', status='built', assigned='N', id=2}
+    for _, ops in ipairs({{uncertain, served}, {served, uncertain}}) do
+        local r = plan(input(four_gates(), {operations=ops}))
+        assert(r.directions.N.status == 'served' and r.directions.N.exit_id == 'g_n')
+    end
+end)
+
+test('several same-rank operations on one exit resolve by smaller id regardless of order', function()
+    local x = {exit_id='g_n', status='built', assigned='N', id='op-b'}
+    local y = {exit_id='g_n', status='built', assigned='E', id='op-a'}
+    local one = {gate('g_n', 'wall_gatehouse', {0, 1}, {0, 10})}
+    local first = plan(input(one, {operations={x, y}}))
+    local second = plan(input(one, {operations={y, x}}))
+    assert(dump(first) == dump(second))
+    -- op-a (assigned E) wins: E is served by g_n as a turn, and N is blocked by its own gate.
+    assert(first.directions.E.status == 'served' and first.directions.E.exit_id == 'g_n')
+    assert(first.directions.E.relation == 'turn')
+    assert(first.directions.N.status == 'unavailable' and first.directions.N.code == 'no_exit_for_direction')
+end)
+
+test('a reserving operation without a cardinal direction reserves its exit and serves nothing', function()
+    local r = plan(input({gate('g_n', 'wall_gatehouse', {0, 1}, {0, 10})},
+        {operations={{exit_id='g_n', status='building', assigned='diagonal'}}}))
+    local N = r.directions.N
+    assert(N.status == 'unavailable' and N.code == 'no_exit_for_direction')
+    assert(#N.in_use == 1 and N.in_use[1] == 'g_n')
+    assert(N.reason:find('in use by existing road', 1, true) and N.reason:find('g_n', 1, true))
+    assert(#r.order == 0 and r.next_direction == nil)
+end)
+
+test('an unserved direction whose only exits are held by existing roads names them', function()
+    -- g_e is served as a turn for S by an existing road, so N (where g_e would turn) and E
+    -- (where it is aligned) have no usable exit, and their reasons name g_e.
+    local r = plan(input({gate('g_e', 'wall_gatehouse', {1, 0}, {10, 0})},
+        {operations={{exit_id='g_e', status='built', assigned='S'}}}))
+    assert(r.directions.S.status == 'served' and r.directions.S.relation == 'turn')
+    local N, E = r.directions.N, r.directions.E
+    assert(N.code == 'no_exit_for_direction' and N.in_use[1] == 'g_e')
+    assert(N.reason:find('in use by existing road', 1, true) and N.reason:find('g_e', 1, true))
+    assert(E.code == 'no_exit_for_direction' and E.in_use[1] == 'g_e')
+    assert(E.reason:find('in use by existing road', 1, true))
+    assert(r.directions.W.code == 'no_exit_for_direction' and #r.directions.W.in_use == 0)
+end)
+
+test('two exits claiming one direction: served beats uncertain, then the smaller exit id', function()
+    local gates = {
+        gate('g_n', 'wall_gatehouse', {0, 1}, {0, 10}),
+        gate('post_n', 'wall_postern', {0, 1}, {3, 10}),
+    }
+    local ops = {
+        {exit_id='g_n', status='interrupted', writes_known=false, assigned='N'},
+        {exit_id='post_n', status='built', assigned='N'},
+    }
+    local r1 = plan(input(gates, {operations=ops}))
+    assert(r1.directions.N.status == 'served' and r1.directions.N.exit_id == 'post_n')
+    local r2 = plan(input(gates, {operations={ops[2], ops[1]}}))
+    assert(dump(r1) == dump(r2))
+
+    local tie = plan(input(gates, {operations={
+        {exit_id='post_n', status='interrupted', writes_known=false, assigned='N'},
+        {exit_id='g_n', status='interrupted', writes_known=false, assigned='N'},
+    }}))
+    assert(tie.directions.N.status == 'uncertain' and tie.directions.N.exit_id == 'g_n')
 end)
 
 print('ok - '..count..' outward cardinal assignment tests')

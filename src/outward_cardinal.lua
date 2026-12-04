@@ -112,30 +112,53 @@ function cardinal.plan(input)
         if not STATES[s] then return err("invalid_input", "unknown state for exit " .. tostring(id)) end
     end
 
-    -- Operations: reserving ones serve a direction; interrupted ones with unknown
-    -- writes make their direction uncertain, which is final.
-    local reserved, fixed, op_seen = {}, {}, {}
+    -- Operations. Each op is classified as:
+    --   served:    a reserving status (built, partial, building) with a cardinal direction
+    --              (assigned if it is a cardinal letter, else source_direction);
+    --   uncertain: interrupted with writes_known ~= true and a direction;
+    --   bare:      a reserving or uncertain status without any cardinal direction. Its exit
+    --              is reserved (excluded from candidacy) but serves no direction;
+    --   ignored:   any other status (terminal, unrecognized, or interrupted with known writes).
+    -- Several ops on one exit resolve to one winner: served beats uncertain beats bare, then
+    -- the smaller tostring(op.id), then the direction letter, then the status. Input order
+    -- cannot change the winner because this is a total order over the record fields.
+    -- Several exits claiming one direction: served beats uncertain, then the smaller exit id.
+    -- The losing exit stays reserved but serves nothing. Within a direction the state is final.
+    local RANK = {served = 3, uncertain = 2, bare = 1}
+    local function op_before(a, b)
+        if a.rank ~= b.rank then return a.rank > b.rank end
+        if a.id ~= b.id then return a.id < b.id end
+        if a.dir ~= b.dir then return a.dir < b.dir end
+        return a.status < b.status
+    end
+    local winner = {}
     for _, op in ipairs(operations) do
         if type(op) ~= "table" or not text(op.exit_id) then return err("invalid_input", "operation exit id is required") end
-        if op_seen[op.exit_id] then return err("invalid_input", "exit " .. op.exit_id .. " has two operations") end
-        op_seen[op.exit_id] = true
-        local L = op.assigned
-        if L ~= nil and VECTOR[L] == nil then return err("invalid_input", "operation assigned direction is invalid") end
-        L = L or letter_of(op.source_direction)
+        local kind
         if RESERVING[op.status] then
-            if not L then return err("invalid_input", "reserving operation has no direction") end
-            if fixed[L] then return err("invalid_input", "direction " .. L .. " is claimed twice") end
-            fixed[L] = {status = "served", exit_id = op.exit_id}
-            reserved[op.exit_id] = true
-        elseif op.status == "interrupted" then
-            if op.writes_known ~= true then
-                if not L then return err("invalid_input", "interrupted operation has no direction") end
-                if fixed[L] then return err("invalid_input", "direction " .. L .. " is claimed twice") end
-                fixed[L] = {status = "uncertain", exit_id = op.exit_id}
-                reserved[op.exit_id] = true
+            kind = "served"
+        elseif op.status == "interrupted" and op.writes_known ~= true then
+            kind = "uncertain"
+        end
+        if kind then
+            local L = (op.assigned ~= nil and VECTOR[op.assigned] ~= nil) and op.assigned or letter_of(op.source_direction)
+            if not L then kind = "bare" end
+            local c = {kind = kind, rank = RANK[kind], exit_id = op.exit_id, dir = L or "",
+                id = tostring(op.id or ""), status = tostring(op.status)}
+            if not winner[op.exit_id] or op_before(c, winner[op.exit_id]) then winner[op.exit_id] = c end
+        end
+    end
+    local claims = {}
+    for _, c in pairs(winner) do claims[#claims + 1] = c end
+    table.sort(claims, function(a, b) return a.exit_id < b.exit_id end)
+    local reserved, fixed = {}, {}
+    for _, c in ipairs(claims) do
+        reserved[c.exit_id] = true
+        if c.dir ~= "" then
+            local f = fixed[c.dir]
+            if not f or c.rank > f.rank then
+                fixed[c.dir] = {rank = c.rank, status = c.kind, exit_id = c.exit_id}
             end
-        else
-            return err("invalid_input", "operation status is invalid")
         end
     end
     for L, f in pairs(fixed) do
@@ -154,18 +177,20 @@ function cardinal.plan(input)
     end
 
     -- Candidates per pending direction: open, supported, not opposite, top few by key.
-    local options, opposite, blocked = {}, {}, {}
+    local options, opposite, blocked, in_use = {}, {}, {}, {}
     for _, L in ipairs(pending) do
         local all = {}
-        options[L], opposite[L], blocked[L] = {}, {}, {}
+        options[L], opposite[L], blocked[L], in_use[L] = {}, {}, {}, {}
         for _, e in ipairs(exits) do
             local rel = relation(e.dir, L)
             local state = states[e.id]
             if rel == "opposite" then
                 opposite[L][#opposite[L] + 1] = e.id
-            elseif not reserved[e.id] and BLOCKING[state] then
+            elseif reserved[e.id] then
+                in_use[L][#in_use[L] + 1] = e.id
+            elseif BLOCKING[state] then
                 blocked[L][#blocked[L] + 1] = e.id
-            elseif not reserved[e.id] and (state == nil or state == "open") then
+            elseif state == nil or state == "open" then
                 all[#all + 1] = candidate(e, L, rel, center)
             end
         end
@@ -244,8 +269,12 @@ function cardinal.plan(input)
                 r = {status = "unavailable", code = "blocked", exit_ids = blocked[L],
                     reason = "usable exits are claimed, active or unreadable"}
             else
+                local reason = "no open supported exit faces or turns toward " .. L
+                if #in_use[L] > 0 then
+                    reason = reason .. "; exits in use by existing road: " .. table.concat(in_use[L], ", ")
+                end
                 r = {status = "unavailable", code = "no_exit_for_direction", opposite = opposite[L],
-                    unsupported = ids, reason = "no open supported exit faces or turns toward " .. L}
+                    in_use = in_use[L], unsupported = ids, reason = reason}
             end
         end
         directions[L] = r
