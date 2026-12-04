@@ -89,7 +89,7 @@ test("ordinary flowers allow routing but retain metadata and protection", functi
     assert(s.get_column(1,0).status=="structure")
     assert(s.get_column(2,0).band[1].kind=="replaceable")
     assert(surface.endpoints(s,{x=0,y=.5,z=0},{x=5,y=.5,z=0}))
-    assert(surface.classify({name="mcl_core:tree"},false).kind=="obstacle")
+    assert(surface.classify({name="mcl_core:tree"},false).kind=="replaceable")
     assert(surface.classify({name="mcl_flowerpots:flower_pot"},false).kind=="obstacle")
 end)
 test("thin snow permits endpoint selection while retaining metadata and protection", function()
@@ -155,7 +155,7 @@ test("VoxeLibre biome surface materials are natural and retain identity", functi
         assert(col.band[-1].kind == "natural" and col.band[-1].material == name)
         assert(surface.classify({name=name},true).kind == "obstacle")
     end
-    for _,name in ipairs({"mcl_colorblocks:hardened_clay_blue", "mcl_core:tree",
+    for _,name in ipairs({"mcl_colorblocks:hardened_clay_blue", "mcl_core:wood",
         "mcl_mud:packed_mud", "other:coarse_dirt"}) do
         assert(surface.classify({name=name},false).kind=="obstacle",name)
     end

@@ -227,7 +227,7 @@ local function transition(terrain,c,landing)
                 if e.protected then return nil end
                 writes[#writes+1]={x=p.x,y=y,z=p.z,kind=kind}
             end
-            expectations[#expectations+1]={x=p.x,y=y,z=p.z,kind=e.kind,material=e.material,protected=e.protected}
+            expectations[#expectations+1]={x=p.x,y=y,z=p.z,kind=e.kind,material=e.material,node_param2=e.node_param2,protected=e.protected}
         end
     end
     return {surfaces=surfaces,writes=writes,expectations=expectations,path=walking}

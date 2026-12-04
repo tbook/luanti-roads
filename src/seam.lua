@@ -144,6 +144,7 @@ function seam.derive(raster, plan, source_surfaces, snapshot, classify)
                     and expectation.has_metadata==old.has_metadata and expectation.protected==old.protected
                     or expectation.name==nil and ok and type(entry)=='table' and entry.kind==expectation.kind
                     and entry.material==expectation.material and expectation.protected==old.protected
+                    and (expectation.node_param2==nil or expectation.node_param2==entry.node_param2)
                 if not matches then
                     return changed('source snapshot differs from plan expectation',pos)
                 end

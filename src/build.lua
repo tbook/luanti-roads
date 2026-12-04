@@ -341,7 +341,8 @@ function build.new(plan,ops,done)
             local grass_changed=p.kind=='natural' and entry.kind=='natural'
                 and p.material=='mcl_core:dirt_with_grass_snow' and entry.material=='mcl_core:dirt_with_grass'
             if (not melted_snow and not grass_changed
-                and (entry.kind~=p.kind or entry.material~=p.material)) or protected~=p.protected then
+                and (entry.kind~=p.kind or entry.material~=p.material
+                    or (p.node_param2~=nil and entry.node_param2~=p.node_param2))) or protected~=p.protected then
                 return finish(fail('stale_plan','terrain, metadata, or protection changed at '..p.x..','..p.y..','..p.z))
             end
             end
