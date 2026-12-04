@@ -781,6 +781,14 @@ test('served: a legacy operation without an assigned direction serves its exit f
     assert(next(served) == 'W' and next(served, 'W') == nil)
 end)
 
+test('served: a non-cardinal assigned direction falls back to the exit facing', function()
+    local h = harness()
+    stored_op(h, '+x:0:0', 'built', 'all', {version = 1, assigned = {x = 1, z = 1}}, {direction = {x = 1, z = 0}})
+    local served = assert(h.service:served(SID))
+    assert(served.E and served.E.status == 'served' and served.E.exit_id == '+x:0:0')
+    assert(next(served) == 'E' and next(served, 'E') == nil, 'only the exit facing is served')
+end)
+
 test('served: an interrupted operation with unknown writes is uncertain; served ranks above uncertain', function()
     local h = harness()
     stored_op(h, '+x:0:0', 'interrupted', 'unknown', {version = 1, assigned = {x = 0, z = -1}})

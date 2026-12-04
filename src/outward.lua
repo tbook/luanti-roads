@@ -54,10 +54,12 @@ local function letter_of(d)
     if d.x == -1 and d.z == 0 then return "W" end
     return nil
 end
--- The direction an operation serves: its assigned direction, or for legacy
--- operations without one, the cardinal of its exit's outward direction.
+-- The direction an operation serves: its assigned direction when that is
+-- cardinal, otherwise the cardinal of its exit's outward direction (legacy
+-- operations, and malformed assignments, as growth's seed fallback does).
 local function served_direction(op)
-    if type(op.policy) == "table" and op.policy.assigned ~= nil then return letter_of(op.policy.assigned) end
+    local assigned = type(op.policy) == "table" and letter_of(op.policy.assigned) or nil
+    if assigned then return assigned end
     return letter_of(type(op.source) == "table" and op.source.direction or nil)
 end
 
