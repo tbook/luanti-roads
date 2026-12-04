@@ -135,7 +135,7 @@ local function harness(options)
             get_player_by_name = function(name) return h.players[name] end}
         assert(commands.register(engine, h.controller, surface, function() return CONFIG end, preview,
             {service = h.service, towns = towns_obj or h.adapter, policy = policy, cardinal = cardinal,
-                seed = function() return seed or h.seed end}))
+                registration = h.registration, seed = function() return seed or h.seed end}))
         return registered
     end
     h.cmds = h.commands_with()
@@ -166,10 +166,51 @@ local function harness(options)
     return h
 end
 
+test('durable outward status by settlement and operation survives restart', function()
+    local h = harness()
+    assert(h.run_cmd('roads_outward', nil, 'gate '..EAST))
+    h.run_until(function() return h.build ~= nil end)
+    h.build.done(nil, {writes = 2})
+    local op = assert(h.latest())
+    h.registration = {status = function(_, id) assert(id == op.op_id); return {state = 'blocked',
+        error = {code = 'seam_changed', reason = 'seam differs'}} end}
+    h.restart_service()
+    local ok, msg = h.run_cmd('roads_outward', nil, 'status '..SID)
+    assert(ok and msg:find('blocked', 1, true) and msg:find('seam differs', 1, true), msg)
+    ok, msg = h.run_cmd('roads_outward', nil, 'status '..op.op_id)
+    assert(ok and msg:find(op.op_id, 1, true) and msg:find('seam_changed', 1, true), msg)
+    ok, msg = h.run_cmd('roads_outward', nil, 'list')
+    assert(ok and msg:find(op.op_id, 1, true), msg)
+    local eligibility = h.service.eligibility
+    h.service.eligibility = function(self, sid, exit)
+        if exit then return 'reserved', {state = 'built', op_id = op.op_id} end
+        return eligibility(self, sid, exit)
+    end
+    ok, msg = h.run_cmd('roads_outward', nil, 'list')
+    assert(ok and msg:find(op.op_id, 1, true), msg)
+end)
+
+test('list discovers multiple durable operations including a minor exit', function()
+    local h = harness()
+    h.settlement.exits[1].source = 'wall_postern'
+    local function saved(exit)
+        local op = h.store:new_op(SID, exit, {settlement_id = SID, requester = 'roads:auto', source = {},
+            policy = {}, candidates = {}, attempts = {}, aggregate = {}})
+        op.state = 'partial'; op.writes = 'some'; assert(h.store:save(SID, op)); return op.op_id
+    end
+    local minor, major = saved(EAST), saved(NORTH)
+    h.registration = {status = function() return {state = 'blocked', error = {reason = 'partial construction'}} end}
+    h.restart_service()
+    local ok, msg = h.run_cmd('roads_outward', nil, 'list')
+    assert(ok and msg:find(minor, 1, true) and msg:find(major, 1, true), msg)
+    ok, msg = h.run_cmd('roads_outward', nil, 'status '..minor)
+    assert(ok and msg:find('partial construction', 1, true), msg)
+end)
+
 test('/roads_outward is server-privileged and its help states terrain generation and automatic building', function()
     local h = harness()
     local def = assert(h.cmds.roads_outward)
-    assert(def.privs and def.privs.server == true and def.params == '[all|list|gate <exit-id>]')
+    assert(def.privs and def.privs.server == true and def.params:find('status <operation-or-settlement-id>', 1, true))
     local description = def.description:lower()
     assert(description:find('may generate terrain', 1, true), description)
     assert(description:find('automatically build', 1, true) and description:find('road', 1, true), description)

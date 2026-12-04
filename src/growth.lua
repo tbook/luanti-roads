@@ -187,7 +187,7 @@ function growth.new(ops)
         local minp, maxp = patch_bounds(patch)
         local loaded, result = pcall(ops.load_area, minp, maxp)
         if not loaded or result == false then
-            return nil, error_result("seam_changed", "seam mapblocks could not be loaded", {position = minp})
+            return nil, error_result("seam_unavailable", "seam mapblocks could not be loaded", {position = minp})
         end
         return seam.check_patch(patch.preserved, access, owner, ops.has_timer)
     end

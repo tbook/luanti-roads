@@ -503,24 +503,34 @@ function commands.register(engine,controller,surface,world_config,preview_render
         if not id then return false,tostring(why.code)..": "..tostring(why.reason) end
         return true,"Road planning job "..id.." started. Surveying can generate new terrain; use /roads_status to check progress."
     end)
+    local function outward_status(s)
+                local result=commands.outward_summary(s)
+                if outward.registration and not s.active then
+                    local reg=outward.registration:status(s.op_id,s)
+                    result=result.." Automatic growth registration: "..reg.state
+                        ..(reg.road_id and (" ("..reg.road_id..")") or "")
+                        ..(reg.error and (" ("..tostring(reg.error.code or "unavailable")..": "..tostring(reg.error.reason)..")") or "").."."
+                end
+                return result
+    end
     register("roads_status","Show your road planning status, or the outward road status",function(name)
         local manual=controller:status(name)
         if outward then
             if outward_run then
                 local active=outward.service:status()
-                return true,run_summary(outward_run)..(active and (" "..commands.outward_summary(active)) or "")
+                return true,run_summary(outward_run)..(active and (" "..outward_status(active)) or "")
             end
             local active=outward.service:status()
-            if active then return true,commands.outward_summary(active) end
+            if active then return true,outward_status(active) end
             local last_run=last_runs[name]
             if manual.state=="idle" and last_run then
                 local latest=last_run.last_op and outward.service:operation(last_run.last_op)
-                return true,run_summary(last_run)..(latest and (" "..commands.outward_summary(latest)) or "")
+                return true,run_summary(last_run)..(latest and (" "..outward_status(latest)) or "")
             end
             local settlement=last_outward[name]
             if manual.state=="idle" and settlement then
                 local latest=outward.service:status(settlement)
-                if latest then return true,commands.outward_summary(latest) end
+                if latest then return true,outward_status(latest) end
             end
         end
         return true,summary(manual)
@@ -563,15 +573,19 @@ function commands.register(engine,controller,surface,world_config,preview_render
             end})
     end
     if outward then
-        engine.register_chatcommand("roads_outward",{params="[all|list|gate <exit-id>]", privs={server=true},
+        engine.register_chatcommand("roads_outward",{params="[all|list|gate <exit-id>|status <operation-or-settlement-id>]", privs={server=true},
             description="Build outward roads for the nearest settlement's major gates, planned for north, east, south and west (a gate may turn toward its direction). This may generate terrain and automatically builds roads; no endpoint selection or build step is needed. 'list' shows the plan; 'gate <exit-id>' attempts that gate facing its own direction.",
             func=function(name,param)
-            if not outward.cardinal then return false,"unavailable: the four-direction road planner is not loaded." end
             param=tostring(param or ""):match("^%s*(.-)%s*$")
             local mode,id=param:match("^(%S+)%s+(%S+)$")
             if param=="" or param=="all" then mode="all"
             elseif param=="list" then mode="list"
-            elseif mode~="gate" or not id then return false,"invalid_request: usage /roads_outward [all|list|gate <exit-id>]." end
+            elseif mode=="status" and id then
+                local op=id:find('/',1,true) and outward.service:operation(id) or outward.service:status(id)
+                if not op then return false,"unavailable: no readable outward operation for "..id.."." end
+                return true,outward_status(op)
+            elseif mode~="gate" or not id then return false,"invalid_request: usage /roads_outward [all|list|gate <exit-id>|status <operation-or-settlement-id>]." end
+            if not outward.cardinal then return false,"unavailable: the four-direction road planner is not loaded." end
             local feet,err=player(name); if not feet then return false,err end
             local service=outward.service
             if outward_run then return false,"busy: an outward run is active. Use /roads_status or /roads_cancel." end
@@ -632,8 +646,8 @@ function commands.register(engine,controller,surface,world_config,preview_render
                 return planner.plan({center=record.center,exits=exits,states=states,
                     operations=operations,attempts=attempts or {}})
             end
-            -- list and all start from the nearest open settlement whose plan can start a direction
-            -- (minor exits included). gate <exit-id> keeps the major-only selector.
+            -- List the nearest settlement even when every direction is already served;
+            -- all chooses the nearest settlement with a direction available to start.
             local function planned_settlement(records)
                 local ranked={}
                 for _,r in ipairs(records) do
@@ -646,6 +660,7 @@ function commands.register(engine,controller,surface,world_config,preview_render
                     if a.d2~=b.d2 then return a.d2<b.d2 end
                     return a.r.id<b.r.id
                 end)
+                if mode=="list" and ranked[1] then return ranked[1].r end
                 local first_error
                 for _,entry in ipairs(ranked) do
                     if service:eligibility(entry.r.id)=="open" then
@@ -680,7 +695,7 @@ function commands.register(engine,controller,surface,world_config,preview_render
             if mode=="list" then
                 local lines={"Settlement "..sid.." gates:"}
                 for _,e in ipairs(listed.eligible) do lines[#lines+1]=e.exit_id.." (open)" end
-                for _,e in ipairs(listed.skipped) do lines[#lines+1]=e.exit_id.." ("..e.state..(e.reason and ": "..e.reason or e.op_state and ": "..e.op_state or "")..")" end
+                for _,e in ipairs(listed.skipped) do lines[#lines+1]=e.exit_id.." ("..e.state..(e.reason and ": "..e.reason or e.op_state and ": "..e.op_state or "")..(e.op_id and ", operation "..e.op_id or "")..")" end
                 if listed.published==0 then lines[#lines+1]="no published exits" end
                 local plan,plan_error=plan_for(settlement,{})
                 if plan then

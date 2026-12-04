@@ -162,8 +162,11 @@ function policy.exits(input)
             result.skipped[#result.skipped + 1] = {settlement_id = settlement.id, exit_id = id,
                 state = "unsupported", reason = type(why) == "table" and why.reason or nil}
         elseif not policy.is_major_exit(desc.source) and not (only and MINOR_SOURCES[desc.source]) then
+            local _, detail = input.eligibility(settlement.id, id)
             result.skipped[#result.skipped + 1] = {settlement_id = settlement.id, exit_id = id,
-                state = "minor", source = desc.source, reason = "not a major gate, source " .. tostring(desc.source)}
+                state = "minor", source = desc.source, reason = "not a major gate, source " .. tostring(desc.source),
+                op_state = type(detail) == "table" and detail.state or nil,
+                op_id = type(detail) == "table" and detail.op_id or nil}
         else
             local state, detail = input.eligibility(settlement.id, id)
             if state == "open" then
@@ -171,7 +174,8 @@ function policy.exits(input)
             else
                 result.skipped[#result.skipped + 1] = {settlement_id = settlement.id, exit_id = id,
                     state = tostring(state), source = desc.source,
-                    op_state = type(detail) == "table" and detail.state or nil}
+                    op_state = type(detail) == "table" and detail.state or nil,
+                    op_id = type(detail) == "table" and detail.op_id or nil}
             end
         end
       end

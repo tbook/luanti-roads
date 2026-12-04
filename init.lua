@@ -25,6 +25,7 @@ local outward=load("src/outward.lua")
 local growth_store=load("src/growth_store.lua")
 local growth=load("src/growth.lua")
 local growth_scheduler=load("src/growth_scheduler.lua")
+local growth_registration=load("src/growth_registration.lua")
 local growth_policy=load("src/growth_policy.lua")
 local outward_policy=load("src/outward_policy.lua")
 local outward_auto=load("src/outward_auto.lua")
@@ -150,6 +151,8 @@ do
     -- Proximity activation (#53). Disabled by default: with the setting off there is
     -- no globalstep and nothing calls extend automatically. Commands are unaffected.
     local automatic=core.settings:get_bool("roads_growth_automatic",true)==true
+    local registration=growth_registration.new({enabled=automatic,now=now,store=growth_db,
+        adopt=function(id,actor) return growth_service:adopt(id,actor) end})
     local proximity,proximity_error=growth_scheduler.new({enabled=automatic,now=now,
         connected=function()
             local names={}
@@ -176,7 +179,7 @@ do
         log=function(level,message) core.log(level,message) end})
     if not proximity then error("[roads] cannot initialize growth proximity scheduler: "..tostring(proximity_error.reason)) end
     if automatic then
-        core.register_globalstep(function(dtime) proximity:step() end)
+        core.register_globalstep(function(dtime) registration:step(); proximity:step() end)
         core.log("action","[roads] automatic growth is enabled (roads_growth_automatic)")
     end
     local outward_ops={jobs=controller,growth=growth_service.hooks,towns=towns,store=store,now=now,after=ops.after,
@@ -226,7 +229,7 @@ do
         core.register_globalstep(function(dtime) auto_service:step() end)
         core.log("action","[roads] automatic outward roads for new towns are enabled (roads_outward_automatic)")
     end
-    outward_deps={service=service,towns=towns,policy=outward_policy,cardinal=outward_cardinal,seed=outward_seed,auto=auto_service}
+    outward_deps={service=service,towns=towns,policy=outward_policy,cardinal=outward_cardinal,seed=outward_seed,auto=auto_service,registration=registration}
     growth_deps={service=growth_service,scheduler=proximity}
 end
 assert(commands.register(core,controller,surface,world_config,preview_renderer,outward_deps,growth_deps))

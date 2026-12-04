@@ -38,6 +38,7 @@ local growth_policy = load('growth_policy')
 local connectors, towns_adapter, towns_destinations = load('connectors'), load('towns_adapter'), load('towns_destinations')
 local road_destinations = load('road_destinations')
 local growth_scheduler = load('growth_scheduler')
+local growth_registration = load('growth_registration')
 local access = surface.engine_access(core)
 local SID, EXIT = 'trial:0:0', '+x:200:0'
 local COBBLE, DIRT = 'mcl_core:cobble', 'mcl_core:dirt'
@@ -337,6 +338,8 @@ local function services(trap, counters, opts)
     outward_service_ref = outward_service
     -- Same startup order as init.lua.
     outward_service:recover(); service:recover()
+    local registration = growth_registration.new({enabled = opts.scheduler == true, now = now, store = gstore,
+        adopt = function(id, actor) return service:adopt(id, actor) end})
     local function try(text) return command_defs.roads_grow.func('trial', text) end
     local function grow(text)
         local ok, msg = try(text)
@@ -345,7 +348,7 @@ local function services(trap, counters, opts)
     end
     local function show(towns) visible = {}; for _, t in ipairs(towns) do visible[t.id] = true end end
     return {service = service, outward = outward_service, gstore = gstore, show = show, slot_jobs = slot_jobs, try = try, grow = grow,
-        exits = exits, joins = joins_service, add_exit = add_exit, proximity = proximity, players = players, extends = extends}
+        exits = exits, joins = joins_service, add_exit = add_exit, proximity = proximity, registration = registration, players = players, extends = extends}
 end
 
 -- Polls predicate every half second (80 s limit), then calls then_do. Both run guarded.
@@ -845,7 +848,8 @@ local function sched_one(done, mod_storage)
     wait(function() return s.outward:status() == nil end, function()
         local status = check(s.outward:status(SID))
         assert(status.state == 'built' and status.writes == 'all', core.serialize(status.error))
-        assert(grow('adopt ' .. status.op_id):find('is adopted from outward operation', 1, true))
+        s.registration:step()
+        assert(s.registration:status(status.op_id, status).state == 'registered', 'automatic registration failed')
         local road_id = 'growth:v1:' .. status.op_id
         local function cur() return check(service:status(road_id)) end
         local first = cur()

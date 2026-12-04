@@ -103,7 +103,7 @@ function outward.new(ops)
             aggregate = copy(act and act.agg or op.aggregate),
             current_target = act and op.candidates[act.index] and copy(op.candidates[act.index]) or nil,
             error = copy(op.error), build = copy(op.build), created_at = op.created_at, updated_at = op.updated_at,
-            persisted = not op.persist_failed,
+            persisted = not op.persist_failed, growth = copy(op.growth),
             road = road and {chosen_index = road.chosen_index, requested_target = copy(road.requested_target),
                 resolved_target = copy(road.resolved_target), landing = copy(road.landing),
                 centerline = copy(road.centerline), endpoints = copy(preview_geometry[op.op_id]), terminal = copy(road.terminal),
