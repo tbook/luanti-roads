@@ -90,6 +90,19 @@ test('an outward road records its intended seed before writing and verifies it a
     assert(h.writes > 0 and h.nodes['48:0:0'].name == COBBLE)
 end)
 
+test('the growth seed prefers the operation assigned direction; without one it keeps the exit facing', function()
+    -- The east exit's road is assigned north: the seed prefers +z, not the exit's +x.
+    local h = harness()
+    local status = h.seeded_road({policy = {version = 1, seed = 1, assigned = {x = 0, z = 1}}})
+    local record = assert(h.growth_store:load_record(h.outward:operation(status.op_id).growth.seed_id))
+    assert(record.preferred.x == 0 and record.preferred.z == 1, 'assigned preferred')
+    -- Without an assigned direction the seed keeps the exit's outward direction.
+    h = harness()
+    status = h.seeded_road()
+    record = assert(h.growth_store:load_record(h.outward:operation(status.op_id).growth.seed_id))
+    assert(record.preferred.x == 1 and record.preferred.z == 0, 'exit facing preferred')
+end)
+
 test('legacy operations and failed or unverified seeds are explicitly unadoptable', function()
     local legacy = harness({legacy = true})
     local status = legacy:seeded_road()

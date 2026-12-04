@@ -752,6 +752,65 @@ test('an uncopyable policy is rejected without leaking the slot or a record', fu
     assert(h.service:start(h.request()))
 end)
 
+-- A stored operation in the given state, written directly through the store.
+local function stored_op(h, exit_id, state, writes, policy, source)
+    local op = assert(h.store:new_op(SID, exit_id, {settlement_id = SID, requester = 'alice',
+        policy = policy or {version = 1}, source = source or {}, candidates = {{x = 1, z = 1}}, attempts = {}, aggregate = {}}))
+    op.state, op.writes = state, writes
+    assert(h.store:save(SID, op))
+    return op
+end
+
+test('served: built, partial and building operations serve their assigned direction', function()
+    local h = harness()
+    stored_op(h, '+x:0:0', 'built', 'all', {version = 1, assigned = {x = 0, z = 1}})
+    stored_op(h, '+z:10:10', 'partial', 'some', {version = 1, assigned = {x = 1, z = 0}})
+    stored_op(h, '+x:0:1', 'building', 'unknown', {version = 1, assigned = {x = 0, z = -1}})
+    local served = assert(h.service:served(SID))
+    assert(served.N and served.N.status == 'served' and served.N.state == 'built' and served.N.exit_id == '+x:0:0')
+    assert(served.E and served.E.status == 'served' and served.E.state == 'partial' and served.E.writes == 'some')
+    assert(served.S and served.S.status == 'served' and served.S.state == 'building' and served.S.exit_id == '+x:0:1')
+    assert(served.W == nil, 'an unserved direction is absent')
+end)
+
+test('served: a legacy operation without an assigned direction serves its exit facing', function()
+    local h = harness()
+    stored_op(h, '+x:0:0', 'built', 'all', {version = 1}, {direction = {x = -1, z = 0}})
+    local served = assert(h.service:served(SID))
+    assert(served.W and served.W.status == 'served' and served.W.exit_id == '+x:0:0')
+    assert(next(served) == 'W' and next(served, 'W') == nil)
+end)
+
+test('served: an interrupted operation with unknown writes is uncertain; served ranks above uncertain', function()
+    local h = harness()
+    stored_op(h, '+x:0:0', 'interrupted', 'unknown', {version = 1, assigned = {x = 0, z = -1}})
+    local served = assert(h.service:served(SID))
+    assert(served.S and served.S.status == 'uncertain' and served.S.state == 'interrupted' and served.S.writes == 'unknown')
+    stored_op(h, '+z:10:10', 'interrupted', 'some', {version = 1, assigned = {x = 0, z = -1}})
+    served = assert(h.service:served(SID))
+    assert(served.S.status == 'served' and served.S.exit_id == '+z:10:10')
+    stored_op(h, '+x:0:1', 'interrupted', 'unknown', {version = 1, assigned = {x = 0, z = -1}})
+    served = assert(h.service:served(SID))
+    assert(served.S.status == 'served' and served.S.exit_id == '+z:10:10', 'uncertain never replaces served')
+end)
+
+test('served: failed operations with no writes and zero-write interruptions do not serve', function()
+    local h = harness()
+    stored_op(h, '+x:0:0', 'failed', 'none', {version = 1, assigned = {x = 1, z = 0}})
+    stored_op(h, '+z:10:10', 'interrupted', 'none', {version = 1, assigned = {x = -1, z = 0}})
+    stored_op(h, '+x:0:1', 'cancelled', 'none', {version = 1, assigned = {x = 0, z = 1}})
+    stored_op(h, '+x:0:2', 'built', 'all', {version = 1, assigned = {x = 2, z = 0}})
+    local served = assert(h.service:served(SID))
+    assert(served.E == nil and served.W == nil and served.N == nil and served.S == nil, 'none of these serve')
+end)
+
+test('served: an unreadable settlement record is reported, not as an empty map', function()
+    local h = harness()
+    h.storage.set(outward_store.PREFIX .. SID, 'not a record')
+    local r, e = h.service:served(SID)
+    assert(r == nil and e and e.code == 'unreadable')
+end)
+
 test('outward service refuses incomplete dependencies', function()
     local r, e = outward.new({}); assert(not r and e.code == 'invalid_config')
     r, e = outward.new(nil); assert(not r and e.code == 'invalid_config')
