@@ -603,4 +603,46 @@ test('graded exits still reject a column more than one node off, a larger seam s
     slab_end.opts.ground=function() return 24 end
     assert(sloped(slab_end))
 end)
+test('published exit departure pairs only the exit heading +-45 degrees',function()
+    local access,_,desc,target=fixture.exit({x=1,z=0,p2=1},'flat',2)
+    local terrain=assert(surface.inspect(bounds,'roads:outward',access))
+    -- Heading 0 is the exit heading for an east-facing exit; 2 and 6 are sideways.
+    local function departs(allowed)
+        local proxy={connector_constraints=edges.connector_constraints,evaluate=function(t,anchor,state,heading,config)
+            if state.heading==nil and not allowed[heading] then return {ok=false,code='connector',reason='only selected departures'} end
+            return edges.evaluate(t,anchor,state,heading,config)
+        end}
+        return connectors.exit_endpoints(terrain,desc,target,access,function() end,surface,proxy)
+    end
+    assert(not departs({[2]=true,[6]=true}),'sideways-only departure was paired')
+    assert(departs({[0]=true}),'straight departure refused')
+    assert(departs({[1]=true}),'+45 departure refused')
+    assert(departs({[7]=true}),'-45 departure refused')
+end)
+test('published exit route leaves the root only within the exit heading +-45 degrees',function()
+    local p,err,terrain=exit_resolve({x=0,z=-1,p2=2},'flat',2)
+    assert(p,err and err.reason)
+    local tried={}
+    local proxy={connector_constraints=edges.connector_constraints,evaluate=function(t,anchor,state,heading,config)
+        if state.heading==nil then tried[#tried+1]=heading end
+        return edges.evaluate(t,anchor,state,heading,config)
+    end}
+    -- Restore the real edge module even when the search fails, so later suites are unaffected.
+    assert(planner.set_edges(proxy))
+    local ok,result=pcall(function()
+        local search=assert(planner.new(terrain,{start=p.start.resolved,goal=p.goal.resolved,provenance=p},
+            {road_material='mcl_core:cobble'}))
+        local r=search:step({max_expansions=1000})
+        while r.status=='running' do r=search:step({max_expansions=1000}) end
+        return r
+    end)
+    assert(planner.set_edges(edges))
+    assert(ok,result)
+    assert(result.status=='succeeded',result.error and result.error.reason)
+    -- Heading 6 is the exit heading for a south-facing exit: only 5, 6 and 7 may leave it.
+    assert(#tried==3,'root tried '..#tried..' headings')
+    for _,h in ipairs(tried) do assert(h==5 or h==6 or h==7,'root tried heading '..h) end
+    local first=result.route.headings[1]
+    assert(first==5 or first==6 or first==7,'first edge heading '..tostring(first))
+end)
 print('ok - '..count..' connector inspection tests')
