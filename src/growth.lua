@@ -280,12 +280,15 @@ function growth.new(ops)
         summary.extra = extra
         local id = seed_id(op.op_id)
         local road_id = "growth:v1:" .. op.op_id
+        -- Growth keeps the operation's assigned direction when it has one.
+        local assigned = type(op.policy) == "table" and op.policy.assigned or nil
+        local outward_direction = cardinal(assigned) and assigned or descriptor.direction
         local record = {schema = 1, kind = "seed", id = id, road_id = road_id, origin_op_id = op.op_id,
             settlement_id = op.settlement_id, exit_id = op.exit_id, sequence = 1, from_revision = 0,
             owner = plan.owner, geometry_version = 1, policy_version = 1,
             centerline = copy(plan.centerline), headings = copy(plan.headings),
             terminal = copy(derived.endpoint), terminal_heading = derived.heading,
-            preferred = {x = descriptor.direction.x, z = descriptor.direction.z},
+            preferred = {x = outward_direction.x, z = outward_direction.z},
             footprint = summary, next_seam = derived, state = "intended", created_at = store:now()}
         local bytes, save_err = store:save_record(record)
         if not bytes then return nil, save_err end

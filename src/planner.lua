@@ -28,6 +28,18 @@ local function point(p, integral)
 end
 local function same(a,b) return a.x == b.x and a.y == b.y and a.z == b.z end
 local function key(i,j,h) return i .. ':' .. j .. ':' .. (h == nil and 'start' or h) end
+-- Heading indices follow edges.lua. A published exit leaves straight or on one
+-- 45-degree diagonal from its outward heading; other starts keep all 8 headings.
+local HEADINGS = {{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}}
+local function departure_headings(connector)
+    if type(connector) ~= 'table' or connector.origin ~= 'published_exit' or type(connector.direction) ~= 'table' then return nil end
+    for i,h in ipairs(HEADINGS) do
+        if h[1] == connector.direction.x and h[2] == connector.direction.z then
+            return {(i-2)%8, i-1, i%8}
+        end
+    end
+    return nil
+end
 local function less(a,b)
     if a.f ~= b.f then return a.f < b.f end
     if a.h ~= b.h then return a.h < b.h end
@@ -152,6 +164,7 @@ function planner.new(terrain, request, config)
     local goal_i, goal_j = dx/4,dz/4
     local function heuristic(i,j) return 4 * math.sqrt((goal_i-i)^2 + (goal_j-j)^2) end
     local start = {i=0,j=0,heading=growth and request.start_heading or nil,g=0}
+    local root_headings = departure_headings(request.provenance.start.connector)
     self.records[key(0,0,start.heading)] = start
     push(self.heap,{record=start,g=0,h=heuristic(0,0),f=heuristic(0,0),serial=0})
     local function finish(status, err, route)
@@ -228,7 +241,7 @@ function planner.new(terrain, request, config)
                     return success(rec)
                 end
                 local headings
-                if rec.heading == nil then headings = {0,1,2,3,4,5,6,7}
+                if rec.heading == nil then headings = root_headings or {0,1,2,3,4,5,6,7}
                 else headings = {rec.heading,(rec.heading+1)%8,(rec.heading+7)%8} end
                 for _,h in ipairs(headings) do
                     local edge = edges.evaluate(terrain,a,rec,h,{weights=weights, road_material=road_material, constraints=constraints,

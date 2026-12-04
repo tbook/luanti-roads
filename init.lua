@@ -28,6 +28,7 @@ local growth_scheduler=load("src/growth_scheduler.lua")
 local growth_policy=load("src/growth_policy.lua")
 local outward_policy=load("src/outward_policy.lua")
 local outward_auto=load("src/outward_auto.lua")
+local outward_cardinal=load("src/outward_cardinal.lua")
 
 assert(edges.set_raster(raster))
 assert(planner.set_edges(edges))
@@ -217,7 +218,7 @@ do
             if not player or player:get_hp()<=0 then return nil end
             return surface.player_feet(player)
         end,
-        towns=towns,policy=outward_policy,service=service,
+        towns=towns,policy=outward_policy,cardinal=outward_cardinal,service=service,
         slot_busy=function() return controller.active~=nil end,
         seed=outward_seed,log=function(level,message) core.log(level,message) end})
     if not auto_service then error("[roads] cannot initialize automatic outward roads: "..tostring(auto_error.reason)) end
@@ -225,7 +226,7 @@ do
         core.register_globalstep(function(dtime) auto_service:step() end)
         core.log("action","[roads] automatic outward roads for new towns are enabled (roads_outward_automatic)")
     end
-    outward_deps={service=service,towns=towns,policy=outward_policy,seed=outward_seed,auto=auto_service}
+    outward_deps={service=service,towns=towns,policy=outward_policy,cardinal=outward_cardinal,seed=outward_seed,auto=auto_service}
     growth_deps={service=growth_service,scheduler=proximity}
 end
 assert(commands.register(core,controller,surface,world_config,preview_renderer,outward_deps,growth_deps))

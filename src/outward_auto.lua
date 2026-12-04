@@ -7,10 +7,16 @@
 -- startup require a nearby player before work begins.
 --
 -- Accepted work is a bounded persisted list of settlement ids with the exits
--- already tried. Roads go one gate at a time through `policy.select` (which goes
--- through `policy.exits`, major gates only) and `service:start`, sharing the
--- single job slot. Pure: the clock, storage, players, Towns, policy and service
--- are injected.
+-- already tried and a per-direction record `dirs` (#74). Each step builds the
+-- cardinal plan (src/outward_cardinal.lua) from the settlement's exits, their
+-- states, the store's operations and the attempts so far, then starts the next
+-- direction's exit through `policy.select` (with the assigned direction, so a
+-- differently facing exit turns outside the town) and `service:start`, sharing the
+-- single job slot. A direction gets at most two attempts (the best exit, then one
+-- fallback excluding tried exits); four is a cap, and extra gates stay available
+-- to the manual command. The settlement completes when every direction is
+-- served, uncertain, out of attempts or unavailable. Pure: the clock, storage,
+-- players, Towns, policy, cardinal planner and service are injected.
 local auto = {}
 
 auto.KEY = "outward_auto/v1"
@@ -35,6 +41,13 @@ local TERMINAL = {reserved = true, built = true, partial = true, minor = true, u
 local TRANSIENT = {busy = true, towns_unavailable = true, towns_unsupported = true, storage_failed = true,
     unsupported_world = true, growth_unavailable = true, towns_busy = true}
 
+local VECTOR = {N = {x = 0, z = 1}, E = {x = 1, z = 0}, S = {x = 0, z = -1}, W = {x = -1, z = 0}}
+local function VECTOR_LETTER(v)
+    if type(v) ~= "table" then return nil end
+    for L, c in pairs(VECTOR) do if c.x == v.x and c.z == v.z then return L end end
+    return nil
+end
+
 local function err(code, reason)
     return nil, {code = code, reason = reason}
 end
@@ -49,16 +62,18 @@ end
 function auto.new(ops)
     if type(ops) ~= "table" then return err("invalid_config", "automatic outward options are required") end
     for _, name in ipairs({"now", "time", "storage", "serialize", "deserialize", "connected", "sample", "towns",
-        "policy", "service", "slot_busy", "seed"}) do
+        "policy", "service", "slot_busy", "seed", "cardinal"}) do
         if ops[name] == nil then return err("invalid_config", "automatic outward dependency is missing: " .. name) end
     end
     local log = ops.log or function() end
+    local cardinal = ops.cardinal
     local self = {setting = ops.enabled == true}
 
     local doc, seen_set = nil, {}
     local unreadable = nil
     local dirty, last_flush = false, nil
-    local current = nil            -- {settlement_id, exit_id, op_id}
+    local current = nil            -- {settlement_id, exit_id, op_id, direction}
+    local plans = {}               -- settlement id -> last per-direction summary (memory only)
     local retry_after, last_busy = 0, nil
     local next_step, next_poll = 0, 0
     local cursor = 0
@@ -81,6 +96,17 @@ function auto.new(ops)
         for _, key in ipairs(d.cells) do if type(key) ~= "string" then return false end end
         for _, e in ipairs(d.pending) do
             if type(e) ~= "table" or type(e.id) ~= "string" or type(e.tried) ~= "table" then return false end
+            -- `dirs` is absent in entries saved before cardinal roads: they start empty.
+            if e.dirs ~= nil then
+                if type(e.dirs) ~= "table" then return false end
+                for L, d in pairs(e.dirs) do
+                    if not VECTOR[L] or type(d) ~= "table" or not finite(d.attempts) or d.attempts < 0
+                        or d.attempts ~= math.floor(d.attempts) or d.attempts > auto.MAX_STARTS
+                        or (d.last_exit ~= nil and type(d.last_exit) ~= "string")
+                        or (d.outcome ~= nil and type(d.outcome) ~= "string")
+                        or (d.code ~= nil and type(d.code) ~= "string") then return false end
+                end
+            end
         end
         if d.floor ~= nil and (not finite(d.floor) or d.floor < 0 or d.floor ~= math.floor(d.floor)) then return false end
         if d.head ~= nil and (not finite(d.head) or d.head < 0 or d.head ~= math.floor(d.head)) then return false end
@@ -118,6 +144,7 @@ function auto.new(ops)
             local parsed_ok, parsed = pcall(ops.deserialize, text)
             if parsed_ok and valid_doc(parsed) then
                 doc = parsed
+                for _, e in ipairs(doc.pending) do e.dirs = e.dirs or {} end
                 rebuild_sets()
             else
                 unreadable = "the stored automatic outward state is unreadable"
@@ -207,7 +234,7 @@ function auto.new(ops)
             counters.deferred_full = counters.deferred_full + 1
             return false
         end
-        local entry = {id = settlement.id, center = {x = settlement.center.x, z = settlement.center.z}, tried = {}, starts = 0, transient = 0,
+        local entry = {id = settlement.id, center = {x = settlement.center.x, z = settlement.center.z}, tried = {}, dirs = {}, starts = 0, transient = 0,
             chained = (restart_discovered or caused_by_roads(now)) or nil, since = ops.time()}
         doc.pending[#doc.pending + 1] = entry
         doc.seen[#doc.seen + 1] = settlement.id
@@ -287,6 +314,7 @@ function auto.new(ops)
         local index
         for i, e in ipairs(doc.pending) do if e == entry then index = i; break end end
         if not index then return true end
+        plans[entry.id] = nil
         local previous_last = doc.last
         table.remove(doc.pending, index)
         local last = {settlement_id = entry.id, outcome = outcome, starts = entry.starts, at = ops.time()}
@@ -325,8 +353,10 @@ function auto.new(ops)
         local state = latest and latest.op_id == cur.op_id and latest.state or "unknown"
         local detail = {exit_id = cur.exit_id, op_id = cur.op_id, state = state,
             code = latest and latest.error and latest.error.code or nil}
-        record_last({settlement_id = cur.settlement_id, outcome = "gate", exit_id = cur.exit_id, op_id = cur.op_id,
-            state = state, code = detail.code})
+        record_last({settlement_id = cur.settlement_id, outcome = "gate", direction = cur.direction,
+            exit_id = cur.exit_id, op_id = cur.op_id, state = state, code = detail.code})
+        local d = entry and cur.direction and entry.dirs[cur.direction]
+        if d and d.last_exit == cur.exit_id then d.outcome = state; d.code = detail.code end
         if state == "cancelled" and entry then
             -- An administrator cancelled it: stop this settlement rather than overrule that.
             finish_entry(entry, "cancelled", detail)
@@ -335,6 +365,101 @@ function auto.new(ops)
             if not ok then log("warning", "[roads] automatic outward state not saved: " .. tostring(why.reason)) end
         end
         return true
+    end
+
+    -- Per-direction bookkeeping of one pending entry. entry.dirs[L] (L = N, E, S, W) is
+    -- {attempts, last_exit, outcome, code}; it is saved before an exit is started, so a
+    -- restart counts an interrupted attempt as already made.
+    local function dir_of(entry, L)
+        local d = entry.dirs[L]
+        if not d then d = {attempts = 0}; entry.dirs[L] = d end
+        return d
+    end
+    local function dirs_report(entry)
+        local r = {}
+        for L, d in pairs(entry.dirs) do
+            r[L] = {status = "pending", code = d.code or d.outcome, exit_id = d.last_exit, attempts = d.attempts}
+        end
+        return r
+    end
+    -- The plan's per-direction verdicts in the compact form kept in status and `last`.
+    local function plan_summary(entry, plan)
+        local r = {}
+        for _, L in ipairs(cardinal.ORDER) do
+            local d = plan.directions[L]
+            local item = {status = d.status, code = d.code, exit_id = d.exit_id, relation = d.relation,
+                reason = d.reason, attempts = entry.dirs[L] and entry.dirs[L].attempts or 0}
+            if d.status == "assigned" then item.code = "assigned" end
+            r[L] = item
+        end
+        return r
+    end
+
+    -- Build the cardinal plan for one settlement from its current exits, per-exit
+    -- eligibility, the store's operations and this entry's attempts. `skip` holds exits
+    -- policy refused for this step. Returns {plan, summary, states} or nil, why.
+    local function evaluate(entry, settlement, skip)
+        local ids, seen = {}, {}
+        for _, e in ipairs(settlement.exits or {}) do
+            if type(e) == "table" and type(e.id) == "string" and not seen[e.id] then
+                seen[e.id] = true; ids[#ids + 1] = e.id
+            end
+        end
+        table.sort(ids)
+        local served, served_why = ops.service:served(settlement.id)
+        if not served then
+            return nil, {transient = true, state = "unreadable", code = "blocked",
+                reason = "the outward record of " .. settlement.id .. " cannot be read: " .. tostring(served_why and served_why.reason)}
+        end
+        local exits, states, operations = {}, {}, {}
+        for _, id in ipairs(ids) do
+            local desc, why = ops.towns:exit(settlement, id)
+            if not desc then
+                exits[#exits + 1] = {id = id, unsupported = type(why) == "table" and type(why.reason) == "string"
+                    and why.reason ~= "" and why.reason or "unsupported exit"}
+            elseif not VECTOR_LETTER(desc.direction) or type(desc.anchor) ~= "table" then
+                exits[#exits + 1] = {id = id, unsupported = "the exit has no cardinal direction or anchor"}
+            else
+                exits[#exits + 1] = {id = id, source = desc.source, direction = desc.direction, anchor = desc.anchor}
+                local state
+                if skip[id] or entry.tried[id] then
+                    state = "tried"
+                else
+                    local answer = ops.service:eligibility(settlement.id, id)
+                    if answer == "open" then state = "open"
+                    elseif answer == "reserved" then
+                        -- Reserved exits serve no direction unless `served` says so.
+                        operations[#operations + 1] = {id = "reserved/" .. id, exit_id = id, status = "built"}
+                    elseif answer == "claimed" or answer == "active" or answer == "unreadable" then state = answer
+                    else state = "unreadable" end
+                end
+                states[id] = state
+            end
+        end
+        for L, v in pairs(served) do
+            if type(v) == "table" and type(v.exit_id) == "string" then
+                operations[#operations + 1] = {id = v.op_id, exit_id = v.exit_id, assigned = L,
+                    status = v.status == "served" and "built" or "interrupted", writes_known = v.status == "served"}
+            end
+        end
+        local attempts = {}
+        for _, L in ipairs(cardinal.ORDER) do attempts[L] = entry.dirs[L] and entry.dirs[L].attempts or 0 end
+        local plan, plan_why = cardinal.plan({center = {x = settlement.center.x, z = settlement.center.z},
+            exits = exits, states = states, operations = operations, attempts = attempts})
+        if not plan then return nil, plan_why end
+        return {plan = plan, summary = plan_summary(entry, plan), states = states}
+    end
+
+    -- A direction waits on a claimed, active or unreadable exit. Bounded; then `blocked`.
+    local function wait_for(entry, now, exit_id, state, directions, reason)
+        entry.transient = (entry.transient or 0) + 1
+        retry_after = now + auto.RETRY_DELAY
+        last_error = {code = "blocked", reason = (reason or "an exit is blocked") .. "; waiting"}
+        if entry.transient > auto.MAX_TRANSIENT then
+            return finish_entry(entry, "blocked", {code = "blocked", state = tostring(state), exit_id = exit_id,
+                directions = directions or dirs_report(entry)})
+        end
+        persist()
     end
 
     local function work(now)
@@ -363,82 +488,120 @@ function auto.new(ops)
             last_error = why
             return
         end
-        if entry.starts >= auto.MAX_STARTS then return finish_entry(entry, "limit", {}) end
+        if entry.starts >= auto.MAX_STARTS then
+            return finish_entry(entry, "limit", {directions = plans[entry.id] or dirs_report(entry)})
+        end
         local seed = ops.seed()
-        local chosen, choice_why = ops.policy.select({requester = {x = settlement.center.x, z = settlement.center.z},
-            world_seed = seed, settlements = {settlement},
-            exit = function(s, id) return ops.towns:exit(s, id) end,
-            eligibility = function(sid, eid)
-                if eid and entry.tried[eid] then return "tried" end
-                return ops.service:eligibility(sid, eid)
-            end})
-        if not chosen then
-            if choice_why.code == "no_target" and choice_why.exit_id then
-                -- That gate has no usable target: do not pick it again.
-                entry.tried[choice_why.exit_id] = true
-                entry.starts = entry.starts + 1
-                record_last({settlement_id = entry.id, outcome = "gate", exit_id = choice_why.exit_id, state = "no_target", code = choice_why.code})
-                persist()
-                return
-            elseif choice_why.code == "no_usable_exit" or choice_why.code == "no_eligible_settlement" then
-                -- Complete only when every untried gate is settled for good. Claimed,
-                -- active, unreadable or unknown states may clear: wait, bounded.
-                local blocked
-                for _, item in ipairs(choice_why.skipped or {}) do
-                    if not TERMINAL[item.state] then blocked = item end
-                end
-                for _, item in ipairs(choice_why.blocked or {}) do
-                    if not TERMINAL[item.state] then blocked = item end
-                end
-                if not blocked then return finish_entry(entry, "complete", {code = choice_why.code}) end
-                entry.transient = (entry.transient or 0) + 1
+        -- An exit that policy refuses for the assigned direction is skipped for this
+        -- step only, and the assignment is recomputed (bounded).
+        local skip = {}
+        for _ = 1, 64 do
+            local ev, why = evaluate(entry, settlement, skip)
+            if not ev then
+                if why.transient then return wait_for(entry, now, nil, why.state, nil, why.reason) end
                 retry_after = now + auto.RETRY_DELAY
-                last_error = {code = "blocked", reason = "gate " .. tostring(blocked.exit_id or "(settlement)")
-                    .. " is " .. tostring(blocked.state) .. "; waiting"}
-                if entry.transient > auto.MAX_TRANSIENT then
-                    return finish_entry(entry, "blocked", {code = "blocked", state = tostring(blocked.state),
-                        exit_id = blocked.exit_id})
-                end
-                persist()
+                last_error = why
                 return
             end
-            retry_after = now + auto.RETRY_DELAY
-            last_error = choice_why
-            return
-        end
-        -- Persist the attempt before starting: a restart must not repeat this gate.
-        entry.tried[chosen.exit_id] = true
-        entry.starts = entry.starts + 1
-        local saved, save_why = persist()
-        if not saved then
-            entry.tried[chosen.exit_id] = nil
-            entry.starts = entry.starts - 1
-            retry_after = now + auto.RETRY_DELAY
-            last_error = save_why
-            return
-        end
-        local started, start_why = ops.service:start({settlement_id = chosen.settlement_id, exit_id = chosen.exit_id,
-            requester = "roads:auto", policy = chosen.policy, candidates = chosen.candidates})
-        if started then
-            current = {settlement_id = chosen.settlement_id, exit_id = chosen.exit_id, op_id = started.op_id}
-            return
-        end
-        if TRANSIENT[start_why.code] then
-            entry.tried[chosen.exit_id] = nil
-            entry.starts = entry.starts - 1
-            entry.transient = (entry.transient or 0) + 1
-            retry_after = now + auto.RETRY_DELAY
-            last_error = start_why
-            if entry.transient > auto.MAX_TRANSIENT then
-                return finish_entry(entry, "failed", {code = start_why.code, reason = start_why.reason})
+            local plan = ev.plan
+            plans[entry.id] = ev.summary
+            local L = plan.next_direction
+            if not L then
+                local blocked
+                for _, letter in ipairs(cardinal.ORDER) do
+                    local d = plan.directions[letter]
+                    if d.status == "unavailable" and d.code == "blocked" then blocked = d; break end
+                end
+                if not blocked then
+                    return finish_entry(entry, "complete", {directions = ev.summary})
+                end
+                local exit_id = blocked.exit_ids and blocked.exit_ids[1]
+                return wait_for(entry, now, exit_id, ev.states[exit_id], ev.summary,
+                    "gate " .. tostring(exit_id or "(settlement)") .. " is " .. tostring(ev.states[exit_id]))
             end
-            persist()
-        else
-            -- Refused for this gate (reserved, claimed, invalid): it stays tried.
-            record_last({settlement_id = entry.id, outcome = "gate", exit_id = chosen.exit_id, state = "refused",
-                code = start_why.code})
-            persist()
+            local exit_id = plan.order[1].exit_id
+            local chosen, choice_why = ops.policy.select({requester = {x = settlement.center.x, z = settlement.center.z},
+                world_seed = seed, settlements = {settlement}, exit_id = exit_id, assigned = VECTOR[L],
+                exit = function(s, id) return ops.towns:exit(s, id) end,
+                eligibility = function(sid, eid)
+                    if eid and entry.tried[eid] then return "tried" end
+                    return ops.service:eligibility(sid, eid)
+                end})
+            if not chosen then
+                local code = choice_why.code
+                if code == "no_target" then
+                    -- That exit has no usable target for this direction: it is tried and
+                    -- the attempt is spent. The next step recomputes the fallback.
+                    entry.tried[exit_id] = true
+                    entry.starts = entry.starts + 1
+                    local d = dir_of(entry, L)
+                    d.attempts = d.attempts + 1; d.last_exit = exit_id; d.outcome = "no_target"; d.code = code
+                    record_last({settlement_id = entry.id, outcome = "gate", direction = L, exit_id = exit_id,
+                        state = "no_target", code = code})
+                    persist()
+                    return
+                end
+                local terminal = code == "opposite_direction"
+                if code == "no_usable_exit" then
+                    terminal = true
+                    for _, item in ipairs(choice_why.skipped or {}) do
+                        if not TERMINAL[item.state] then terminal = false end
+                    end
+                end
+                if not terminal then
+                    retry_after = now + auto.RETRY_DELAY
+                    last_error = choice_why
+                    return
+                end
+                skip[exit_id] = true
+            else
+                -- Persist the attempt before starting: a restart must not repeat this exit.
+                local prior = copy(entry.dirs[L])
+                entry.tried[chosen.exit_id] = true
+                entry.starts = entry.starts + 1
+                local d = dir_of(entry, L)
+                d.attempts = d.attempts + 1; d.last_exit = chosen.exit_id; d.outcome = "started"; d.code = nil
+                local function rollback()
+                    entry.tried[chosen.exit_id] = nil
+                    entry.starts = entry.starts - 1
+                    entry.dirs[L] = prior
+                end
+                local saved, save_why = persist()
+                if not saved then
+                    rollback()
+                    retry_after = now + auto.RETRY_DELAY
+                    last_error = save_why
+                    return
+                end
+                local started, start_why = ops.service:start({settlement_id = chosen.settlement_id, exit_id = chosen.exit_id,
+                    requester = "roads:auto", policy = chosen.policy, candidates = chosen.candidates})
+                if started then
+                    current = {settlement_id = chosen.settlement_id, exit_id = chosen.exit_id, op_id = started.op_id,
+                        direction = L}
+                    return
+                end
+                if TRANSIENT[start_why.code] then
+                    rollback()
+                    entry.transient = (entry.transient or 0) + 1
+                    retry_after = now + auto.RETRY_DELAY
+                    last_error = start_why
+                    if entry.transient > auto.MAX_TRANSIENT then
+                        return finish_entry(entry, "failed", {code = start_why.code, reason = start_why.reason,
+                            directions = ev.summary})
+                    end
+                    persist()
+                else
+                    -- Refused for this exit (reserved, claimed, invalid): it stays tried.
+                    d.outcome = "refused"; d.code = start_why.code
+                    record_last({settlement_id = entry.id, outcome = "gate", direction = L, exit_id = chosen.exit_id,
+                        state = "refused", code = start_why.code})
+                    persist()
+                end
+                return
+            end
         end
+        retry_after = now + auto.RETRY_DELAY
+        last_error = {code = "work_failed", reason = "no exit could be assigned within the bounded recomputation"}
     end
 
     ------------------------------------------------------------ public
@@ -490,7 +653,12 @@ function auto.new(ops)
             if i > 4 then break end
             local tried = 0
             for _ in pairs(e.tried) do tried = tried + 1 end
-            pending[#pending + 1] = {settlement_id = e.id, starts = e.starts, tried = tried, chained = e.chained == true}
+            local directions = copy(plans[e.id] or dirs_report(e))
+            for L, d in pairs(e.dirs) do
+                if directions[L] then directions[L].attempts = d.attempts; directions[L].outcome = d.outcome end
+            end
+            pending[#pending + 1] = {settlement_id = e.id, starts = e.starts, tried = tried, chained = e.chained == true,
+                directions = directions}
         end
         return {setting = self.setting, paused = doc.paused == true, enabled = active() and ready and not sequence_error, unreadable = unreadable,
             completion_floor = doc.floor, completion_head = doc.head,

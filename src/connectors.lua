@@ -291,6 +291,20 @@ local function make_endpoint(feet,c,option,extra)
     return {requested=copy(feet),ground=copy(c.selection),resolved=copy(option.landing),connector=connector}
 end
 
+-- Heading indices follow edges.lua: 0=(1,0) 1=(1,1) 2=(0,1) 3=(-1,1) 4=(-1,0) 5=(-1,-1) 6=(0,-1) 7=(1,-1).
+local HEADINGS={{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}}
+
+-- Departure headings for a published exit start: the outward vector and its two
+-- 45-degree neighbours. Any other start returns nil and keeps every heading.
+local function departure_headings(connector)
+    if type(connector)~='table' or connector.origin~='published_exit' or type(connector.direction)~='table' then return nil end
+    for i,h in ipairs(HEADINGS) do
+        if h[1]==connector.direction.x and h[2]==connector.direction.z then
+            return {(i-2)%8,i-1,i%8}
+        end
+    end
+end
+
 -- Pair every start with its goals, keep the pairs the edge rules can enter and
 -- leave at some heading, and reject ambiguous connector continuations.
 local function match_pairs(terrain,starts,goals_of,edges,anchor)
@@ -309,8 +323,9 @@ local function match_pairs(terrain,starts,goals_of,edges,anchor)
                         if provenance[side].connector then
                             local point=provenance[side].resolved
                             local accepted=false
-                            for h=0,7 do
-                                local dir=({{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}})[h+1]
+                            local headings=side=='start' and departure_headings(provenance.start.connector) or {0,1,2,3,4,5,6,7}
+                            for _,h in ipairs(headings) do
+                                local dir=HEADINGS[h+1]
                                 local state=side=='start' and {i=0,j=0} or {i=-dir[1],j=-dir[2]}
                                 local edge=edges.evaluate(terrain,point,state,h,{road_material=full,constraints=constraints})
                                 if edge.ok then accepted=true; break end
@@ -450,9 +465,6 @@ function connectors.exit_endpoints(terrain,desc,target,access,load,surface,edges
     if not matches then return fail(reason,position) end
     return matches
 end
-
--- Heading indices follow edges.lua: 0=(1,0) 1=(1,1) 2=(0,1) 3=(-1,1) 4=(-1,0) 5=(-1,-1) 6=(0,-1) 7=(1,-1).
-local HEADINGS={{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}}
 
 -- Final headings that face into the town: opposite the published outward
 -- vector, plus its two 45-degree neighbours (the one allowed final bend).

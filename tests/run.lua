@@ -308,6 +308,7 @@ dofile("tests/outward.lua")
 dofile("tests/outward_policy.lua")
 dofile("tests/outward_command.lua")
 dofile("tests/outward_auto.lua")
+dofile("tests/outward_cardinal.lua")
 dofile("tests/survey.lua")
 
 dofile("tests/survey_job.lua")
