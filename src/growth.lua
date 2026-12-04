@@ -848,6 +848,7 @@ function growth.new(ops)
         commit(act)
     end
 
+    local next_goal
     local function search_slice(act)
         local started = ops.now()
         local ok, result = pcall(act.search.step, act.search, {max_expansions = 1000, deadline = started + 0.005}, ops.now)
@@ -855,8 +856,9 @@ function growth.new(ops)
             return attempt_failed(act, error_result("invalid_config", "planner step failed: " .. tostring(result)))
         end
         local metrics = result.metrics or {}
-        local delta = math.max(0, (metrics.expansions or 0) - (act.attempt_expansions or 0))
-        act.attempt_expansions = metrics.expansions or 0
+        local delta = math.max(0, (metrics.expansions or 0) - (act.search_expansions or 0))
+        act.search_expansions = metrics.expansions or 0
+        act.attempt_expansions = act.attempt_expansions + delta
         act.agg.expansions = act.agg.expansions + delta
         if result.status == "running" then return later(act, function() search_slice(act) end, 0) end
         if result.status == "succeeded" then return compose_route(act, result.route) end
@@ -864,6 +866,10 @@ function growth.new(ops)
         local err = result.error or error_result("bounded_no_route", "planner did not produce a route")
         -- An exhausted per-attempt allowance fails this attempt only; the
         -- next attempt (and the reserved fallback) still has its share.
+        if act.goals and (err.code == "bounded_no_route" or err.code == "expansion_budget") then
+            act.goal_error = err
+            return later(act, function() next_goal(act) end, 0)
+        end
         attempt_failed(act, err)
     end
 
@@ -947,17 +953,20 @@ function growth.new(ops)
                             ground = copy(start), resolved = copy(start)},
                         goal = copy(arrival.goal)}}
             else
-                local goal_x, goal_z = act.attempt.target.x, act.attempt.target.z
-                local ok, col = pcall(wrapped.get_column, goal_x, goal_z)
-                if not ok or type(col) ~= "table" or col.status ~= "ok" or not integer(col.ground_y) then
-                    return attempt_failed(act, error_result("invalid_endpoint", "the forward target is not known natural ground",
-                        {position = {x = goal_x, z = goal_z}}))
+                -- Directional goals share the original survey and obstacle masks.
+                -- Offsets are lattice aligned and remain inside its 32-node margin.
+                local offsets = act.attempt.kind == "fallback" and {0, 8, -8, 16, -16, 24, -24} or {0}
+                act.goals = {}
+                local dx = act.attempt.target.x - start.x
+                local dz = act.attempt.target.z - start.z
+                local side_x, side_z = 0, 0
+                if math.abs(dx) >= math.abs(dz) then side_z = 1 else side_x = 1 end
+                for _, offset in ipairs(offsets) do
+                    act.goals[#act.goals + 1] = {x = act.attempt.target.x + side_x * offset,
+                        z = act.attempt.target.z + side_z * offset}
                 end
-                local goal = {x = goal_x, y = col.ground_y, z = goal_z}
-                request = {start = copy(start), goal = goal, start_heading = act.patch.heading, start_seam = copy(act.patch),
-                    provenance = {start = {origin = "growth_seam", requested = {x = start.x, y = start.y + 0.5, z = start.z},
-                            ground = copy(start), resolved = copy(start)},
-                        goal = {requested = {x = goal.x, y = goal.y + 0.5, z = goal.z}, ground = copy(goal), resolved = copy(goal)}}}
+                act.goal_index, act.goal_error, act.endpoint_error, act.water_error = 0, nil, nil, nil
+                return next_goal(act)
             end
             local planner_config = {weights = act.config.planner.weights, road_material = act.config.planner.road_material,
                 max_expansions = act.allowance, seam_access = access, seam_has_timer = ops.has_timer}
@@ -965,11 +974,73 @@ function growth.new(ops)
             if not made then serr = error_result("invalid_config", "planner creation failed: " .. tostring(search)); search = nil end
             if not search then return attempt_failed(act, serr or error_result("invalid_config", "planner could not start")) end
             act.search = search
-            act.attempt_expansions = 0
+            act.search_expansions = 0
             set_stage(act, "searching")
             search_slice(act)
         end
         proceed()
+    end
+
+    -- A valid nominal goal retains its original full allowance. If it cannot
+    -- be used as an endpoint, alternatives share the remaining allowance.
+    next_goal = function(act)
+        act.goal_index = act.goal_index + 1
+        local target = act.goals[act.goal_index]
+        if not target then
+            local err = act.goal_error or act.endpoint_error
+                or error_result("bounded_no_route", "no suitable directional target")
+            local observed = act.water_error or act.endpoint_error
+            if act.goal_error and observed and observed ~= act.goal_error then
+                err = copy(err)
+                err.reason = (err.reason or err.code) .. "; " .. observed.reason
+            elseif not act.goal_error and act.water_error and act.endpoint_error ~= act.water_error then
+                err = copy(err)
+                err.reason = (err.reason or err.code) .. "; " .. act.water_error.reason
+            end
+            return attempt_failed(act, err)
+        end
+        local ok, col = pcall(act.terrain.get_column, target.x, target.z)
+        if not ok or type(col) ~= "table" or col.status ~= "ok" or not integer(col.ground_y) then
+            local status = ok and type(col) == "table" and col.status or "unknown"
+            local label = act.goal_index == 1 and "nominal target" or "alternate target"
+            local observed = error_result("invalid_endpoint", label .. " is " .. tostring(status or "unknown")
+                .. (type(col) == "table" and col.reason and (": " .. col.reason) or ""), {position = copy(target)})
+            if not act.endpoint_error then act.endpoint_error = observed end
+            if status == "water" and not act.water_error then act.water_error = observed end
+            return next_goal(act)
+        end
+        local remaining = act.allowance - act.attempt_expansions
+        if remaining < 1 then
+            return attempt_failed(act, error_result("expansion_budget", "directional search expansion allowance exhausted",
+                {limit = act.allowance, observed = act.attempt_expansions}))
+        end
+        local start = act.patch.endpoint
+        local goal = {x = target.x, y = col.ground_y, z = target.z}
+        local request = {start = copy(start), goal = goal, start_heading = act.patch.heading, start_seam = copy(act.patch),
+            provenance = {start = {origin = "growth_seam", requested = {x = start.x, y = start.y + 0.5, z = start.z},
+                    ground = copy(start), resolved = copy(start)},
+                goal = {requested = {x = goal.x, y = goal.y + 0.5, z = goal.z}, ground = copy(goal), resolved = copy(goal)}}}
+        local count = #act.goals - act.goal_index + 1
+        local allowance = act.goal_index == 1 and remaining or math.floor(remaining / count)
+        allowance = math.max(1, allowance)
+        local config = {weights = act.config.planner.weights, road_material = act.config.planner.road_material,
+            max_expansions = allowance, seam_access = access, seam_has_timer = ops.has_timer}
+        local made, search, err = pcall(ops.new_planner, act.terrain, request, config)
+        if not made then return attempt_failed(act, error_result("invalid_config", "planner creation failed: " .. tostring(search))) end
+        if not search then
+            if type(err) == "table" and err.code == "blocked_destination" then
+                if type(err.reason) == "string" and err.reason:find("water", 1, true) and not act.water_error then
+                    act.water_error = err
+                end
+                act.goal_error = err
+                return later(act, function() next_goal(act) end, 0)
+            end
+            return attempt_failed(act, err or error_result("invalid_config", "planner could not start"))
+        end
+        if act.goal_index == 1 then act.goals = nil end
+        act.search, act.search_expansions = search, 0
+        set_stage(act, "searching")
+        search_slice(act)
     end
 
     local function poll_survey(act)
@@ -1062,7 +1133,7 @@ function growth.new(ops)
     next_attempt = function(act)
         act.index = act.index + 1
         act.attempt_chunks, act.attempt_expansions = 0, 0
-        act.attachment, act.joined = nil, nil
+        act.attachment, act.joined, act.goals = nil, nil, nil
         act.claims = copy(act.base_claims)
         local a = act.list[act.index]
         act.attempt = a

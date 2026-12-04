@@ -52,6 +52,10 @@ local function harness(options)
         local cache = {}
         t.get_column = function(x, z)
             if x < bounds.min_x or x > bounds.max_x or z < bounds.min_z or z > bounds.max_z then return {status = 'outside'} end
+            if h.column_override then
+                local overridden = h.column_override(x, z)
+                if overridden then return overridden end
+            end
             local id = x..':'..z
             if cache[id] then return cache[id] end
             local ground = -8

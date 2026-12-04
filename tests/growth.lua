@@ -278,6 +278,154 @@ test('incoming claims reject outward admission and the synchronous preflight, ev
 end)
 
 ------------------------------------------------------------------ one-cycle continuation
+test('directional fallback tries bounded dry alternatives and reports water', function()
+    for run = 1, 2 do
+        local h = harness()
+        local road_id = h.adopted()
+        local goals, limits = {}, 0
+        h.column_override = function(x, z)
+            if (x == 144 or x == 112) and z == 0 then return {status = 'water', reason = 'obstruction above ground'} end
+        end
+        h.on_planner = function(_, request, config)
+            goals[#goals + 1] = request.goal
+            limits = limits + config.max_expansions
+        end
+        assert(h.run_cycle(road_id))
+        assert(h.road(road_id).endpoint.x == 144 and h.road(road_id).endpoint.z == 8)
+        assert(#goals == 1 and goals[1].z == 8 and limits <= 150000 and h.surveys == 1)
+        assert(h.builds == 1 and h.road(road_id).revision == 2)
+    end
+    local h = harness()
+    local road_id = h.adopted()
+    h.column_override = function(x)
+        if x == 144 or x == 112 then return {status = 'water', reason = 'obstruction above ground'} end
+    end
+    h.run_cycle(road_id)
+    assert(h.road(road_id).state == 'stopped' and h.road(road_id).stop.reason:find('water'))
+    assert(h.builds == 0 and h.surveys == 2)
+    h.restart()
+    assert(h.road(road_id).state == 'stopped' and h.builds == 0)
+end)
+
+test('failed alternative search advances within shared allowance', function()
+    local h = harness()
+    local road_id = h.adopted()
+    local goals, total = {}, 0
+    h.column_override = function(x, z)
+        if (x == 144 or x == 112) and z == 0 then return {status = 'water'} end
+    end
+    h.planner_wrap = function(job, config, request)
+        goals[#goals + 1] = request.goal.z
+        total = total + config.max_expansions
+        if #goals == 1 then
+            return {step = function() return {status = 'failed', error = {code = 'bounded_no_route', reason = 'blocked'},
+                metrics = {expansions = 1}} end}
+        end
+        return job
+    end
+    assert(h.run_cycle(road_id))
+    assert(goals[1] == 8 and goals[2] == -8 and h.road(road_id).endpoint.z == -8)
+    assert(total <= 150000 and h.surveys == 1 and h.builds == 1)
+end)
+
+test('a blocked nominal goal cap advances to a dry alternative', function()
+    local h = harness()
+    local road_id = h.adopted()
+    local goals = {}
+    h.column_override = function(x, z)
+        if x == 144 and z == 1 then return {status = 'water', reason = 'obstruction above ground'} end
+    end
+    h.on_planner = function(_, request) goals[#goals + 1] = request.goal.z end
+    assert(h.run_cycle(road_id))
+    assert(goals[1] == 0 and goals[2] == 8 and h.road(road_id).endpoint.z == 8 and h.builds == 1)
+end)
+
+test('a water nominal target and unreachable dry goals both appear in the stop', function()
+    local h = harness()
+    local road_id = h.adopted()
+    h.column_override = function(x, z)
+        if (x == 144 or x == 112) and z == 0 then return {status = 'water'} end
+    end
+    h.planner_wrap = function()
+        return {step = function() return {status = 'failed', error = {code = 'bounded_no_route', reason = 'frontier exhausted'},
+            metrics = {expansions = 1}} end}
+    end
+    h.run_cycle(road_id)
+    local stop = h.road(road_id).stop
+    assert(stop.code == 'bounded_no_route' and stop.reason:find('frontier exhausted') and stop.reason:find('water'))
+    assert(h.builds == 0)
+end)
+
+test('water observations identify alternate targets accurately', function()
+    for _, nominal_unknown in ipairs({true}) do
+        local h = harness()
+        local road_id = h.adopted()
+        h.column_override = function(x, z)
+            if x == 144 or x == 112 then
+                if z == 0 and nominal_unknown then return {status = 'unknown'} end
+                if z == 8 then return {status = 'water'} end
+            end
+        end
+        h.planner_wrap = function()
+            return {step = function() return {status = 'failed', error = {code = 'bounded_no_route', reason = 'unreachable'},
+                metrics = {expansions = 1}} end}
+        end
+        h.run_cycle(road_id)
+        local reason = h.road(road_id).stop.reason
+        assert(reason:find('unreachable') and reason:find('alternate target is water'), reason)
+    end
+end)
+
+test('water in a rejected goal cap survives later route failures', function()
+    local h = harness()
+    local road_id = h.adopted()
+    h.column_override = function(x, z)
+        if (x == 144 or x == 112) and z == 1 then return {status = 'water'} end
+    end
+    h.planner_wrap = function()
+        return {step = function() return {status = 'failed', error = {code = 'bounded_no_route', reason = 'unreachable'},
+            metrics = {expansions = 1}} end}
+    end
+    h.run_cycle(road_id)
+    local stop = h.road(road_id).stop
+    assert(stop.code == 'bounded_no_route' and stop.reason:find('unreachable') and stop.reason:find('water'), stop.reason)
+end)
+
+test('unreachable dry nominal goals do not trigger lateral searches', function()
+    local h = harness()
+    local road_id = h.adopted()
+    local count = 0
+    h.planner_wrap = function()
+        count = count + 1
+        return {step = function() return {status = 'failed', error = {code = 'bounded_no_route', reason = 'unreachable'},
+            metrics = {expansions = 1}} end}
+    end
+    h.run_cycle(road_id)
+    assert(count == 2 and h.surveys == 2 and h.road(road_id).stop.code == 'bounded_no_route')
+end)
+
+test('the nominal goal retains its full attempt search budget', function()
+    local h = harness()
+    local road_id = h.adopted()
+    local allowance
+    h.on_planner = function(_, _, config) allowance = config.max_expansions end
+    h.planner_wrap = function(job)
+        local delayed = false
+        return {step = function(_, limits, now)
+            if not delayed then
+                delayed = true
+                return {status = 'running', metrics = {expansions = 20000}}
+            end
+            local result = job:step(limits, now)
+            result.metrics.expansions = result.metrics.expansions + 20000
+            return result
+        end}
+    end
+    assert(h.run_cycle(road_id))
+    assert(allowance == 75000 and h.road(road_id).endpoint.z == 0)
+    assert(h.road(road_id).attempts[1].expansions >= 20000)
+end)
+
 test('one cycle persists intent, prepares, reserves, waits, builds once and publishes the next endpoint', function()
     local h = harness()
     local road_id = h.adopted()
@@ -401,7 +549,7 @@ test('the obstacle index masks stored roads and refuses dense or oversized cover
     assert(road.state == 'stopped' and h.builds == 0 and road.attempts[1].targets[1].outcome == 'road_overlap',
         road.stop and road.stop.code)
     -- The fallback target then sees the registered wall in its own complete coverage and is blocked.
-    assert(road.stop.code == 'bounded_no_route' and road.revision == 1)
+    assert((road.stop.code == 'bounded_no_route' or road.stop.code == 'expansion_budget') and road.revision == 1, road.stop.code)
 end)
 
 ------------------------------------------------------------------ failures
