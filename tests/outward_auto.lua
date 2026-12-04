@@ -4,6 +4,7 @@
 -- the real Towns exit normalizer run.
 local auto = dofile('src/outward_auto.lua')
 local policy = dofile('src/outward_policy.lua')
+local cardinal = dofile('src/outward_cardinal.lua')
 local adapter = dofile('src/towns_adapter.lua')
 local fixture = dofile('tests/towns_fixture.lua')
 local count = 0
@@ -123,24 +124,46 @@ local function world(options)
         if w.active and w.active.settlement_id == sid then return 'active', {} end
         if eid and w.claimed and w.claimed[sid..'/'..eid] then return 'claimed', {} end
         local op = eid and w.build[sid..'/'..eid]
-        if op and (op.state == 'built' or op.state == 'partial') then return 'reserved', {state = op.state} end
+        if op and (op.state == 'built' or op.state == 'partial' or (op.state == 'interrupted' and op.writes ~= 'none')) then
+            return 'reserved', {state = op.state}
+        end
         return 'open'
+    end
+    local LETTER = {['0,1'] = 'N', ['1,0'] = 'E', ['0,-1'] = 'S', ['-1,0'] = 'W'}
+    function service:served(sid)
+        if w.unreadable_store then return nil, {code = 'unreadable', reason = 'store unreadable'} end
+        local result = {}
+        for _, op in pairs(w.build) do
+            local d = op.assigned and LETTER[op.assigned.x..','..op.assigned.z]
+            local status
+            if op.settlement_id == sid and d then
+                if op.state == 'built' or op.state == 'partial' or op.state == 'building' then status = 'served'
+                elseif op.state == 'interrupted' and op.writes == 'unknown' then status = 'uncertain'
+                elseif op.state == 'interrupted' and op.writes ~= 'none' then status = 'served' end
+                if status then
+                    result[d] = {op_id = op.op_id, exit_id = op.exit_id, state = op.state, writes = op.writes, status = status}
+                end
+            end
+        end
+        return result
     end
     function service:start(request)
         if w.fail_start then return nil, {code = w.fail_start, reason = 'scripted'} end
         if w.busy or w.active then return nil, {code = 'busy', reason = 'slot'} end
         w.started[#w.started+1] = request
         local op = {op_id = request.settlement_id..'/op'..#w.started, settlement_id = request.settlement_id,
-            exit_id = request.exit_id, state = 'planning', active = true}
+            exit_id = request.exit_id, state = 'planning', active = true,
+            assigned = request.policy and request.policy.assigned, writes = 'none'}
         w.active = op; w.state[request.settlement_id] = op
         return {op_id = op.op_id, state = 'planning'}
     end
     w.service = service
     -- Finish the active operation with a terminal state.
-    function w.finish(state, code)
+    function w.finish(state, code, writes)
         local op = w.active
         w.active = nil
         op.state = state; op.active = false
+        op.writes = writes or ((state == 'built' or state == 'partial') and 'some' or 'none')
         if code then op.error = {code = code} end
         w.build[op.settlement_id..'/'..op.exit_id] = op
     end
@@ -153,7 +176,7 @@ local function world(options)
                 table.sort(names); return names
             end,
             sample = function(name) return w.players[name] end,
-            towns = w.towns_api, policy = policy, service = service,
+            towns = w.towns_api, policy = policy, cardinal = cardinal, service = service,
             slot_busy = function() return w.busy or w.active ~= nil end,
             seed = function() return '4242' end}
         for k, v in pairs(extra or {}) do o[k] = v end
@@ -200,7 +223,7 @@ test('seeding does not backfill existing towns, however they are first met', fun
     assert(#w.started == 0)
 end)
 
-test('a town completing in observed land is new and builds every major gate sequentially', function()
+test('a town completing in observed land is new and builds one road per cardinal direction sequentially', function()
     local w = world()
     w.towns = {town('auto:0:0', 0, 0)}
     at(w, 'p', 0, 0)
@@ -212,25 +235,25 @@ test('a town completing in observed land is new and builds every major gate sequ
     w.run(3)
     assert(#w.started == 1 and w.started[1].settlement_id == 'auto:3:0' and w.started[1].requester == 'roads:auto')
     assert(#w.started[1].candidates >= 1)
-    local first = w.started[1].exit_id
     -- Nothing else starts while the first operation holds the slot.
     w.run(20)
     assert(#w.started == 1)
-    w.finish('built')
-    w.run(3)
-    assert(#w.started == 2 and w.started[2].exit_id ~= first)
-    w.finish('built'); w.run(3)
-    assert(#w.started == 3)
+    for i = 1, 3 do w.finish('built'); w.run(3); assert(#w.started == i + 1, #w.started) end
     w.finish('built'); w.run(5)
-    -- Three major gates built; the minor postern is never started and the entry is done.
-    assert(#w.started == 3, #w.started)
-    local seen_exit = {}
+    -- The postern faces south and serves S: four roads, one per direction, all from distinct exits.
+    assert(#w.started == 4, #w.started)
+    local seen_exit, seen_dir = {}, {}
     for _, r in ipairs(w.started) do
-        assert(not seen_exit[r.exit_id] and not r.exit_id:find('^%-z'), r.exit_id)
+        assert(not seen_exit[r.exit_id], r.exit_id)
         seen_exit[r.exit_id] = true
+        local a = r.policy.assigned
+        assert(r.policy.relation == 'aligned')
+        seen_dir[a.x..','..a.z] = true
     end
+    assert(seen_dir['0,1'] and seen_dir['1,0'] and seen_dir['0,-1'] and seen_dir['-1,0'])
     st = w.auto:status()
     assert(st.pending == 0 and st.last.outcome == 'complete', tostring(st.last and st.last.outcome))
+    for _, L in ipairs({'N', 'E', 'S', 'W'}) do assert(st.last.directions[L].status == 'served', L) end
 end)
 
 test('partial and failed gates are not retried; the next gate still runs', function()
@@ -692,6 +715,311 @@ test('saved busy-period ceiling survives restart even for a later startup head',
     w.busy = false; w.make(); w.run(auto.QUIET + 10)
     at(w, 'p', 0, 0); w.run(15)
     assert(w.auto:status().pending_list[1].chained and #w.started == 0)
+end)
+
+
+------------------------------------------------------------ cardinal roads (#74)
+-- A town whose exits are listed as {side, source, lateral}: side is '+x', '-x', '+z' or '-z'
+-- (the way the exit faces); lateral moves it along the wall.
+local SIDES = {['+x'] = {x=1, z=0}, ['-x'] = {x=-1, z=0}, ['+z'] = {x=0, z=1}, ['-z'] = {x=0, z=-1}}
+local function ctown(id, cx, cz, specs)
+    local exits = {}
+    for _, sp in ipairs(specs) do
+        local d, lat = SIDES[sp[1]], sp[3] or 0
+        local x = cx + d.x * 50 + (d.z ~= 0 and lat or 0)
+        local z = cz + d.z * 50 + (d.x ~= 0 and lat or 0)
+        exits[#exits+1] = exit_at(d, x, z, sp[2] or 'wall_gatehouse')
+    end
+    local s = fixture.settlement(id, exits)
+    s.center = {x=cx, y=1, z=cz}
+    s.reservation = {min={x=cx-40, y=-10, z=cz-40}, max={x=cx+40, y=40, z=cz+40}}
+    s.core = {x1=cx-40, z1=cz-40, x2=cx+40, z2=cz+40}; s.structures = {}
+    return s
+end
+local LETTER = {['0,1'] = 'N', ['1,0'] = 'E', ['0,-1'] = 'S', ['-1,0'] = 'W'}
+local function letter(r) return LETTER[r.policy.assigned.x..','..r.policy.assigned.z] end
+-- A running world with one new town accepted and ready to start.
+local function new_world(s, opts)
+    local w = world(); w.towns = {}
+    at(w, 'p', s.center.x - 20, s.center.z); w.make(); w.run(15)
+    for k, v in pairs(opts or {}) do w[k] = v end
+    w.towns[1] = s
+    w.run(25)
+    return w
+end
+-- Finish every operation as `state` until the settlement completes; returns the started list by direction.
+local function drain(w, state, limit)
+    for _ = 1, limit or 20 do
+        w.run(3)
+        if w.active then w.finish(state or 'built') elseif w.auto:status().pending == 0 then break end
+    end
+    local by = {}
+    for _, r in ipairs(w.started) do by[letter(r)] = r end
+    return by
+end
+
+test('four suitably facing gates serve four directions and a fifth gate stays unused (cap of four)', function()
+    local w = new_world(ctown('auto:9:9', 300, 0, {{'+z'}, {'+x'}, {'-z'}, {'-x'}, {'+x', 'wall_gatehouse', 15}}))
+    local by = drain(w)
+    assert(#w.started == 4, #w.started)
+    for _, L in ipairs({'N', 'E', 'S', 'W'}) do assert(by[L] and by[L].policy.relation == 'aligned', L) end
+    -- E goes to the gate nearest the centre line, not the extra one.
+    assert(by.E.exit_id == '+x:350:0', by.E.exit_id)
+    local st = w.auto:status()
+    assert(st.pending == 0 and st.last.outcome == 'complete')
+end)
+
+test('a town with only minor exits is served from its posterns and openings', function()
+    local w = new_world(ctown('auto:9:9', 300, 0, {{'+z', 'wall_postern'}, {'+x', 'wall_opening'}, {'-z', 'wall_postern'}}))
+    local by = drain(w)
+    assert(#w.started == 3 and by.N and by.E and by.S and not by.W, #w.started)
+    local st = w.auto:status()
+    assert(st.last.outcome == 'complete' and st.last.directions.W.status == 'unavailable'
+        and st.last.directions.W.code == 'no_exit_for_direction', tostring(st.last.directions.W.code))
+end)
+
+test('a direction without a facing exit turns outside the town from another gate, after aligned roads', function()
+    -- Two east gates; only one can serve E, so the other turns south.
+    local w = new_world(ctown('auto:9:9', 300, 0, {{'+z'}, {'+x', 'wall_gatehouse', 0}, {'+x', 'wall_gatehouse', -30}, {'-x'}}))
+    local by = drain(w)
+    assert(#w.started == 4, #w.started)
+    assert(w.started[4].policy.relation == 'turn' and letter(w.started[4]) == 'S', 'turns are started last')
+    assert(w.started[4].exit_id == '+x:350:-30', w.started[4].exit_id)
+    assert(by.E.exit_id == '+x:350:0' and by.E.policy.relation == 'aligned')
+    -- The turn's targets lie south of the gate's landing, inside the 45-80 degree sector.
+    local d = w.started[4].descriptor
+    local n = w.started[4].policy.nominal
+    for _, c in ipairs(w.started[4].candidates) do assert(c.z < n.z and c.x > n.x, 'candidate south and east') end
+    assert(w.auto:status().last.directions.S.relation == 'turn')
+end)
+
+test('insufficient and unusable exits are reported with reasons, never claimed as served', function()
+    -- No exits at all: complete immediately, every direction explained.
+    local w = new_world(ctown('auto:9:9', 300, 0, {}))
+    w.run(5)
+    local st = w.auto:status()
+    assert(#w.started == 0 and st.pending == 0 and st.last.outcome == 'complete')
+    for _, L in ipairs({'N', 'E', 'S', 'W'}) do
+        local d = st.last.directions[L]
+        assert(d.status == 'unavailable' and d.code == 'no_exit_for_direction' and d.reason, L)
+    end
+    -- An unrecognised exit source is unsupported and not used.
+    local w2 = new_world(ctown('auto:9:9', 300, 0, {{'+x', 'mystery'}}))
+    w2.run(5)
+    assert(#w2.started == 0 and w2.auto:status().last.directions.E.code == 'no_exit_for_direction')
+    -- One east gate: E is served; W is opposite, N and S have no further exit.
+    local w3 = new_world(ctown('auto:9:9', 300, 0, {{'+x'}}))
+    drain(w3)
+    assert(#w3.started == 1)
+    local last = w3.auto:status().last
+    assert(last.outcome == 'complete' and last.directions.E.status == 'served')
+    for _, L in ipairs({'N', 'S', 'W'}) do
+        assert(last.directions[L].status == 'unavailable' and last.directions[L].code == 'no_exit_for_direction', L)
+    end
+end)
+
+test('a direction already served by an existing road is not started again', function()
+    local s = ctown('auto:9:9', 300, 0, {{'+z'}, {'+x'}, {'-x'}})
+    local w = new_world(s, {busy = true})
+    -- A manual road already built from the north gate (assigned N).
+    w.build['auto:9:9/+z:300:50'] = {op_id = 'auto:9:9/manual', settlement_id = 'auto:9:9', exit_id = '+z:300:50',
+        state = 'built', writes = 'some', assigned = {x=0, z=1}}
+    w.busy = false
+    local by = drain(w)
+    assert(#w.started == 2 and by.E and by.W and not by.N, #w.started)
+    assert(w.auto:status().last.directions.N.status == 'served')
+end)
+
+test('an exit claimed elsewhere is waited on, bounded, then reported blocked; other directions proceed', function()
+    local s = ctown('auto:9:9', 300, 0, {{'+x'}, {'-x'}})
+    local w = new_world(s, {claimed = {['auto:9:9/-x:250:0'] = true}})   -- an incoming growth road holds the west gate
+    assert(#w.started == 1 and w.started[1].exit_id == '+x:350:0')
+    w.finish('built')
+    w.run(3)
+    local st = w.auto:status()
+    assert(#w.started == 1 and st.pending == 1 and st.last_error.code == 'blocked', 'waits, not complete')
+    w.claimed = nil
+    w.run(auto.RETRY_DELAY + 3)
+    assert(#w.started == 2 and w.started[2].exit_id == '-x:250:0')
+    -- The claim never clears: abandoned as blocked.
+    local w2 = new_world(ctown('auto:9:9', 300, 0, {{'+x'}, {'-x'}}), {claimed = {['auto:9:9/-x:250:0'] = true}})
+    w2.finish('built')
+    w2.run(auto.RETRY_DELAY * (auto.MAX_TRANSIENT + 3))
+    st = w2.auto:status()
+    assert(st.pending == 0 and st.last.outcome == 'blocked' and st.last.directions.E.status == 'served'
+        and st.last.directions.W.code == 'blocked' and st.last.exit_id == '-x:250:0', tostring(st.last.outcome))
+    assert(#w2.started == 1)
+end)
+
+test('another operation holding the shared slot delays work without spending an attempt', function()
+    local w = new_world(ctown('auto:9:9', 300, 0, {{'+x'}, {'-x'}}), {busy = true})
+    w.run(40)
+    assert(#w.started == 0 and w.auto:status().pending == 1)
+    local saved = deserialize(w.store.data[auto.KEY])
+    assert(next(saved.pending[1].dirs) == nil)
+    w.busy = false; w.run(3)
+    assert(#w.started == 1)
+end)
+
+test('each direction gets one fallback after a no-write failure, and no more', function()
+    local w = new_world(ctown('auto:9:9', 300, 0, {{'+x', 'wall_gatehouse', 0}, {'+x', 'wall_gatehouse', 12}, {'+x', 'wall_gatehouse', -12}}))
+    local by = drain(w, 'failed')
+    -- E: best exit, then one fallback; the third gate is never tried for E. The others turn from the rest.
+    local e = {}
+    for _, r in ipairs(w.started) do if letter(r) == 'E' then e[#e+1] = r.exit_id end end
+    assert(#e == 2 and e[1] ~= e[2], #e)
+    assert(#w.started <= auto.MAX_STARTS)
+    local st = w.auto:status()
+    assert(st.pending == 0 and st.last.outcome == 'complete')
+    assert(st.last.directions.E.code == 'attempts_exhausted' and st.last.directions.E.status == 'unavailable',
+        tostring(st.last.directions.E.code))
+    -- No exit is ever started twice.
+    local seen = {}
+    for _, r in ipairs(w.started) do assert(not seen[r.exit_id]); seen[r.exit_id] = true end
+end)
+
+test('the attempt and the exit are saved before the road starts', function()
+    local w = new_world(ctown('auto:9:9', 300, 0, {{'+x'}, {'-x'}}), {busy = true})
+    w.busy = false
+    local original, snapshot = w.service.start, nil
+    w.service.start = function(self, request)
+        local doc = deserialize(w.store.data[auto.KEY])
+        snapshot = doc.pending[1]
+        assert(snapshot.tried[request.exit_id] and snapshot.starts == 1)
+        local d = snapshot.dirs[LETTER[request.policy.assigned.x..','..request.policy.assigned.z]]
+        assert(d and d.attempts == 1 and d.last_exit == request.exit_id and d.outcome == 'started')
+        return original(self, request)
+    end
+    w.run(3)
+    assert(snapshot and #w.started == 1)
+    w.finish('built'); w.run(3)
+    local st = w.auto:status()
+    local d = deserialize(w.store.data[auto.KEY]).pending[1].dirs
+    assert(d.E.outcome == 'built' or d.W.outcome == 'built')
+end)
+
+test('a start refused for an exit keeps the attempt and the exit tried; a transient failure gives both back', function()
+    local w = new_world(ctown('auto:9:9', 300, 0, {{'+x', 'wall_gatehouse', 0}, {'+x', 'wall_gatehouse', 12}}), {busy = true})
+    w.fail_start = 'already_reserved'; w.busy = false
+    w.run(1); w.fail_start = nil; w.busy = true     -- exactly one refused start
+    local d = deserialize(w.store.data[auto.KEY]).pending[1]
+    assert(d.dirs.E.attempts == 1 and d.dirs.E.outcome == 'refused' and d.dirs.E.code == 'already_reserved')
+    w.fail_start = 'busy'; w.busy = false
+    w.run(auto.RETRY_DELAY + 3); w.fail_start = nil; w.busy = true
+    d = deserialize(w.store.data[auto.KEY]).pending[1]
+    assert(d.dirs.E.attempts == 1 and d.starts == 1, 'a transient failure spends nothing')
+end)
+
+test('restart mid-operation: no writes earns the fallback, unknown writes are uncertain and never replayed', function()
+    local function setup()
+        local w = new_world(ctown('auto:9:9', 300, 0, {{'+x', 'wall_gatehouse', 0}, {'+x', 'wall_gatehouse', 12}, {'-x'}}))
+        assert(#w.started == 1 and letter(w.started[1]) == 'E')
+        return w, w.started[1]
+    end
+    -- Writes none (planning interrupted by the restart): E retries from the other east gate.
+    local w, first = setup()
+    w.active = nil
+    w.build['auto:9:9/'..first.exit_id] = {op_id = 'auto:9:9/op1', settlement_id = 'auto:9:9', exit_id = first.exit_id,
+        state = 'interrupted', writes = 'none', assigned = first.policy.assigned}
+    w.make(); w.run(5)
+    assert(#w.started == 2 and w.started[2].exit_id ~= first.exit_id and letter(w.started[2]) == 'E', 'fallback for E')
+    w.finish('built'); drain(w)
+    assert(w.auto:status().pending == 0)
+    local seen = {}
+    for _, r in ipairs(w.started) do assert(not seen[r.exit_id], 'no replay'); seen[r.exit_id] = true end
+    -- Writes unknown: E is uncertain, final and reported; nothing replays it.
+    local w2, first2 = setup()
+    w2.active = nil
+    w2.build['auto:9:9/'..first2.exit_id] = {op_id = 'auto:9:9/op1', settlement_id = 'auto:9:9', exit_id = first2.exit_id,
+        state = 'interrupted', writes = 'unknown', assigned = first2.policy.assigned}
+    w2.make(); drain(w2)
+    local e = 0
+    for _, r in ipairs(w2.started) do if letter(r) == 'E' then e = e + 1 end end
+    assert(e == 1, 'E is not retried')
+    local last = w2.auto:status().last
+    assert(last.outcome == 'complete' and last.directions.E.status == 'uncertain' and last.directions.E.exit_id == first2.exit_id)
+end)
+
+test('a pending entry saved before cardinal roads has no dirs, keeps its tried set and starts empty', function()
+    local w = new_world(ctown('auto:9:9', 300, 0, {{'+x'}, {'-x'}, {'+z'}}), {busy = true})
+    local doc = deserialize(w.store.data[auto.KEY])
+    assert(#doc.pending == 1)
+    doc.pending[1].dirs = nil
+    doc.pending[1].tried = {['+z:300:50'] = true}
+    w.store.data[auto.KEY] = serialize(doc)
+    w.busy = false
+    w.make(); w.run(3)
+    assert(#w.started == 1)
+    local by = drain(w)
+    assert(#w.started == 2 and by.E and by.W and not by.N, 'the tried north gate is not repeated')
+    local st = w.auto:status()
+    assert(st.last.outcome == 'complete' and st.last.directions.N.status == 'unavailable')
+end)
+
+test('a malformed dirs record makes the stored state unreadable (fails closed)', function()
+    local w = new_world(ctown('auto:9:9', 300, 0, {{'+x'}}), {busy = true})
+    for _, bad in ipairs({'text', {Q = {attempts = 1}}, {N = {attempts = -1}}, {N = {attempts = 1.5}}, {N = {}}, {N = {attempts = 1, code = 5}}}) do
+        local doc = deserialize(w.store.data[auto.KEY])
+        doc.pending[1].dirs = bad
+        w.store.data[auto.KEY] = serialize(doc)
+        w.make()
+        assert(w.auto:status().unreadable and not w.auto:status().enabled, tostring(bad))
+    end
+end)
+
+test('an unreadable outward record blocks the settlement, bounded', function()
+    local w = new_world(ctown('auto:9:9', 300, 0, {{'+x'}}), {unreadable_store = true})
+    w.run(auto.RETRY_DELAY * (auto.MAX_TRANSIENT + 3))
+    local st = w.auto:status()
+    assert(#w.started == 0 and st.pending == 0 and st.last.outcome == 'blocked' and st.last.state == 'unreadable')
+end)
+
+test('opposite-direction refusals and no-target exits are skipped, not retried forever', function()
+    -- A policy that refuses every assigned exit as opposite: every exit is skipped and the step ends bounded.
+    local w = new_world(ctown('auto:9:9', 300, 0, {{'+x'}, {'-x'}}), {busy = true})
+    local calls = 0
+    local wrapped = setmetatable({select = function(input)
+        calls = calls + 1
+        return nil, {code = 'opposite_direction', reason = 'scripted'}
+    end}, {__index = policy})
+    w.make({policy = wrapped}); w.busy = false
+    w.run(5)
+    assert(#w.started == 0 and calls >= 1 and calls <= 64 and w.auto:status().pending == 0, calls)
+    assert(w.auto:status().last.outcome == 'complete')
+    -- A gate without a usable target spends its attempt and the next step recomputes.
+    local w2 = new_world(ctown('auto:9:9', 300, 0, {{'+x', 'wall_gatehouse', 0}, {'+x', 'wall_gatehouse', 12}}), {busy = true})
+    local failing = true
+    local flaky = setmetatable({select = function(input)
+        if failing then failing = false; return nil, {code = 'no_target', reason = 'scripted', exit_id = input.exit_id} end
+        return policy.select(input)
+    end}, {__index = policy})
+    w2.make({policy = flaky}); w2.busy = false
+    w2.run(5)
+    assert(#w2.started == 1 and letter(w2.started[1]) == 'E')
+    local d = w2.auto:status().pending_list[1].directions
+    assert(d.E.attempts == 2, d.E.attempts)
+end)
+
+test('real Towns settlements get one road per direction where their exits allow', function()
+    local real = dofile('tests/towns_real_settlements.lua')
+    local expect = {['auto:1:-1'] = 4, ['auto:1:-2'] = 3, ['auto:-2:-2'] = 4}
+    for _, rec in ipairs(real) do
+        local s = copy(rec)
+        s.reservation = s.reservation or {min={x=s.core.x1, y=-10, z=s.core.z1}, max={x=s.core.x2, y=40, z=s.core.z2}}
+        local w = new_world(s)
+        local by = drain(w)
+        local n = 0
+        for _ in pairs(by) do n = n + 1 end
+        assert(#w.started == expect[s.id] and n == #w.started, s.id..': '..#w.started)
+        local seen = {}
+        for _, r in ipairs(w.started) do assert(not seen[r.exit_id]); seen[r.exit_id] = true end
+        local last = w.auto:status().last
+        assert(last.outcome == 'complete', s.id..' '..tostring(last.outcome))
+        for _, L in ipairs({'N', 'E', 'S', 'W'}) do
+            local d = last.directions[L]
+            assert(d.status == 'served' or (d.status == 'unavailable' and d.reason), s.id..' '..L)
+        end
+    end
 end)
 
 print('ok - '..count..' automatic outward start tests')

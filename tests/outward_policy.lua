@@ -387,6 +387,26 @@ test('every usable major gate is eligible in stable order; minor, unsupported an
     assert(not bad and err.code == 'invalid_request')
 end)
 
+test('exit_id restricts selection to one exit and allows a minor one', function()
+    local s = town('auto:5:5', 200, 0, {
+        placed_exit({x=1, z=0}, 'flat', 2, 240, 0),    -- +x:240:0 gatehouse
+        placed_exit({x=0, z=1}, 'flat', 2, 200, 40)})  -- +z:200:40 postern
+    local sources = {['+x:240:0'] = 'wall_gatehouse', ['+z:200:40'] = 'wall_postern'}
+    local req = request({s}, {exit = with_source(sources)})
+    assert(assert(policy.select(req)).exit_id == '+x:240:0')
+    req.exit_id = '+z:200:40'
+    local chosen = assert(policy.select(req))
+    assert(chosen.exit_id == '+z:200:40' and chosen.descriptor.source == 'wall_postern')
+    req.exit_id = 'nope'
+    local none, why = policy.select(req)
+    assert(not none and why.code == 'no_usable_exit')
+    local listed = assert(policy.exits({settlement = s, exit = with_source(sources), eligibility = states({}), exit_id = '+x:240:0'}))
+    assert(listed.published == 2 and #listed.eligible == 1 and #listed.skipped == 0)
+    req.exit_id = 5
+    local bad, err = policy.select(req)
+    assert(not bad and err.code == 'invalid_request')
+end)
+
 test('successive selections walk through the gates as each one is built, then fall through', function()
     local s = town('auto:5:5', 200, 0, {
         placed_exit({x=1, z=0}, 'flat', 2, 240, 0),
