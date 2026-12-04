@@ -121,6 +121,7 @@ local BLOCKED_REASON = {
 -- street ramp is major; a postern or a bare wall opening is minor. Revise this
 -- table to change which exits receive outward roads.
 local MAJOR_SOURCES = {wall_gatehouse = true, street = true}
+local MINOR_SOURCES = {wall_postern = true, wall_opening = true}
 function policy.is_major_exit(source)
     return MAJOR_SOURCES[source] == true
 end
@@ -149,12 +150,18 @@ function policy.exits(input)
     end
     table.sort(ids)
     local result = {eligible = {}, skipped = {}, published = #ids}
+    -- Optional `exit_id` names the single exit to consider: the others are not
+    -- listed, and a minor exit (postern, opening) is allowed. Automatic
+    -- cardinal roads choose the exit themselves (src/outward_cardinal.lua).
+    local only = input.exit_id
+    if only ~= nil and type(only) ~= "string" then return err("invalid_request", "exit_id must be a string") end
     for _, id in ipairs(ids) do
+      if only == nil or id == only then
         local desc, why = input.exit(settlement, id)
         if not desc then
             result.skipped[#result.skipped + 1] = {settlement_id = settlement.id, exit_id = id,
                 state = "unsupported", reason = type(why) == "table" and why.reason or nil}
-        elseif not policy.is_major_exit(desc.source) then
+        elseif not policy.is_major_exit(desc.source) and not (only and MINOR_SOURCES[desc.source]) then
             result.skipped[#result.skipped + 1] = {settlement_id = settlement.id, exit_id = id,
                 state = "minor", source = desc.source, reason = "not a major gate, source " .. tostring(desc.source)}
         else
@@ -167,6 +174,7 @@ function policy.exits(input)
                     op_state = type(detail) == "table" and detail.state or nil}
             end
         end
+      end
     end
     return result
 end
@@ -192,6 +200,7 @@ end
 --   exit(settlement, exit_id) -> descriptor | nil, err   -- towns adapter
 --   eligibility(settlement_id, exit_id?) -> state, detail  -- service
 --   count = 1..4 (optional, default 4)
+--   exit_id = string (optional): consider only this exit, which may be a minor one
 --   assigned = {x, z} cardinal unit vector (optional; nil means the exit's own
 --              direction): N=(0,1), E=(1,0), S=(0,-1), W=(-1,0)
 -- }
@@ -265,7 +274,9 @@ function policy.select(input)
     local chosen, descriptor, exit_id, skipped, no_exits
     skipped, no_exits = {}, {}
     for _, entry in ipairs(open) do
-        local listed = policy.exits({settlement = entry.record, exit = input.exit, eligibility = input.eligibility})
+        local listed, listed_why = policy.exits({settlement = entry.record, exit = input.exit,
+            eligibility = input.eligibility, exit_id = input.exit_id})
+        if not listed then return nil, listed_why end
         if listed.published == 0 then
             no_exits[#no_exits + 1] = {settlement_id = entry.id, reason = "has no published exits"}
         end

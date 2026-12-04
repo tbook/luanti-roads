@@ -218,7 +218,7 @@ do
             if not player or player:get_hp()<=0 then return nil end
             return surface.player_feet(player)
         end,
-        towns=towns,policy=outward_policy,service=service,
+        towns=towns,policy=outward_policy,cardinal=outward_cardinal,service=service,
         slot_busy=function() return controller.active~=nil end,
         seed=outward_seed,log=function(level,message) core.log(level,message) end})
     if not auto_service then error("[roads] cannot initialize automatic outward roads: "..tostring(auto_error.reason)) end
