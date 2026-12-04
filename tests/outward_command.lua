@@ -617,4 +617,89 @@ test('/roads_preview shows the outward centreline when no manual plan exists', f
     assert(not ok and msg ~= nil and #particles >= 4, msg)
 end)
 
+test('a direction turns from a differently facing exit when its own gate is taken', function()
+    local h = harness()
+    local op = h.store:new_op(SID, NORTH, {settlement_id = SID, requester = 'bob', source = {},
+        policy = {assigned = {x = 1, z = 0}, relation = 'aligned'}, candidates = {}, attempts = {}, aggregate = {}})
+    op.state = 'built'; op.writes = 'some'
+    assert(h.store:save(SID, op))
+    local ok, msg = h.run_cmd('roads_outward')
+    assert(ok and msg:find('N: planned from exit '..EAST..' (turn)', 1, true), msg)
+    assert(msg:find('E: served by exit '..NORTH, 1, true), msg)
+    h.run_until(function() return h.build ~= nil end)
+    local doc = h.store:doc(SID)
+    local started = doc.operations[#doc.operations]
+    assert(started.exit_id == EAST and started.policy.assigned.x == 0 and started.policy.assigned.z == 1
+        and started.policy.relation == 'turn', started.exit_id)
+end)
+
+test('two attempts per direction is the cap; the direction is then attempts_exhausted', function()
+    local h = harness()
+    local second = towns_fixture.exit({x = 0, z = 1}, 'flat', 2)
+    for _, c in ipairs(second.columns) do c.x = c.x - 30; c.z = c.z + 10 end
+    second.id = '+z:'..second.columns[1].x..':'..second.columns[1].z
+    table.insert(h.settlement.exits, second)
+    local tried = {}
+    local start = h.service.start
+    function h.service:start(request)
+        if request.exit_id:sub(1, 3) == '+z:' then
+            tried[#tried + 1] = request.exit_id
+            return nil, {code = 'bounded_no_route', reason = 'forced'}
+        end
+        return start(self, request)
+    end
+    local ok, msg = h.run_cmd('roads_outward')
+    assert(ok and #tried == 2 and tried[1] ~= tried[2], msg)
+    assert(msg:find('N: unavailable (attempts_exhausted)', 1, true) and msg:find('direction E', 1, true), msg)
+    h.run_until(function() return h.build ~= nil end)
+    local ok2, status = h.run_cmd('roads_status')
+    assert(ok2 and #tried == 2 and status:find('N: unavailable (attempts_exhausted)', 1, true), status)
+end)
+
+test('cancel during the second direction keeps the first and records the direction', function()
+    local h = harness({hold_survey = true})
+    assert(h.run_cmd('roads_outward'))
+    h.run_until(function() return h.service:status() and h.service:status().stage == 'surveying' end)
+    h.survey.state = 'succeeded'
+    h.run_until(function() return h.build ~= nil end)
+    h.build.done(nil, {writes = 2, pause_seconds = 0.01}); h.build = nil
+    h.run_until(function() return h.service:status() and h.service:status().exit_id == EAST and h.service:status().stage == 'surveying' end)
+    local ok, msg = h.run_cmd('roads_cancel', 'alice')
+    assert(ok and msg:find('Outward road cancelled', 1, true) and msg:find('Gate '..EAST..': cancelled', 1, true), msg)
+    assert(msg:find('(direction E)', 1, true) and msg:find('N: served by exit '..NORTH, 1, true), msg)
+    assert(h.service:status() == nil and h.controller.active == nil and h.service:eligibility(SID, EAST) == 'open', msg)
+    h.run()
+    assert(#h.builds == 1 and h.service:eligibility(SID, NORTH) ~= 'open')
+end)
+
+test('a planning error during the run ends it with the reason and writes nothing', function()
+    local h = harness()
+    local served = h.service.served
+    local calls = 0
+    function h.service:served(sid)
+        calls = calls + 1
+        if calls > 1 then return nil, {code = 'store_unreadable', reason = 'forced'} end
+        return served(self, sid)
+    end
+    local ok, msg = h.run_cmd('roads_outward')
+    assert(not ok and msg:find('Planning stopped: store_unreadable: forced.', 1, true), msg)
+    assert(#h.builds == 0 and h.service:status() == nil, msg)
+end)
+
+test('a town with only minor exits is planned by all and list alike; gate still refuses them', function()
+    local h = harness()
+    h.settlement.exits[1].source = 'wall_postern'
+    h.settlement.exits[2].source = 'wall_opening'
+    local ok, msg = h.run_cmd('roads_outward', nil, 'list')
+    assert(ok and msg:find('N: planned from exit '..NORTH..' (aligned).', 1, true)
+        and msg:find('E: planned from exit '..EAST..' (aligned).', 1, true), msg)
+    ok, msg = h.run_cmd('roads_outward')
+    assert(ok and msg:find('exit '..NORTH, 1, true) and msg:find('direction N', 1, true), msg)
+    local g = harness()
+    g.settlement.exits[1].source = 'wall_postern'
+    g.settlement.exits[2].source = 'wall_opening'
+    ok, msg = g.run_cmd('roads_outward', nil, 'gate '..NORTH)
+    assert(not ok and msg:find('minor', 1, true), msg)
+end)
+
 print('ok - ' .. count .. ' outward command tests')

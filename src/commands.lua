@@ -436,7 +436,9 @@ function commands.register(engine,controller,surface,world_config,preview_render
     local CARDINAL_VECTOR={N={x=0,z=1},E={x=1,z=0},S={x=0,z=-1},W={x=-1,z=0}}
     -- "code: reason" for a service or policy error, nil when there is none.
     local function error_text(e)
-        if type(e)~="table" or e.reason==nil then return nil end
+        if e==nil then return nil end
+        if type(e)~="table" then return tostring(e) end
+        if e.reason==nil then return e.code~=nil and tostring(e.code) or nil end
         return (e.code and (tostring(e.code)..": ") or "")..tostring(e.reason)
     end
     -- One cardinal direction of a plan (outward_cardinal.plan directions[L]).
@@ -449,7 +451,7 @@ function commands.register(engine,controller,surface,world_config,preview_render
     local function run_summary(run)
         local head=run.mode=="gate" and ("; "..(#run.gates-run.index).." gate(s) remaining.") or "."
         local lines={"Outward run for settlement "..run.settlement_id..": "..run.state..head}
-        if run.error then lines[#lines+1]="Planning stopped: "..(error_text(run.error) or "unknown")..";" end
+        if run.error then lines[#lines+1]="Planning stopped: "..(error_text(run.error) or "unknown").."." end
         for _,result in ipairs(run.results) do
             lines[#lines+1]="Gate "..result.exit_id..": "..result.state..(result.op_id and (" ("..result.op_id..")") or "")..(result.reason and (" - "..result.reason) or "")
                 ..(result.direction and (" (direction "..result.direction..")") or "").."."
@@ -513,7 +515,7 @@ function commands.register(engine,controller,surface,world_config,preview_render
             local ok,err=outward.service:cancel(name)
             if not ok then return false,failure(err) end
             local op=run.current and outward.service:operation(run.current.op_id)
-            if op then run.results[#run.results+1]={exit_id=run.current.exit_id,op_id=op.op_id,state=op.state,reason=op.error and op.error.reason}; run.last_op=op.op_id end
+            if op then run.results[#run.results+1]={exit_id=run.current.exit_id,direction=run.current.direction,op_id=op.op_id,state=op.state,reason=op.error and op.error.reason}; run.last_op=op.op_id end
             run.current=nil
             return true,"Outward road cancelled and its server slot released. "..run_summary(run)
         end
@@ -571,16 +573,6 @@ function commands.register(engine,controller,surface,world_config,preview_render
                         return service:eligibility(s,e)
                     end})
             end
-            local chosen,choice_error=select_for(settlements)
-            local sid=chosen and chosen.settlement_id or choice_error and choice_error.settlement_id
-            if not sid or (not chosen and choice_error.code~="no_target" and choice_error.code~="no_usable_exit") then return false,failure(choice_error) end
-            local settlement
-            for _,s in ipairs(settlements) do if s.id==sid then settlement=s; break end end
-            if not settlement then return false,failure(choice_error) end
-            local listed=outward.policy.exits({settlement=settlement,
-                exit=function(s,e) return outward.towns:exit(s,e) end,
-                eligibility=function(s,e) return service:eligibility(s,e) end})
-            if #listed.eligible+#listed.skipped>64 then return false,"limit: settlement has more than 64 exits." end
             local planner=outward.cardinal
             -- The four-direction plan for one settlement, built from the Towns exits and the
             -- service's current eligibility and served directions. `attempts` counts this run's
@@ -623,6 +615,51 @@ function commands.register(engine,controller,surface,world_config,preview_render
                 return planner.plan({center=record.center,exits=exits,states=states,
                     operations=operations,attempts=attempts or {}})
             end
+            -- list and all start from the nearest open settlement whose plan can start a direction
+            -- (minor exits included). gate <exit-id> keeps the major-only selector.
+            local function planned_settlement(records)
+                local ranked={}
+                for _,r in ipairs(records) do
+                    if type(r)=="table" and type(r.id)=="string" and type(r.center)=="table" then
+                        local dx,dz=r.center.x-feet.x,r.center.z-feet.z
+                        if dx*dx+dz*dz<=outward.policy.RADIUS*outward.policy.RADIUS then ranked[#ranked+1]={r=r,d2=dx*dx+dz*dz} end
+                    end
+                end
+                table.sort(ranked,function(a,b)
+                    if a.d2~=b.d2 then return a.d2<b.d2 end
+                    return a.r.id<b.r.id
+                end)
+                local first_error
+                for _,entry in ipairs(ranked) do
+                    if service:eligibility(entry.r.id)=="open" then
+                        local plan,why=plan_for(entry.r,{})
+                        if plan and plan.order[1] then return entry.r end
+                        if not plan then first_error=first_error or why end
+                    end
+                end
+                return nil,first_error
+            end
+            local settlement,sid,plan_problem
+            if mode=="gate" then
+                local chosen,choice_error=select_for(settlements)
+                sid=chosen and chosen.settlement_id or choice_error and choice_error.settlement_id
+                if not sid or (not chosen and choice_error.code~="no_target" and choice_error.code~="no_usable_exit") then return false,failure(choice_error) end
+                for _,s in ipairs(settlements) do if s.id==sid then settlement=s; break end end
+                if not settlement then return false,failure(choice_error) end
+            else
+                settlement,plan_problem=planned_settlement(settlements)
+                if not settlement then
+                    if plan_problem then return false,failure(plan_problem) end
+                    local chosen,why=select_for(settlements)
+                    if chosen or not why then return false,"no_usable_exit: no open settlement has a direction that can start a road." end
+                    return false,failure(why)
+                end
+                sid=settlement.id
+            end
+            local listed=outward.policy.exits({settlement=settlement,
+                exit=function(s,e) return outward.towns:exit(s,e) end,
+                eligibility=function(s,e) return service:eligibility(s,e) end})
+            if #listed.eligible+#listed.skipped>64 then return false,"limit: settlement has more than 64 exits." end
             if mode=="list" then
                 local lines={"Settlement "..sid.." gates:"}
                 for _,e in ipairs(listed.eligible) do lines[#lines+1]=e.exit_id.." (open)" end
@@ -633,18 +670,17 @@ function commands.register(engine,controller,surface,world_config,preview_render
                     lines[#lines+1]="Plan:"
                     for _,L in ipairs(CARDINAL_ORDER) do lines[#lines+1]=direction_text(L,plan.directions[L]) end
                 else
-                    lines[#lines+1]="Plan unavailable: "..(error_text(plan_error) or "unknown")..";"
+                    lines[#lines+1]="Plan unavailable: "..(error_text(plan_error) or "unknown").."."
                 end
                 return true,table.concat(lines," ")
             end
             local gates={}
-            for _,e in ipairs(listed.eligible) do if mode=="all" or e.exit_id==id then gates[#gates+1]=e.exit_id end end
-            if #gates==0 then
-                if mode=="gate" then
+            if mode=="gate" then
+                for _,e in ipairs(listed.eligible) do if e.exit_id==id then gates[#gates+1]=e.exit_id end end
+                if #gates==0 then
                     for _,e in ipairs(listed.skipped) do if e.exit_id==id then return false,"unavailable: gate "..id.." is "..e.state..(e.reason and (": "..e.reason) or e.op_state and (": "..e.op_state) or "").."." end end
                     return false,"invalid_request: gate "..id.." is not published by settlement "..sid.."; use /roads_outward list."
                 end
-                return false,failure(choice_error)
             end
             local run={requester=name,settlement_id=sid,mode=mode,gates=gates,index=0,results={},
                 attempts={},tried={},state="running"}
