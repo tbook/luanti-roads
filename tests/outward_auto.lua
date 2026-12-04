@@ -114,6 +114,11 @@ local function world(options)
         local op = w.state[sid]
         return op and copy(op) or nil
     end
+    function service:operation(id)
+        for _, op in pairs(w.build) do
+            if op.op_id == id then return copy(op) end
+        end
+    end
     function service:eligibility(sid, eid)
         if w.active and w.active.settlement_id == sid then return 'active', {} end
         if eid and w.claimed and w.claimed[sid..'/'..eid] then return 'claimed', {} end
@@ -164,6 +169,20 @@ local function world(options)
 end
 
 local function at(w, name, x, z) w.players[name] = {x = x, y = 10, z = z} end
+
+test('collects its own result while another operation is active', function()
+    local w = world(); at(w, 'p', 0, 0); w.make(); w.run(2)
+    w.towns = {town('auto:3:0', 200, 0, {'+x'})}; w.run(15)
+    assert(w.active and w.active.settlement_id == 'auto:3:0')
+    local first = w.active.op_id
+    w.finish('cancelled')
+    w.active = {op_id = 'manual/op', settlement_id = 'auto:3:0', exit_id = 'other', state = 'planning'}
+    w.state['auto:3:0'] = w.active
+    w.run(2)
+    local st = w.auto:status()
+    assert(st.last and st.last.op_id == first and st.last.state == 'cancelled', tostring(st.last and st.last.state))
+    assert(st.pending == 0 and w.active.op_id == 'manual/op')
+end)
 
 test('seeding does not backfill existing towns, however they are first met', function()
     local w = world()

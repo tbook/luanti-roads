@@ -116,6 +116,14 @@ local function harness(options)
         save_interval = function() return 5.3 end,
         notify = function(name, summary) h.notices[#h.notices + 1] = {name = name, summary = summary} end}
     h.service = assert(outward.new(ops))
+    h.restart_service = function()
+        h.queue = {}
+        h.store = outward_store.new({storage = h.storage, serialize = fx.serialize, deserialize = fx.deserialize, now = function() return 1000 end})
+        ops.store = h.store
+        h.service = assert(outward.new(ops))
+        h.service:recover()
+        h.cmds = h.commands_with()
+    end
     h.players.alice = {get_pos = function() return h.pos end,
         get_properties = function() return {collisionbox = {-0.3, 0, -0.3, 0.3, 1.7, 0.3}} end}
 
@@ -130,9 +138,9 @@ local function harness(options)
         return registered
     end
     h.cmds = h.commands_with()
-    function h.run_cmd(name, player)
+    function h.run_cmd(name, player, param)
         local def = assert(h.cmds[name], name)
-        return def.func(player or 'alice')
+        return def.func(player or 'alice', param)
     end
     function h.step()
         table.sort(h.queue, function(a, b) if a.at ~= b.at then return a.at < b.at end return a.order < b.order end)
@@ -160,7 +168,7 @@ end
 test('/roads_outward is server-privileged and its help states terrain generation and automatic building', function()
     local h = harness()
     local def = assert(h.cmds.roads_outward)
-    assert(def.privs and def.privs.server == true and def.params == '')
+    assert(def.privs and def.privs.server == true and def.params == '[all|list|gate <exit-id>]')
     local description = def.description:lower()
     assert(description:find('may generate terrain', 1, true), description)
     assert(description:find('automatically build', 1, true) and description:find('road', 1, true), description)
@@ -203,48 +211,150 @@ test('Towns absence and unsupported integration versions are reported and never 
     assert(h.storage.sets == 0 and h.service.active == nil and h.controller.active == nil)
 end)
 
-test('a request names settlement, exit and targets; status shows live stage and aggregate progress', function()
+test('default run builds both gates sequentially and reports outcomes', function()
     local h = harness({hold_survey = true})
     local ok, msg = h.run_cmd('roads_outward')
-    assert(ok, msg)
-    assert(msg:find('Outward road '..SID..'/'..EAST..'#1 started', 1, true), msg)
-    assert(msg:find('settlement '..SID..', exit '..EAST, 1, true), msg)
-    assert(msg:find('targets (', 1, true) and msg:find('may generate terrain', 1, true), msg)
-    -- The chosen targets are the policy's: between one and four, all distinct.
-    local active = assert(h.service:status())
-    assert(#active.candidates >= 1 and #active.candidates <= 4, #active.candidates)
+    assert(ok and msg:find('exit '..EAST, 1, true), msg)
     h.run_until(function() return h.service:status().stage == 'surveying' end)
     ok, msg = h.run_cmd('roads_status')
-    assert(ok, msg)
-    assert(msg:find('Outward road '..SID..'/'..EAST..'#1: planning, stage surveying.', 1, true), msg)
-    assert(msg:find('Settlement '..SID..', exit '..EAST..', requested by alice.', 1, true), msg)
-    -- The aggregate is live while the job runs, not only after it commits.
-    assert(msg:find('Aggregate: 1 chunks (1 requests)', 1, true), 'live aggregate: ' .. msg)
-    -- Finish the survey and every later stage; then the summary records the road.
+    assert(msg:find('Current gate '..EAST, 1, true) and msg:find('1 gate(s) remaining', 1, true), msg)
     h.survey.state = 'succeeded'
     h.run_until(function() return h.build ~= nil end)
+    local first = h.build
+    first.done(nil, {writes = 2, pause_seconds = 0.01})
+    assert(h.service:status().exit_id == NORTH)
     ok, msg = h.run_cmd('roads_status')
-    assert(msg:find('stage building', 1, true) or msg:find('stage durability_wait', 1, true), msg)
-    h.build.done(nil, {writes = 2, pause_seconds = 0.01})
-    ok, msg = h.run_cmd('roads_status')
-    assert(ok and msg:find('Outward road '..SID..'/'..EAST..'#1: built.', 1, true), msg)
-    assert(msg:find('Writes: all.', 1, true) and msg:find('Construction: 2 writes', 1, true), msg)
-    assert(msg:find('Road to (', 1, true) and msg:find('length 20.0', 1, true), msg)
-    -- A built gate is reserved, so a repeat builds the next major gate, never the same one twice.
-    ok, msg = h.run_cmd('roads_outward')
-    assert(ok and msg:find('exit '..NORTH, 1, true), msg)
+    assert(msg:find('Gate '..EAST..': built', 1, true) and msg:find('Current gate '..NORTH, 1, true), msg)
     h.build = nil
     h.run_until(function() return h.service:status().stage == 'surveying' end)
     h.survey.state = 'succeeded'
     h.run_until(function() return h.build ~= nil end)
     h.build.done(nil, {writes = 2, pause_seconds = 0.01})
     ok, msg = h.run_cmd('roads_status')
-    assert(ok and msg:find('Outward road '..SID..'/'..NORTH..'#2: built.', 1, true), msg)
-    -- With every major gate built the request is refused with each gate's reason.
+    assert(msg:find('complete', 1, true) and msg:find('Gate '..NORTH..': built', 1, true), msg)
     ok, msg = h.run_cmd('roads_outward')
-    assert(not ok and msg:find('no_usable_exit', 1, true) and msg:find('eligible major gate', 1, true), msg)
-    assert(msg:find('exit '..EAST..' is reserved (outward road built)', 1, true) and msg:find('exit '..NORTH..' is reserved (outward road built)', 1, true), msg)
-    assert(h.storage.sets > 0 and h.service.active == nil and h.controller.active == nil)
+    assert(not ok and msg:find('no_usable_exit', 1, true), msg)
+end)
+
+test('gate list, selector, invalid choices and deliberate retry', function()
+    local h = harness({planner_fail = true})
+    local ok, msg = h.run_cmd('roads_outward', nil, 'list')
+    assert(ok and msg:find(EAST, 1, true) and msg:find(NORTH, 1, true), msg)
+    ok, msg = h.run_cmd('roads_outward', nil, 'gate missing')
+    assert(not ok and msg:find('not published', 1, true), msg)
+    ok, msg = h.run_cmd('roads_outward', nil, 'gate '..NORTH)
+    assert(ok and h.service:status().exit_id == NORTH, msg)
+    h.run()
+    ok, msg = h.run_cmd('roads_status')
+    assert(msg:find('Gate '..NORTH..': failed', 1, true) and not msg:find('Gate '..EAST, 1, true), msg)
+    assert(h.run_cmd('roads_outward', nil, 'gate '..NORTH))
+    assert(h.service:status().exit_id == NORTH)
+end)
+
+test('each requester retains their latest run', function()
+    local h = harness({planner_fail = true})
+    h.players.bob = h.players.alice
+    assert(h.run_cmd('roads_outward', 'alice', 'gate '..EAST)); h.run()
+    assert(h.run_cmd('roads_outward', 'bob', 'gate '..NORTH)); h.run()
+    local ok, msg = h.run_cmd('roads_status', 'alice')
+    assert(ok and msg:find('Gate '..EAST..': failed', 1, true) and not msg:find('Gate '..NORTH..':', 1, true), msg)
+    ok, msg = h.run_cmd('roads_status', 'bob')
+    assert(ok and msg:find('Gate '..NORTH..': failed', 1, true), msg)
+end)
+
+test('active manual plan takes precedence over old outward run', function()
+    local h = harness({planner_fail = true})
+    assert(h.run_cmd('roads_outward', 'alice', 'gate '..EAST)); h.run()
+    assert(h.controller:start_endpoint('alice', {x = 0, y = .5, z = 0}))
+    assert(h.controller:plan('alice', {x = 8, y = .5, z = 0}, {world = {}, planner = {}, composition = {}}))
+    local ok, msg = h.run_cmd('roads_status')
+    assert(ok and msg:find('Road plan', 1, true) and not msg:find('Outward run', 1, true), msg)
+end)
+
+test('synchronous terminal callbacks retain results and continue', function()
+    local h = harness()
+    local calls = 0
+    function h.service:start(request)
+        calls = calls + 1
+        local op = SID..'/'..request.exit_id..'#'..calls
+        request.on_done({op_id = op, state = calls == 1 and 'failed' or 'built', error = calls == 1 and {reason = 'schedule failed'} or nil})
+        if calls == 1 then return nil, {code = 'survey_failed', reason = 'schedule failed'} end
+        return {op_id = op, state = 'planning'}
+    end
+    local ok, msg = h.run_cmd('roads_outward')
+    assert(ok and calls == 2 and msg:find('Gate '..EAST..': failed', 1, true) and msg:find('Gate '..NORTH..': built', 1, true), msg)
+    assert(msg:find(SID..'/'..EAST..'#1', 1, true) and msg:find(SID..'/'..NORTH..'#2', 1, true), msg)
+end)
+
+test('selector does not search farther and reports minor or reserved gates', function()
+    local h = harness()
+    local far = towns_fixture.exit({x = 1, z = 0}, 'flat', 2)
+    for _, c in ipairs(far.columns) do c.x = c.x + 200 end
+    far.id = '+x:'..far.columns[1].x..':'..far.columns[1].z
+    local other = towns_fixture.settlement('auto:far', {far})
+    other.center = {x = 300, y = 1, z = 0}
+    h.fake.records[other.id] = other; h.fake.others = {h.settlement, other}
+    local ok, msg = h.run_cmd('roads_outward', nil, 'gate '..far.id)
+    assert(not ok and msg:find('not published', 1, true), msg)
+    h.settlement.exits[1].source = 'wall_postern'
+    ok, msg = h.run_cmd('roads_outward', nil, 'gate '..EAST)
+    assert(not ok and msg:find('minor', 1, true), msg)
+    local op = h.store:new_op(SID, NORTH, {settlement_id = SID, requester = 'bob', source = {}, policy = {}, candidates = {}, attempts = {}, aggregate = {}})
+    op.state = 'partial'; op.writes = 'some'; assert(h.store:save(SID, op))
+    ok, msg = h.run_cmd('roads_outward', nil, 'gate '..NORTH)
+    -- An open farther settlement is selected, so its ID is not a match.
+    assert(not ok and msg:find('not published', 1, true), msg)
+end)
+
+test('failure continues once to the next gate', function()
+    local h = harness({planner_fail = true})
+    assert(h.run_cmd('roads_outward'))
+    h.run()
+    local ok, msg = h.run_cmd('roads_status')
+    assert(ok and msg:find('Gate '..EAST..': failed', 1, true) and msg:find('Gate '..NORTH..': failed', 1, true), msg)
+    assert(h.latest().exit_id == NORTH and h.service:eligibility(SID, EAST) == 'open')
+end)
+
+test('a claim appearing during the run skips that gate', function()
+    local h = harness({hold_survey = true})
+    local eligibility = h.service.eligibility
+    local claimed = false
+    function h.service:eligibility(sid, eid)
+        if claimed and eid == NORTH then return 'claimed' end
+        return eligibility(self, sid, eid)
+    end
+    assert(h.run_cmd('roads_outward'))
+    h.run_until(function() return h.service:status().stage == 'surveying' end)
+    h.survey.state = 'succeeded'
+    h.run_until(function() return h.build ~= nil end)
+    claimed = true
+    h.build.done(nil, {writes = 2})
+    local ok, msg = h.run_cmd('roads_status')
+    assert(ok and msg:find('Gate '..NORTH..': unavailable', 1, true), msg)
+    assert(h.service:status() == nil and #h.builds == 1)
+    ok, msg = h.run_cmd('roads_outward', nil, 'gate '..NORTH)
+    assert(not ok and msg:find('claimed', 1, true), msg)
+end)
+
+test('shared-slot cancellation also stops the run', function()
+    local h = harness({hold_survey = true})
+    assert(h.run_cmd('roads_outward'))
+    assert(h.controller:cancel('admin'))
+    h.run()
+    local ok, msg = h.run_cmd('roads_status')
+    assert(ok and msg:find('cancelled', 1, true) and #h.builds == 0, msg)
+    assert(h.service:status() == nil)
+end)
+
+test('restart does not resume remaining gates', function()
+    local h = harness({hold_survey = true})
+    assert(h.run_cmd('roads_outward'))
+    h.run_until(function() return h.service:status().stage == 'surveying' end)
+    h.controller.active = nil -- a restarted server has a fresh shared job slot
+    h.restart_service()
+    h.run()
+    assert(h.service:status() == nil and #h.builds == 0)
+    assert(h.service:status(SID).state == 'interrupted')
 end)
 
 test('minor exits are skipped with their source; the major gate is built', function()
@@ -276,7 +386,7 @@ test('a busy slot from a manual plan or an outward run is reported and nothing n
     ok, msg = h.run_cmd('roads_outward')
     assert(ok, msg)
     ok, msg = h.run_cmd('roads_outward', 'alice')
-    assert(not ok and msg:find('busy: outward road '..SID..'/'..EAST..'#1 is planning', 1, true), msg)
+    assert(not ok and msg:find('busy: an outward run is active', 1, true), msg)
     assert(h.service.active and #h.builds == 0)
 end)
 
@@ -331,7 +441,7 @@ end)
 
 test('blocked terrain fails with a precise per-target report and no construction', function()
     local h = harness({planner_fail = true})
-    local ok, msg = h.run_cmd('roads_outward')
+    local ok, msg = h.run_cmd('roads_outward', nil, 'gate '..EAST)
     assert(ok, msg)
     h.run()
     assert(#h.builds == 0 and h.latest().state == 'failed' and h.latest().writes == 'none')
@@ -401,7 +511,7 @@ test('/roads_preview shows the outward centreline when no manual plan exists', f
     local renderer = assert(preview.new({add_particle = function(def) particles[#particles + 1] = def end},
         function() return h.time end))
     local cmds = h.commands_with(nil, nil, renderer)
-    local ok, msg = cmds.roads_outward.func('alice')
+    local ok, msg = cmds.roads_outward.func('alice', 'gate '..EAST)
     assert(ok, msg)
     h.run_until(function() return h.build ~= nil end)
     h.build.done(nil, {writes = 2, pause_seconds = 0})

@@ -429,6 +429,16 @@ function commands.register(engine,controller,surface,world_config,preview_render
     end
     -- Settlement each player last requested, so /roads_status can report it after the run ends (memory only).
     local last_outward={}
+    local outward_run, last_runs
+    last_runs={}
+    local function run_summary(run)
+        local lines={"Outward run for settlement "..run.settlement_id..": "..run.state.."; "..(#run.gates-run.index).." gate(s) remaining."}
+        for _,result in ipairs(run.results) do
+            lines[#lines+1]="Gate "..result.exit_id..": "..result.state..(result.op_id and (" ("..result.op_id..")") or "")..(result.reason and (" - "..result.reason) or "").."."
+        end
+        if run.current then lines[#lines+1]="Current gate "..run.current.exit_id.." ("..run.current.op_id..")." end
+        return table.concat(lines," ")
+    end
     local function player(name)
         local p=engine.get_player_by_name(name)
         if not p then return nil,"This command requires an online player." end
@@ -456,8 +466,17 @@ function commands.register(engine,controller,surface,world_config,preview_render
     register("roads_status","Show your road planning status, or the outward road status",function(name)
         local manual=controller:status(name)
         if outward then
+            if outward_run then
+                local active=outward.service:status()
+                return true,run_summary(outward_run)..(active and (" "..commands.outward_summary(active)) or "")
+            end
             local active=outward.service:status()
             if active then return true,commands.outward_summary(active) end
+            local last_run=last_runs[name]
+            if manual.state=="idle" and last_run then
+                local latest=last_run.last_op and outward.service:operation(last_run.last_op)
+                return true,run_summary(last_run)..(latest and (" "..commands.outward_summary(latest)) or "")
+            end
             local settlement=last_outward[name]
             if manual.state=="idle" and settlement then
                 local latest=outward.service:status(settlement)
@@ -467,6 +486,16 @@ function commands.register(engine,controller,surface,world_config,preview_render
         return true,summary(manual)
     end)
     register("roads_cancel","Cancel your road planning job, discard its unbuilt plan, or cancel an active outward road",function(name)
+        if outward and outward_run then
+            local run=outward_run
+            outward_run=nil; run.state="cancelled"; last_runs[run.requester]=run
+            local ok,err=outward.service:cancel(name)
+            if not ok then return false,failure(err) end
+            local op=run.current and outward.service:operation(run.current.op_id)
+            if op then run.results[#run.results+1]={exit_id=run.current.exit_id,op_id=op.op_id,state=op.state,reason=op.error and op.error.reason}; run.last_op=op.op_id end
+            run.current=nil
+            return true,"Outward road cancelled and its server slot released. "..run_summary(run)
+        end
         if outward and outward.service:status() then
             local ok,err=outward.service:cancel(name)
             if not ok then return false,failure(err) end
@@ -494,35 +523,105 @@ function commands.register(engine,controller,surface,world_config,preview_render
             end})
     end
     if outward then
-        -- Explicit trigger only: this may generate terrain and builds one road
-        -- automatically. There are no endpoint or build steps.
-        register("roads_outward","Automatically build one outward road from the next unbuilt major gate of a completed Towns settlement; repeat for further gates. This may generate terrain and automatically builds a road; no endpoint selection or build step is needed.",function(name)
+        engine.register_chatcommand("roads_outward",{params="[all|list|gate <exit-id>]", privs={server=true},
+            description="Automatically build outward roads from eligible major gates. This may generate terrain and automatically builds roads; no endpoint selection or build step is needed.",
+            func=function(name,param)
+            param=tostring(param or ""):match("^%s*(.-)%s*$")
+            local mode,id=param:match("^(%S+)%s+(%S+)$")
+            if param=="" or param=="all" then mode="all"
+            elseif param=="list" then mode="list"
+            elseif mode~="gate" or not id then return false,"invalid_request: usage /roads_outward [all|list|gate <exit-id>]." end
             local feet,err=player(name); if not feet then return false,err end
             local service=outward.service
+            if outward_run then return false,"busy: an outward run is active. Use /roads_status or /roads_cancel." end
             local active=service:status()
-            if active then
-                return false,"busy: outward road "..tostring(active.op_id).." is "..tostring(active.stage or active.state)
-                    ..". Use /roads_status or /roads_cancel."
-            end
+            if active then return false,"busy: outward road "..tostring(active.op_id).." is "..tostring(active.stage or active.state)..". Use /roads_status or /roads_cancel." end
             local seed=outward.seed()
-            if not ((type(seed)=="string" and seed~="") or type(seed)=="number") then
-                return false,"unavailable: the world seed could not be read"
-            end
+            if not ((type(seed)=="string" and seed~="") or type(seed)=="number") then return false,"unavailable: the world seed could not be read" end
             local settlements,why=outward.towns:nearby({x=feet.x,z=feet.z},outward.policy.RADIUS)
             if not settlements then return false,failure(why) end
-            local chosen,choice_error=outward.policy.select({requester=feet,world_seed=seed,settlements=settlements,
-                exit=function(settlement,exit_id) return outward.towns:exit(settlement,exit_id) end,
-                eligibility=function(settlement_id,exit_id) return service:eligibility(settlement_id,exit_id) end})
-            if not chosen then return false,failure(choice_error) end
-            local started,start_error=service:start({settlement_id=chosen.settlement_id,exit_id=chosen.exit_id,
-                requester=name,policy=chosen.policy,candidates=chosen.candidates})
-            if not started then return false,failure(start_error) end
-            last_outward[name]=chosen.settlement_id
-            local targets={}
-            for i,t in ipairs(chosen.candidates) do targets[i]=fmt_target(t) end
-            return true,string.format("Outward road %s started: settlement %s, exit %s, %.1f nodes from the requester, targets %s. It may generate terrain and builds one road automatically; use /roads_status to follow it.",
-                tostring(started.op_id),chosen.settlement_id,chosen.exit_id,chosen.settlement_distance,table.concat(targets,", "))
-        end)
+            local function select_for(records, wanted)
+                return outward.policy.select({requester=feet,world_seed=seed,settlements=records,
+                    exit=function(s,e) return outward.towns:exit(s,e) end,
+                    eligibility=function(s,e)
+                        if e and wanted and e~=wanted then return "not_selected" end
+                        return service:eligibility(s,e)
+                    end})
+            end
+            local chosen,choice_error=select_for(settlements)
+            local sid=chosen and chosen.settlement_id or choice_error and choice_error.settlement_id
+            if not sid or (not chosen and choice_error.code~="no_target" and choice_error.code~="no_usable_exit") then return false,failure(choice_error) end
+            local settlement
+            for _,s in ipairs(settlements) do if s.id==sid then settlement=s; break end end
+            if not settlement then return false,failure(choice_error) end
+            local listed=outward.policy.exits({settlement=settlement,
+                exit=function(s,e) return outward.towns:exit(s,e) end,
+                eligibility=function(s,e) return service:eligibility(s,e) end})
+            if #listed.eligible+#listed.skipped>64 then return false,"limit: settlement has more than 64 exits." end
+            if mode=="list" then
+                local lines={"Settlement "..sid.." gates:"}
+                for _,e in ipairs(listed.eligible) do lines[#lines+1]=e.exit_id.." (open)" end
+                for _,e in ipairs(listed.skipped) do lines[#lines+1]=e.exit_id.." ("..e.state..(e.reason and ": "..e.reason or e.op_state and ": "..e.op_state or "")..")" end
+                if listed.published==0 then lines[#lines+1]="no published exits" end
+                return true,table.concat(lines," ")
+            end
+            local gates={}
+            for _,e in ipairs(listed.eligible) do if mode=="all" or e.exit_id==id then gates[#gates+1]=e.exit_id end end
+            if #gates==0 then
+                if mode=="gate" then
+                    for _,e in ipairs(listed.skipped) do if e.exit_id==id then return false,"unavailable: gate "..id.." is "..e.state..(e.reason and (": "..e.reason) or e.op_state and (": "..e.op_state) or "").."." end end
+                    return false,"invalid_request: gate "..id.." is not published by settlement "..sid.."; use /roads_outward list."
+                end
+                return false,failure(choice_error)
+            end
+            local run={requester=name,settlement_id=sid,gates=gates,index=0,results={},state="running"}
+            outward_run=run; last_runs[name]=run; last_outward[name]=sid
+            local advance
+            local function completed(result)
+                if outward_run~=run or not run.current or result.op_id~=run.current.op_id then return end
+                run.results[#run.results+1]={exit_id=run.current.exit_id,op_id=result.op_id,state=result.state,reason=result.error and result.error.reason}
+                run.last_op=result.op_id; run.current=nil
+                if result.state=="cancelled" then
+                    run.state="cancelled"; outward_run=nil
+                    if engine.chat_send_player then engine.chat_send_player(name,"[roads] "..run_summary(run)) end
+                    return
+                end
+                advance()
+            end
+            advance=function()
+                while outward_run==run do
+                    run.index=run.index+1
+                    local gate=run.gates[run.index]
+                    if not gate then
+                        run.index=#run.gates; run.state="complete"; outward_run=nil
+                        if engine.chat_send_player then engine.chat_send_player(name,"[roads] "..run_summary(run)) end
+                        return
+                    end
+                    local fresh,problem=outward.towns:settlement(sid)
+                    local current
+                    if fresh then current,problem=select_for({fresh},gate) end
+                    if current then
+                        local starting,pending=true,nil
+                        local started,start_error=service:start({settlement_id=sid,exit_id=gate,requester=name,
+                            policy=current.policy,candidates=current.candidates,on_done=function(result)
+                                if starting then pending=result else completed(result) end
+                            end})
+                        starting=false
+                        if pending then
+                            run.current={exit_id=gate,op_id=pending.op_id}
+                            completed(pending)
+                            return
+                        end
+                        if started then run.current={exit_id=gate,op_id=started.op_id}; return end
+                        problem=start_error
+                    end
+                    run.results[#run.results+1]={exit_id=gate,state="unavailable",reason=problem and (tostring(problem.code)..": "..tostring(problem.reason)) or "unknown"}
+                end
+            end
+            advance()
+            if not run.current then return run.last_op~=nil,run_summary(run) end
+            return true,"Outward road "..run.current.op_id.." started: settlement "..sid..", exit "..run.current.exit_id..". It may generate terrain and automatically builds roads; use /roads_status to follow the run. "..run_summary(run)
+        end})
     end
     if growth then
         -- Arguments are checked here; the service owns every state decision and
