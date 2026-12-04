@@ -11,6 +11,8 @@ policy.MAX_SETTLEMENTS = 32    -- Towns API v1 returns at most this many records
 policy.MIN_DISTANCE = 64       -- candidate distance from the outward planning landing
 policy.MAX_DISTANCE = 128
 policy.MAX_ANGLE = 45          -- degrees either side of the exit's outward direction
+policy.TURN_MIN_ANGLE = 45     -- turn sector: degrees from the exit's direction toward the assigned one
+policy.TURN_MAX_ANGLE = 80
 policy.MAX_COUNT = 4           -- candidates per request
 policy.MAX_SEPARATION = 192    -- requested and resolved endpoint separation limit
 policy.MAX_COORDINATE = 31000
@@ -59,12 +61,18 @@ end
 -- Integer candidate check. The nominal landing and target are integers, so
 -- the distance and angle tests are exact. Returns true, or false and the
 -- rejection reason: "outside_bounds" (distance, angle, coordinate or
--- separation), "in_settlement" or "too_far" (separation limit).
-local function acceptable(desc, nominal, t)
+-- separation), "in_settlement" or "too_far" (separation limit). A turn (the
+-- assigned unit vector `turn`) uses the float sector test instead.
+local function acceptable(desc, nominal, t, turn)
     local vx, vz = t.x - nominal.x, t.z - nominal.z
     local d = desc.direction
-    local dot = vx * d.x + vz * d.z
-    if dot <= 0 or 2 * dot * dot < squared(vx, vz) then return false, "outside_bounds" end -- within 45 degrees
+    if turn then
+        local angle = math.deg(math.atan2(vx * turn.x + vz * turn.z, vx * d.x + vz * d.z))
+        if angle < policy.TURN_MIN_ANGLE or angle > policy.TURN_MAX_ANGLE then return false, "outside_bounds" end
+    else
+        local dot = vx * d.x + vz * d.z
+        if dot <= 0 or 2 * dot * dot < squared(vx, vz) then return false, "outside_bounds" end -- within 45 degrees
+    end
     local d2 = squared(vx, vz)
     if d2 < policy.MIN_DISTANCE * policy.MIN_DISTANCE or d2 > policy.MAX_DISTANCE * policy.MAX_DISTANCE then return false, "outside_bounds" end
     for _, r in ipairs(desc.footprint or {}) do
@@ -168,6 +176,15 @@ local function by_identity(a, b)
     return a.id < b.id
 end
 
+local CARDINAL = {N = {x = 0, z = 1}, E = {x = 1, z = 0}, S = {x = 0, z = -1}, W = {x = -1, z = 0}}
+
+local function cardinal_letter(v)
+    for letter, c in pairs(CARDINAL) do
+        if c.x == v.x and c.z == v.z then return letter end
+    end
+    return nil
+end
+
 -- input = {
 --   requester = {x, z},          -- horizontal feet position
 --   world_seed = string|integer, -- the world's mapgen seed
@@ -175,10 +192,13 @@ end
 --   exit(settlement, exit_id) -> descriptor | nil, err   -- towns adapter
 --   eligibility(settlement_id, exit_id?) -> state, detail  -- service
 --   count = 1..4 (optional, default 4)
+--   assigned = {x, z} cardinal unit vector (optional; nil means the exit's own
+--              direction): N=(0,1), E=(1,0), S=(0,-1), W=(-1,0)
 -- }
 -- Returns {settlement_id, exit_id, settlement_distance, descriptor, nominal,
 -- candidates, policy} or nil, {code, reason, ...}. Never clamps: a target that
--- breaks a bound is dropped, and no bound is relaxed.
+-- breaks a bound is dropped, and no bound is relaxed. An assigned direction
+-- opposite the exit's facing is refused ("opposite_direction").
 function policy.select(input)
     if type(input) ~= "table" then return err("invalid_request", "a selection request is required") end
     local q = input.requester
@@ -196,6 +216,9 @@ function policy.select(input)
     local count = input.count == nil and policy.MAX_COUNT or input.count
     if not integer(count) or count < 1 or count > policy.MAX_COUNT then
         return err("invalid_request", "between 1 and " .. policy.MAX_COUNT .. " targets may be requested", {limit = policy.MAX_COUNT, observed = count})
+    end
+    if input.assigned ~= nil and (type(input.assigned) ~= "table" or cardinal_letter(input.assigned) == nil) then
+        return err("invalid_request", "assigned must be a cardinal unit vector {x, z}: N=(0,1), E=(1,0), S=(0,-1), W=(-1,0)")
     end
 
     -- Nearest first, then by stable id. Duplicate ids are ignored.
@@ -259,18 +282,39 @@ function policy.select(input)
                 blocked = blocked, considered = #ranked})
     end
 
-    local nominal = nominal_landing(descriptor)
-    local unit = generator(seed .. "|" .. chosen.id .. "|" .. exit_id .. "|" .. policy.VERSION)
     local d = descriptor.direction
+    -- The assigned direction: aligned (default) keeps the exit's own sector;
+    -- a perpendicular assignment is a turn; the opposite is refused.
+    if not cardinal_letter(d) then return err("invalid_request", "the exit's direction is not cardinal") end
+    local a = input.assigned or {x = d.x, z = d.z}
+    a = {x = a.x, z = a.z}
+    local relation, turn, seed_suffix = "aligned", nil, ""
+    if a.x == -d.x and a.z == -d.z then
+        return err("opposite_direction", "the assigned direction " .. cardinal_letter(a) .. " is opposite the exit's facing",
+            {settlement_id = chosen.id, exit_id = exit_id, assigned = a})
+    elseif not (a.x == d.x and a.z == d.z) then
+        relation, turn = "turn", a
+        seed_suffix = "|turn:" .. cardinal_letter(a)
+    end
+
+    local nominal = nominal_landing(descriptor)
+    local unit = generator(seed .. "|" .. chosen.id .. "|" .. exit_id .. "|" .. policy.VERSION .. seed_suffix)
     local lateral = {x = -d.z, z = d.x}
     local targets, draws = {}, 0
     local rejected = {outside_bounds = 0, in_settlement = 0, too_far = 0, duplicate = 0}
     while #targets < count and draws < DRAW_LIMIT do
         draws = draws + 1
         local distance = policy.MIN_DISTANCE + unit() * (policy.MAX_DISTANCE - policy.MIN_DISTANCE)
-        local angle = (unit() * 2 - 1) * policy.MAX_ANGLE * math.pi / 180
-        local ux = math.cos(angle) * d.x + math.sin(angle) * lateral.x
-        local uz = math.cos(angle) * d.z + math.sin(angle) * lateral.z
+        local ux, uz
+        if turn then
+            local angle = (policy.TURN_MIN_ANGLE + unit() * (policy.TURN_MAX_ANGLE - policy.TURN_MIN_ANGLE)) * math.pi / 180
+            ux = math.cos(angle) * d.x + math.sin(angle) * turn.x
+            uz = math.cos(angle) * d.z + math.sin(angle) * turn.z
+        else
+            local angle = (unit() * 2 - 1) * policy.MAX_ANGLE * math.pi / 180
+            ux = math.cos(angle) * d.x + math.sin(angle) * lateral.x
+            uz = math.cos(angle) * d.z + math.sin(angle) * lateral.z
+        end
         local t = {x = math.floor(nominal.x + distance * ux + 0.5), z = math.floor(nominal.z + distance * uz + 0.5)}
         local duplicate = false
         for _, existing in ipairs(targets) do
@@ -279,7 +323,7 @@ function policy.select(input)
         if duplicate then
             rejected.duplicate = rejected.duplicate + 1
         else
-            local ok, why = acceptable(descriptor, nominal, t)
+            local ok, why = acceptable(descriptor, nominal, t, turn)
             if ok then targets[#targets + 1] = t else rejected[why] = rejected[why] + 1 end
         end
     end
@@ -298,6 +342,8 @@ function policy.select(input)
             requester = {x = q.x, z = q.z}, settlement_distance = settlement_distance,
             direction = {x = d.x, z = d.z}, nominal = {x = nominal.x, z = nominal.z},
             distance_range = {policy.MIN_DISTANCE, policy.MAX_DISTANCE}, max_angle = policy.MAX_ANGLE,
+            assigned = {x = a.x, z = a.z}, relation = relation,
+            turn_angle_range = {policy.TURN_MIN_ANGLE, policy.TURN_MAX_ANGLE},
             draws = draws, count = #targets}}
 end
 
