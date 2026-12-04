@@ -305,7 +305,7 @@ end)
 
 ------------------------------------------------------------------ budgets
 test('destination attempts keep 50,000 expansions in reserve and unused allowance passes to fallback', function()
-    -- Every search exhausts its whole allowance: 50,000 + 50,000 + 25,000 + 25,000.
+    -- Every valid nominal search exhausts its original allowance.
     local h = harness()
     local road_id = adopt(h)
     install_town(h, {town('town-b', 'b/west', 192, 0), town('town-c', 'c/west', 200, 0)})
@@ -327,7 +327,8 @@ test('destination attempts keep 50,000 expansions in reserve and unused allowanc
     install_attachment(h, {reject = 'scripted'})
     failing_planner(h, 'bounded_no_route')
     assert(h.run_cycle(road_id))
-    assert(#h.allowances == 2 and h.allowances[1] == 75000 and h.allowances[2] == 150000 - 10,
+    assert(#h.allowances == 2 and h.allowances[1] == 75000
+        and h.allowances[2] == 150000 - 10,
         'the second fallback attempt takes everything the first left')
     local stop = h.road(road_id).stop
     assert(stop.code == 'bounded_no_route' and #stop.attempted == 4 and h.surveys == 2)
