@@ -70,13 +70,19 @@ end
 -- Validate the raw expectations against the physical path, not just against
 -- one another. These are the full-block supports understood by the survey.
 local natural_support={}
-for _,name in ipairs({'stone','dirt','dirt_with_grass','dirt_with_grass_snow','podzol','redsand','sand',
+for _,name in ipairs({'stone','dirt','dirt_with_grass','dirt_with_grass_snow','coarse_dirt','mycelium',
+    'podzol','redsand','sand',
     'gravel','clay','sandstone','granite','andesite','diorite','snowblock',
     'stone_with_coal','stone_with_iron','stone_with_gold','stone_with_redstone',
     'stone_with_redstone_lit','stone_with_lapis','stone_with_emerald','stone_with_diamond'}) do
     natural_support['mcl_core:'..name]=true
 end
 natural_support['mcl_copper:stone_with_copper']=true
+for _,name in ipairs({'mud'}) do natural_support['mcl_mud:'..name]=true end
+for _,name in ipairs({'hardened_clay','hardened_clay_red','hardened_clay_orange',
+    'hardened_clay_yellow','hardened_clay_brown','hardened_clay_white','hardened_clay_silver'}) do
+    natural_support['mcl_colorblocks:'..name]=true
+end
 local function validate_preserved(endpoint,c,raw,transition_columns)
     local direction=c.direction
     if #c.path%2~=0 then return nil,'walking path has incomplete rows' end
@@ -275,7 +281,7 @@ local function check_constraints(terrain, columns, constraints, material)
                         or expected.protected~=entry.protected or expected.node_param2~=entry.node_param2 then return 'connector', 'landing cap expectation differs', pos end
                     local kind,write_material
                     if y==r then kind='road' elseif y>r then kind='air'
-                    elseif r>g and y>g then kind='fill'; write_material=col.material end
+                    elseif r>g and y>g then kind='fill'; write_material=col.fill_material or col.material end
                     local noop=kind=='air' and entry.kind=='air'
                         or kind=='road' and entry.kind=='natural' and entry.material==material
                         or kind=='fill' and entry.kind=='natural' and entry.material==write_material
@@ -349,7 +355,8 @@ local function check_column(column, p, counts, road_material)
             return ground.kind == "unknown" and "unknown" or "support",
                 "fill requires natural ground", p
         end
-        if column.material == nil then
+        local fill_material=column.fill_material or column.material
+        if fill_material == nil then
             return "unknown", "natural fill material is missing", p
         end
         for y = g + 1, r - 1 do

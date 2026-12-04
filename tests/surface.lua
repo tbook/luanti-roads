@@ -138,7 +138,7 @@ end)
 test("VoxeLibre biome surface materials are natural and retain identity", function()
     reset()
     local materials={"mcl_core:dirt_with_grass_snow", "mcl_core:podzol", "mcl_core:redsand",
-        "mcl_core:coarse_dirt", "mcl_core:mycelium", "mcl_mud:mud",
+        "mcl_core:coarse_dirt", "mcl_core:grass_path", "mcl_core:mycelium", "mcl_mud:mud",
         "mcl_colorblocks:hardened_clay", "mcl_colorblocks:hardened_clay_red",
         "mcl_colorblocks:hardened_clay_orange", "mcl_colorblocks:hardened_clay_yellow",
         "mcl_colorblocks:hardened_clay_brown", "mcl_colorblocks:hardened_clay_white",
@@ -151,6 +151,7 @@ test("VoxeLibre biome surface materials are natural and retain identity", functi
     for x, name in ipairs(materials) do
         local col=s.get_column(x,0)
         assert(col.status == "ok" and col.ground_y == 0 and col.material == name)
+        assert(col.fill_material == (name == "mcl_core:grass_path" and "mcl_core:dirt" or name))
         assert(col.band[0].kind == "natural" and col.band[0].material == name)
         assert(col.band[-1].kind == "natural" and col.band[-1].material == name)
         assert(surface.classify({name=name},true).kind == "obstacle")

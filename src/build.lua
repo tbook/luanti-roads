@@ -195,7 +195,9 @@ function build.new(plan,ops,done)
                 if not entry then return nil,fail('build_failed','missing support expectation') end
                 if entry.kind=='natural' and not w then
                     for _,fill in ipairs(fills) do
-                        if fill.material~=entry.material then
+                        local expected_fill=entry.material=='mcl_core:grass_path'
+                            and 'mcl_core:dirt' or entry.material
+                        if fill.material~=expected_fill then
                             return nil,fail('build_failed','fill differs from natural support material')
                         end
                     end

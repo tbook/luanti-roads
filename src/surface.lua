@@ -7,7 +7,7 @@ local function allow(kind, names)
     for _, name in ipairs(names) do classes[name] = kind end
 end
 allow("natural", {"mcl_core:stone", "mcl_core:dirt", "mcl_core:dirt_with_grass",
-    "mcl_core:dirt_with_grass_snow", "mcl_core:coarse_dirt", "mcl_core:mycelium",
+    "mcl_core:dirt_with_grass_snow", "mcl_core:coarse_dirt", "mcl_core:grass_path", "mcl_core:mycelium",
     "mcl_core:podzol", "mcl_core:redsand", "mcl_mud:mud",
     "mcl_colorblocks:hardened_clay", "mcl_colorblocks:hardened_clay_red",
     "mcl_colorblocks:hardened_clay_orange", "mcl_colorblocks:hardened_clay_yellow",
@@ -134,7 +134,12 @@ function surface.inspect(bounds, owner, access, classify)
                     if type(protected) ~= "boolean" then entry = {kind="unknown"}; protected = false end
                     band[offset] = {kind=entry.kind, material=entry.material, node_param2=entry.node_param2, protected=protected}
                 end
-                col = {status="ok", ground_y=ground, material=nodes[ground].material, band=band}
+                local material=nodes[ground].material
+                -- Grass paths have a 15/16-height collision box. Use a full
+                -- dirt block when a raised road needs fill, while retaining
+                -- the surveyed path identity for expectations and rechecks.
+                local fill_material=material == "mcl_core:grass_path" and "mcl_core:dirt" or material
+                col = {status="ok", ground_y=ground, material=material, fill_material=fill_material, band=band}
             end
             columns[x .. ":" .. z] = col
         end
