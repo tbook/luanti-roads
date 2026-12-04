@@ -427,7 +427,7 @@ downgrade or migration drops claims.
 ## Player activation and scheduling
 
 Use player positions, not `on_generated`, mapblock loading or emerge callbacks.
-An endpoint has a horizontal inner radius of 24 nodes, outer radius of 36 and
+An endpoint has a horizontal inner radius of 48 nodes, outer radius of 56 and
 vertical tolerance of 16. Sample positions every second. To arm a player for a
 particular endpoint revision, observe that player outside the outer radius;
 crossing into the inner radius later supplies one approach token. Require a
@@ -436,14 +436,14 @@ inside an endpoint, including after teleport/login/restart, supply no token.
 
 On every new endpoint revision, discard every player's old arming information;
 the new endpoint needs its own outside-then-inside observation. For an ordinary
-straight 64-node extension, a player at the old inner radius's forward edge is
-40 nodes from the new endpoint, outside 36; the next sample can arm that player,
-then their advance into 24 can activate it. Include this exact case in tests.
+straight 64-node extension, a player at the old inner radius's approaching edge is
+112 nodes from the new endpoint, outside 56; the next sample can arm that player,
+then their advance into 48 can activate it. Include this exact case in tests.
 A stationary player, another player already standing at the new endpoint,
 road-generated terrain, and a restart cannot chain construction. Leaving beyond
-36 and returning can activate one still-open endpoint; a blocked endpoint needs
+56 and returning can activate one still-open endpoint; a blocked endpoint needs
 explicit administrative retry. Short/detoured progress or a player moving near
-the new endpoint during construction may leave them inside 36 at publication;
+the new endpoint during construction may leave them inside 56 at publication;
 that player must depart and approach again. Sampled observations do not claim
 perfect physical crossing detection. There is no per-road cooldown in this
 version: one token per revision, the global job and bounded queue/cycle budgets
@@ -492,7 +492,7 @@ own behavior; no separate tools or recovery epic is needed.
 | [E. Destination attempt orchestration and reserved fallback](https://github.com/tbook/luanti-roads/issues/50) | Senior (shared budgets and runtime lifecycle) | B, C, D | Integrate providers and destination/fallback attempts into the service. Fake final-attachment providers initially; unsupported attachments reject explicitly. Test actual shared chunk union, per-attempt expansion exhaustion followed by fallback, reserved resources, zero-destination directional growth, all-blocked stopping, stale destination revisions and restart/cancel during each attempt. Commands expose scan/selection/fallback/limits and deliberate retry. No automatic scheduling yet. |
 | [F. Completed-Towns provider and verified final attachment](https://github.com/tbook/luanti-roads/issues/51) | Senior (connector geometry and exclusion safety) | E | Use public v1 only; exactly 32 results means possibly truncated. Implement reverse landing/exit attachment, precise overlay exceptions, outward-store plus growth-claim checks at selection/preflight and persistent exit claims consumed by B's current-outward lookup. Test outward-first and incoming-first ordering, including incoming claims after restart. Also test flat/graded width-2/4 exits, incompatible headings/lattices, changed destinations, unadopted/uncertain outward origins, conservative legacy settlement reservations and no exclusion holes. World trials show distant steering, partial progress, actual walkable arrival, fallback and interrupted attachment inspection. Stop only after walking-path verification. |
 | [G. Compatible existing-road endpoints and T junctions](https://github.com/tbook/luanti-roads/issues/52) | Senior (geometry/claims) | E; independent of F | Discover registered segments through bounded index; implement flat straight T and end-to-end attachments, offset lattices, exact preservation and overlapping join-interval claims. Test source loops/crossings, incompatible grades/bends, competing roads, both-endpoint stop versus T target continuation, storage/restart uncertainty and player edits. World trial walks all branches; command inspect/retry explains failure and interruption. Keep this slice linked and open if F ships first. |
-| [H. Player proximity activation and shared bounded scheduling](https://github.com/tbook/luanti-roads/issues/53) | Junior (scoped scheduler using established service) | C, E, F, G; #38 engine evidence | Implement sampled 24/36 crossing, new-revision reset, safe arming eviction/rotation, finite shared queue, duplicate coalescing and fair admission. Keep automatic growth disabled until engine gates pass. Lua integration tests exercise the ordinary straight 64-node advance from the old forward inner edge without forced backtracking, stationary/multiple/excess players, leaving/returning, login/teleport, revisions, road-caused emergence, queue overflow/expiry, busy manual slot and restart without replay. World trials demonstrate several advancing segments, both arrivals, blocked stop, edited seam and interruption. Status explains waiting/blocked state. |
+| [H. Player proximity activation and shared bounded scheduling](https://github.com/tbook/luanti-roads/issues/53) | Junior (scoped scheduler using established service) | C, E, F, G; #38 engine evidence | Implement sampled 48/56 crossing, new-revision reset, safe arming eviction/rotation, finite shared queue, duplicate coalescing and fair admission. Keep automatic growth disabled until engine gates pass. Lua integration tests exercise the ordinary straight 64-node advance from the old approaching inner edge without forced backtracking, stationary/multiple/excess players, leaving/returning, login/teleport, revisions, road-caused emergence, queue overflow/expiry, busy manual slot and restart without replay. World trials demonstrate several advancing segments, both arrivals, blocked stop, edited seam and interruption. Status explains waiting/blocked state. |
 
 #41/#42 origin work need not wait for all destination features to be developed,
 but must register identities/seams before writing roads intended for growth and
@@ -795,12 +795,12 @@ Lua 5.1, with the real growth service in its last tests. Interpretations of the 
   `busy` error from `extend` keeps the entry queued. At most one admission per tick. Any other
   refusal removes that key (no retry for that crossing). Manual planning and outward jobs are
   never cancelled.
-- **Cylinders.** Inside means horizontal distance at most 24 (or 36 for the outer radius) and
-  vertical difference at most 16. A sample outside the outer cylinder, including one 16 or more
+- **Cylinders.** Inside means horizontal distance at most 48 (or 56 for the outer radius) and
+  vertical difference at most 16. A sample outside the outer cylinder, including one more than 16
   nodes above or below, arms.
 - **Teleports.** Two consecutive samples of one player more than 72 nodes apart clear that
   player's arming, so a long teleport is a first observation. A short move from just outside
-  36 cannot be told from walking and counts as an approach; this is a known limit of sampling.
+  56 cannot be told from walking and counts as an approach; this is a known limit of sampling.
 - **Window and eviction.** Retained players are the connected players in name order, up to 32.
   With more, the window moves one name per tick. A player who leaves the window loses all arming
   (slot eviction); readmission is a first observation. Disconnected players are removed the same
@@ -817,7 +817,7 @@ Lua 5.1, with the real growth service in its last tests. Interpretations of the 
 - **Queue (`scheduler.queue`, reusable for #42).** Keys are `road_id#revision`, at most 16
   unique, FIFO, expiring at queued time plus 30 seconds, never renewed. A repeat from a player
   already in the queue, or a second player for the same key, coalesces. Admission requires that
-  some owner was sampled this tick inside 24 nodes; this is a deliberate reading of "the
+  some owner was sampled this tick inside 48 nodes; this is a deliberate reading of "the
   triggering player's continued proximity" once owners coalesce. An entry whose owners were not
   sampled this tick waits until one is or it expires. A queued key whose road moved on is dropped.
   Nothing is written for queued, refused or expired entries.

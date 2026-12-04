@@ -446,12 +446,17 @@ function growth.new(ops)
         local act = self.active and self.active.road_id == road_id and self.active or nil
         local latest = road.attempts and road.attempts[#road.attempts] or nil
         local view = act and {scan = act.scan, candidates = act.candidates, rejected = act.rejected} or latest or {}
+        local timings
+        if act then
+            timings = copy(act.timings)
+            timings[act.stage] = (timings[act.stage] or 0) + math.max(0, ops.now() - act.stage_at)
+        end
         return {road_id = road_id, origin_op_id = road.origin_op_id, source = copy(road.source), state = road.state,
             revision = road.revision, endpoint = copy(road.endpoint), local_heading = road.local_heading,
             preferred = copy(road.preferred), last_segment_id = road.last_segment_id, activation = road.activation,
             segments = #road.segments, pending = copy(road.pending), stop = copy(road.stop),
             retired = copy(road.retired), attempts = trimmed(road), next_seq = road.next_seq,
-            stage = act and act.stage or nil, active = act ~= nil, explanation = CONSERVATIVE[road.state],
+            stage = act and act.stage or nil, timings = timings, active = act ~= nil, explanation = CONSERVATIVE[road.state],
             scan = copy(view.scan), candidates = copy(view.candidates), rejected = copy(view.rejected),
             result = latest and latest.result or nil, connected = copy(road.connected),
             budgets = {chunks = MAX_CHUNKS, expansions = MAX_EXPANSIONS, destination_chunks = DEST_CHUNKS,
@@ -584,7 +589,11 @@ function growth.new(ops)
         end
     end
 
-    local function set_stage(act, stage) act.stage = stage end
+    local function set_stage(act, stage)
+        local now = ops.now()
+        act.timings[act.stage] = (act.timings[act.stage] or 0) + math.max(0, now - act.stage_at)
+        act.stage, act.stage_at = stage, now
+    end
 
     local next_attempt
 
@@ -1183,7 +1192,7 @@ function growth.new(ops)
         if not good then return nil, serr end
         local config, cerr = ops.world_config()
         if not config then return nil, cerr or error_result("unsupported_world", "world configuration is unavailable") end
-        local act = {token = 0, index = 0, stage = "planning", chunks = {}, outcomes = {}, log = {}, claims = copy(claims),
+        local act = {token = 0, index = 0, stage = "planning", stage_at = ops.now(), timings = {}, chunks = {}, outcomes = {}, log = {}, claims = copy(claims),
             base_claims = claims,
             agg = {chunks = 0, chunk_requests = 0, expansions = 0}, road_id = road_id, road = road, patch = patch,
             start_owner = last.owner, config = config, actor = actor, from_revision = road.revision,

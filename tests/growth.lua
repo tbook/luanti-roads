@@ -541,6 +541,20 @@ test('dual-side claims are reserved with the segment, conflict-checked and retai
     assert(h.growth_store:entry(road_id..':s3:r2') == nil and #road.segments == 2)
 end)
 
+test('active status accumulates elapsed stage timings without persisting them', function()
+    local h = harness()
+    local road_id = h.adopted()
+    assert(h.growth:extend(road_id, 'alice'))
+    h.time = h.time + 2
+    assert(h.growth:status(road_id).timings.planning > 1.99)
+    h.run_until(function() return h.growth.active.stage == 'surveying' end)
+    h.time = h.time + 3
+    local timings = h.growth:status(road_id).timings
+    assert(timings.planning > 1.99 and timings.surveying > 2.99)
+    assert(h.growth:cancel(road_id, 'alice'))
+    assert(h.growth:status(road_id).timings == nil)
+end)
+
 ------------------------------------------------------------------ cancellation
 test('cancellation is token safe at every stage', function()
     -- While surveying: late callbacks do nothing.

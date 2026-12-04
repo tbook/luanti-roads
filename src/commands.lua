@@ -244,7 +244,7 @@ local function automatic_lines(s,auto)
     if type(auto)~="table" then return {} end
     local lines={}
     if auto.enabled then
-        lines[#lines+1]="Automatic growth is enabled: an approach within 24 nodes of an open endpoint queues one extension."
+        lines[#lines+1]="Automatic growth is enabled: an approach within 48 nodes of an open endpoint queues one extension."
     else
         lines[#lines+1]="Automatic growth is disabled (roads_growth_automatic is false); only extend and retry grow this road."
     end
@@ -253,7 +253,7 @@ local function automatic_lines(s,auto)
         lines[#lines+1]=string.format("Queued for automatic growth: position %d of %d, waiting %d s, expires in %d s.",
             tonumber(q.position) or 0,tonumber(q.of) or 0,tonumber(q.age) or 0,tonumber(q.expires_in) or 0)
     elseif auto.enabled and s.state=="open" and s.activation=="needs_departure" then
-        lines[#lines+1]=string.format("Waiting for a player: approach within 24 nodes after being seen beyond 36 (%d armed nearby). Arming is session-only.",
+        lines[#lines+1]=string.format("Waiting for a player: approach within 48 nodes after being seen beyond 56 (%d armed nearby). Arming is session-only.",
             tonumber(auto.armed) or 0)
     end
     if auto.slot_busy and q then lines[#lines+1]="The server slot is busy; queued growth waits for it and is not cancelled." end
@@ -277,6 +277,13 @@ function commands.growth_summary(s,auto)
         tostring(s.local_heading),hv[1],hv[2],pv.x or 0,pv.z or 0,tostring(src.settlement_id),tostring(src.exit_id),tostring(s.origin_op_id))
     if s.active then
         lines[#lines+1]="Current cycle: stage "..tostring(s.stage)..(s.pending and (", segment "..tostring(s.pending.segment_id)) or "").."."
+        if type(s.timings)=="table" then
+            local parts={}
+            for _,stage in ipairs({"planning","surveying","searching","durability_wait","building","preflight","composing","waiting_towns","resolving","saving"}) do
+                if s.timings[stage] then parts[#parts+1]=string.format("%s %.1fs",stage,s.timings[stage]) end
+            end
+            lines[#lines+1]="Cycle time by stage: "..table.concat(parts,", " ).."."
+        end
     elseif s.pending then
         lines[#lines+1]="Unfinished segment "..tostring(s.pending.segment_id)..": "..tostring(s.pending.state)..", writes "..tostring(s.pending.writes).."."
     elseif s.last_segment_id then
