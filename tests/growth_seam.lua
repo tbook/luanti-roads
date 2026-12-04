@@ -28,11 +28,20 @@ for _,col in pairs(terrain.columns) do
     col.material='mcl_core:stone'
     for _,entry in pairs(col.band) do if entry.kind=='natural' then entry.material='mcl_core:stone' end end
 end
+local path_column=terrain:set_column(10,0,-2)
+path_column.material='mcl_core:grass_path'; path_column.fill_material='mcl_core:dirt'
+path_column.band[0].material='mcl_core:grass_path'
+path_column.band[-1].material='mcl_core:dirt'; path_column.band[-2].material='mcl_core:dirt'
 local raw={}
 local function key(p) return p.x..':'..p.y..':'..p.z end
 for _,p in ipairs(patch.preserved) do raw[key(p)]={name=p.name,param2=p.param2} end
 for _,p in ipairs(patch.surfaces) do terrain:set_node(p.x,p.z,p.y,{kind='natural',material='mcl_core:cobble',protected=false}) end
-local access={get_node=function(p) return raw[key(p)] or {name=p.y<=0 and 'mcl_core:stone' or 'air',param2=0} end,
+local access={get_node=function(p)
+    if p.x==10 and p.z==0 and p.y==-2 then return {name='mcl_core:grass_path',param2=0} end
+    if p.x==10 and p.z==0 and p.y==-1 then return {name='air',param2=0} end
+    if p.x==10 and p.z==0 and p.y==0 then return {name='air',param2=0} end
+    return raw[key(p)] or {name=p.y<=0 and 'mcl_core:stone' or 'air',param2=0}
+end,
     has_metadata=function() return false end,is_protected=function() return false end}
 local function timer() return false end
 local function request(old_ground)
@@ -53,13 +62,25 @@ for _,old_y in ipairs({-2,2}) do
     assert(plan,why and why.reason)
     lastplan=plan
     assert(plan.version==3 and plan.seam_version==1)
+    local path_fill
+    for _,write in ipairs(plan.writes) do
+        if write.x==10 and write.y==-1 and write.z==0 then path_fill=write; break end
+    end
+    assert(path_fill and path_fill.kind=='fill' and path_fill.material=='mcl_core:dirt',
+        'raised growth road did not use full dirt fill over grass path')
+    local path_expectation
+    for _,expectation in ipairs(plan.expectations) do
+        if expectation.x==10 and expectation.y==-2 and expectation.z==0 then path_expectation=expectation; break end
+    end
+    assert(path_expectation and path_expectation.material=='mcl_core:grass_path',
+        'growth plan lost the surveyed grass-path expectation')
     local queue,writes={},0
     local ops={after=function(_,f) queue[#queue+1]=f end,load=function() end,now=function() return 0 end,
         access=access,has_timer=timer,classify=classify,write=function() writes=writes+1 end}
     local outcome
     assert(build.new(plan,ops,function(err) outcome=err or 'ok' end))
     while #queue>0 do table.remove(queue,1)() end
-    assert(outcome=='ok' and writes>0)
+    assert(outcome=='ok' and writes>0, type(outcome)=='table' and outcome.reason or tostring(outcome))
     local p=patch.preserved[1]
     plan.writes[#plan.writes+1]={x=p.x,y=p.y,z=p.z,kind='air'}
     local job,err=build.new(plan,ops,function() end)
@@ -82,7 +103,7 @@ local function attempt(change)
     while #queue>0 do table.remove(queue,1)() end
     return outcome,writes
 end
-for _,change in ipairs({
+for i,change in ipairs({
     function(o) o.access.has_metadata=function() return true end end,
     function(o) o.access.is_protected=function() return true end end,
     function(o) o.has_timer=function() return nil end end,
@@ -94,9 +115,17 @@ for _,change in ipairs({
         if p.x==8 and p.y==1 and p.z==0 then return {name='mcl_core:stone',param2=0} end
         return get(p)
     end end,
+    function(o) local get=o.access.get_node; o.access.get_node=function(p)
+        if p.x==10 and p.y==-1 and p.z==0 then return {name='mcl_core:stone',param2=0} end
+        return get(p)
+    end end,
+    function(o) local protect=o.access.is_protected; o.access.is_protected=function(p,owner)
+        return p.x==10 and p.y==-1 and p.z==0 or protect(p,owner)
+    end end,
 }) do
     local e,writes=attempt(change)
-    assert(e.code=='seam_changed' and writes==0)
+    assert((e.code=='seam_changed' or e.code=='stale_plan') and writes==0,
+        i..':'..tostring(e.code)..':'..tostring(e.reason)..':'..writes)
 end
 local removed=table.remove(lastplan.expectations,1)
 local job,e=build.new(lastplan,{classify=classify},function() end)

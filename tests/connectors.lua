@@ -414,6 +414,43 @@ test('published exit accepts lateral neighbour cobble that a player selection re
     local r,e=connectors.endpoints(terrain,feet,{x=20.75,y=2.5,z=0},access,function() end,surface,edges)
     assert(not r and e.code=='invalid_endpoint')
 end)
+test('published exit accepts explicit coarse-dirt support and grass-path approach with safety checks',function()
+    local function prepare(extra)
+        local access,overrides,desc,target=fixture.exit({x=1,z=0,p2=1},'flat',2)
+        local get=access.get_node
+        access.get_node=function(p)
+            local node=get(p)
+            if node.name=='mcl_core:stone' then
+                return {name=p.x>=6 and 'mcl_core:grass_path' or 'mcl_core:coarse_dirt',param2=0}
+            end
+            return node
+        end
+        if extra then extra(access) end
+        local terrain=assert(surface.inspect(bounds,'roads:outward',access))
+        local result,err=connectors.exit_endpoints(terrain,desc,target,access,function() end,surface,edges)
+        return result,err
+    end
+    local result,err=prepare()
+    assert(result,err and err.reason)
+    local support=result.start.ground
+    local function support_node(p) return p.x==support.x and p.y==support.y-1 and p.z==support.z end
+    result,err=prepare(function(access)
+        access.has_metadata=function(p) return support_node(p) end
+    end)
+    assert(not result and err.code=='invalid_endpoint','metadata-bearing natural support was accepted')
+    result,err=prepare(function(access)
+        access.is_protected=function(p) return support_node(p) end
+    end)
+    assert(not result and err.code=='invalid_endpoint','protected natural support was accepted')
+    result,err=prepare(function(access)
+        access.has_metadata=function(p) return p.x==6 and p.y==1 and p.z==0 end
+    end)
+    assert(not result and err.code=='invalid_endpoint','metadata-bearing grass path was accepted')
+    result,err=prepare(function(access)
+        access.is_protected=function(p) return p.x==6 and p.y==1 and p.z==0 end
+    end)
+    assert(not result and err.code=='invalid_endpoint','protected grass path was accepted')
+end)
 test('published exit targets are bounded and kept outside the source footprint',function()
     local p,err=exit_resolve({x=1,z=0,p2=1},'flat',2,nil,nil,function(t) t.x=300 end)
     assert(not p and err.code=='invalid_endpoint')

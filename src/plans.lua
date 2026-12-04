@@ -214,7 +214,7 @@ function plans.compose(terrain, route, config)
             local kind,material
             if y==r then kind='road'
             elseif y>r then kind='air'
-            elseif r>g and y>g then kind='fill'; material=col.material end
+            elseif r>g and y>g then kind='fill'; material=col.fill_material or col.material end
             local noop=kind=='air' and entry.kind=='air'
                 or kind=='road' and entry.kind=='natural' and entry.material==config.road_material
                 or kind=='fill' and entry.kind=='natural' and entry.material==material

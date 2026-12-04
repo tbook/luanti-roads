@@ -57,6 +57,20 @@ test('fill, excavation, no-op road and protected unchanged clearance', function(
     assert(lookup(p.writes,2,1,-1).kind=='air' and lookup(p.writes,2,2,-1).kind=='air')
     assert(p.metrics.fill_count==1 and p.metrics.cut_count==2 and p.metrics.road_count==20)
 end)
+test('raised road over grass path uses full dirt fill and retains the path expectation', function()
+    local t=fixture.rectangle(-2,6,-2,2,0)
+    local col=t:set_column(2,1,-2)
+    col.material='mcl_core:grass_path'
+    col.fill_material='mcl_core:dirt'
+    col.band[0].material='mcl_core:grass_path'
+    col.band[-1].material='mcl_core:dirt'
+    col.band[-2].material='mcl_core:dirt'
+    local r=route(t,{x=0,y=0,z=0},{x=4,y=0,z=0})
+    local p=assert(plans.compose(t,r,{road_material='cobble'}))
+    local fill=lookup(p.writes,2,-1,1)
+    assert(fill and fill.kind=='fill' and fill.material=='mcl_core:dirt')
+    assert(lookup(p.expectations,2,-2,1).material=='mcl_core:grass_path')
+end)
 test('write cap and invalid terrain fail before returning a plan', function()
     local t=fixture.rectangle(-2,6,-2,2,0); local r=route(t,{x=0,y=0,z=0},{x=4,y=0,z=0})
     local p,e=plans.compose(t,r,{road_material='cobble',max_writes=20})
