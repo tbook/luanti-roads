@@ -564,7 +564,7 @@ function commands.register(engine,controller,surface,world_config,preview_render
             if not settlements then return false,failure(why) end
             local function select_for(records, wanted, assigned)
                 return outward.policy.select({requester=feet,world_seed=seed,settlements=records,
-                    assigned=assigned,
+                    exit_id=wanted,assigned=assigned,
                     exit=function(s,e) return outward.towns:exit(s,e) end,
                     eligibility=function(s,e)
                         if e and wanted and e~=wanted then return "not_selected" end
@@ -597,8 +597,6 @@ function commands.register(engine,controller,surface,world_config,preview_render
                     local desc,why=outward.towns:exit(record,exit_id)
                     if not desc then
                         exits[#exits+1]={id=exit_id,unsupported=type(why)=="table" and why.reason or "unsupported exit"}
-                    elseif not outward.policy.is_major_exit(desc.source) then
-                        exits[#exits+1]={id=exit_id,source=desc.source,unsupported="not a major gate, source "..tostring(desc.source)}
                     else
                         exits[#exits+1]={id=exit_id,source=desc.source,direction=desc.direction,anchor=desc.anchor}
                     end

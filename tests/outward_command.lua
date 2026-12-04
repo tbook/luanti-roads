@@ -438,16 +438,21 @@ test('restart does not resume remaining gates', function()
     assert(h.service:status(SID).state == 'interrupted')
 end)
 
-test('minor exits are skipped with their source; the major gate is built', function()
+test('minor exits take part in the plan; gate <minor-id> is still refused', function()
     local h = harness()
     h.settlement.exits[1].source = 'wall_postern'
     local ok, msg = h.run_cmd('roads_outward')
-    assert(ok and msg:find('exit '..NORTH, 1, true) and not msg:find('exit '..EAST, 1, true), msg)
+    assert(ok and msg:find('exit '..NORTH, 1, true) and msg:find('E: planned from exit '..EAST..' (aligned)', 1, true), msg)
     h.run_until(function() return h.build ~= nil end)
-    h.build.done(nil, {writes = 2, pause_seconds = 0.01})
+    h.build.done(nil, {writes = 2, pause_seconds = 0.01}); h.build = nil
+    h.run_until(function() return h.service:status() and h.service:status().exit_id == EAST end)
+    h.run_until(function() return h.build ~= nil end)
+    h.build.done(nil, {writes = 2, pause_seconds = 0.01}); h.build = nil
+    h.run()
     ok, msg = h.run_cmd('roads_outward')
-    assert(not ok and msg:find('exit '..EAST..' is minor (not a major gate, source wall_postern)', 1, true), msg)
-    assert(msg:find('exit '..NORTH..' is reserved (outward road built)', 1, true), msg)
+    assert(not ok and msg:find('no_usable_exit', 1, true), msg)
+    ok, msg = h.run_cmd('roads_outward', nil, 'gate '..EAST)
+    assert(not ok and msg:find('minor', 1, true), msg)
 end)
 
 test('an unrelated player has no outward record and an idle request reports no plan', function()

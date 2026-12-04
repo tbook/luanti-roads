@@ -15,15 +15,26 @@ in `../towns/docs/roads_integration.md` (`towns_api` version 1).
 ```
 
 - Requires the `server` privilege, like every Roads command.
-- With no arguments or `all`, attempts every eligible major gate of the selected
-  settlement, sequentially. `list` shows published exit IDs and their current
-  eligibility; `gate <exit-id>` attempts just that gate. Selection still chooses
-  the nearest settlement with a usable major gate before applying the selector;
-  it does not search farther to find a matching ID. If none has a usable gate,
-  `list` shows the nearest open settlement's exits.
+- With no arguments or `all`, plans one outward road for each of north, east,
+  south and west (`src/outward_cardinal.lua`) from the selected settlement's
+  exits, and runs them one direction at a time through the shared slot. Each
+  direction is planned from one exit: an exit facing it, or a turn from an exit
+  facing another direction. Minor exits (postern, opening) can be used. A
+  direction's attempt that fails without writes is followed by at most one
+  fallback, planned without the exit that failed. An exit whose attempt failed
+  is not offered again in the same run, to any direction. Each direction gets at
+  most two attempts. A failed direction does not stop the run.
+- `list` shows published exit IDs, their eligibility and the per-direction plan
+  with reasons (for example `S: unavailable (exits_used)`).
+- `gate <exit-id>` attempts just that exit, facing its own direction, as before.
+  Selection chooses the nearest settlement with a usable major gate. It does not
+  search farther to find a matching ID. Minor exits are refused by `gate`. If
+  none has a usable gate, `list` shows the nearest open settlement's exits.
 - The command may generate terrain and automatically builds roads; no endpoint
   selection or build step is needed. Each gate is considered once per run, even
   after a no-write failure. A later command can deliberately retry that gate.
+  The summary gives each direction's final status and reason (served, uncertain,
+  unavailable with the plan code).
   Built, partial, interrupted with uncertain writes, claimed, and unreadable
   reservations remain protected. More than 64 published exits are refused.
 - The run is memory-only: cancellation stops the current gate and the rest of
