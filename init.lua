@@ -28,6 +28,7 @@ local growth_scheduler=load("src/growth_scheduler.lua")
 local growth_policy=load("src/growth_policy.lua")
 local outward_policy=load("src/outward_policy.lua")
 local outward_auto=load("src/outward_auto.lua")
+local outward_cardinal=load("src/outward_cardinal.lua")
 
 assert(edges.set_raster(raster))
 assert(planner.set_edges(edges))
@@ -225,7 +226,7 @@ do
         core.register_globalstep(function(dtime) auto_service:step() end)
         core.log("action","[roads] automatic outward roads for new towns are enabled (roads_outward_automatic)")
     end
-    outward_deps={service=service,towns=towns,policy=outward_policy,seed=outward_seed,auto=auto_service}
+    outward_deps={service=service,towns=towns,policy=outward_policy,cardinal=outward_cardinal,seed=outward_seed,auto=auto_service}
     growth_deps={service=growth_service,scheduler=proximity}
 end
 assert(commands.register(core,controller,surface,world_config,preview_renderer,outward_deps,growth_deps))

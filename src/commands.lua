@@ -421,7 +421,8 @@ function commands.register(engine,controller,surface,world_config,preview_render
         return nil,"command dependencies are incomplete"
     end
     if outward~=nil and (type(outward)~="table" or type(outward.service)~="table"
-        or type(outward.towns)~="table" or type(outward.policy)~="table" or type(outward.seed)~="function") then
+        or type(outward.towns)~="table" or type(outward.policy)~="table" or type(outward.seed)~="function"
+        or (outward.cardinal~=nil and type(outward.cardinal)~="table")) then
         return nil,"outward command dependencies are incomplete"
     end
     if growth~=nil and (type(growth)~="table" or type(growth.service)~="table") then
@@ -431,12 +432,32 @@ function commands.register(engine,controller,surface,world_config,preview_render
     local last_outward={}
     local outward_run, last_runs
     last_runs={}
+    local CARDINAL_ORDER={"N","E","S","W"}
+    local CARDINAL_VECTOR={N={x=0,z=1},E={x=1,z=0},S={x=0,z=-1},W={x=-1,z=0}}
+    -- "code: reason" for a service or policy error, nil when there is none.
+    local function error_text(e)
+        if type(e)~="table" or e.reason==nil then return nil end
+        return (e.code and (tostring(e.code)..": ") or "")..tostring(e.reason)
+    end
+    -- One cardinal direction of a plan (outward_cardinal.plan directions[L]).
+    local function direction_text(L,r)
+        if not r then return L..": not planned." end
+        if r.status=="assigned" then return L..": planned from exit "..r.exit_id.." ("..r.relation..")." end
+        if r.exit_id then return L..": "..r.status.." by exit "..r.exit_id.."." end
+        return L..": unavailable ("..tostring(r.code)..") - "..tostring(r.reason).."."
+    end
     local function run_summary(run)
-        local lines={"Outward run for settlement "..run.settlement_id..": "..run.state.."; "..(#run.gates-run.index).." gate(s) remaining."}
+        local head=run.mode=="gate" and ("; "..(#run.gates-run.index).." gate(s) remaining.") or "."
+        local lines={"Outward run for settlement "..run.settlement_id..": "..run.state..head}
+        if run.error then lines[#lines+1]="Planning stopped: "..(error_text(run.error) or "unknown")..";" end
         for _,result in ipairs(run.results) do
-            lines[#lines+1]="Gate "..result.exit_id..": "..result.state..(result.op_id and (" ("..result.op_id..")") or "")..(result.reason and (" - "..result.reason) or "").."."
+            lines[#lines+1]="Gate "..result.exit_id..": "..result.state..(result.op_id and (" ("..result.op_id..")") or "")..(result.reason and (" - "..result.reason) or "")
+                ..(result.direction and (" (direction "..result.direction..")") or "").."."
         end
         if run.current then lines[#lines+1]="Current gate "..run.current.exit_id.." ("..run.current.op_id..")." end
+        if run.mode~="gate" and run.directions then
+            for _,L in ipairs(CARDINAL_ORDER) do lines[#lines+1]=direction_text(L,run.directions[L]) end
+        end
         return table.concat(lines," ")
     end
     local function player(name)
@@ -524,8 +545,9 @@ function commands.register(engine,controller,surface,world_config,preview_render
     end
     if outward then
         engine.register_chatcommand("roads_outward",{params="[all|list|gate <exit-id>]", privs={server=true},
-            description="Automatically build outward roads from eligible major gates. This may generate terrain and automatically builds roads; no endpoint selection or build step is needed.",
+            description="Build outward roads for the nearest settlement's major gates, planned for north, east, south and west (a gate may turn toward its direction). This may generate terrain and automatically builds roads; no endpoint selection or build step is needed. 'list' shows the plan; 'gate <exit-id>' attempts that gate facing its own direction.",
             func=function(name,param)
+            if not outward.cardinal then return false,"unavailable: the four-direction road planner is not loaded." end
             param=tostring(param or ""):match("^%s*(.-)%s*$")
             local mode,id=param:match("^(%S+)%s+(%S+)$")
             if param=="" or param=="all" then mode="all"
@@ -540,8 +562,9 @@ function commands.register(engine,controller,surface,world_config,preview_render
             if not ((type(seed)=="string" and seed~="") or type(seed)=="number") then return false,"unavailable: the world seed could not be read" end
             local settlements,why=outward.towns:nearby({x=feet.x,z=feet.z},outward.policy.RADIUS)
             if not settlements then return false,failure(why) end
-            local function select_for(records, wanted)
+            local function select_for(records, wanted, assigned)
                 return outward.policy.select({requester=feet,world_seed=seed,settlements=records,
+                    assigned=assigned,
                     exit=function(s,e) return outward.towns:exit(s,e) end,
                     eligibility=function(s,e)
                         if e and wanted and e~=wanted then return "not_selected" end
@@ -558,11 +581,62 @@ function commands.register(engine,controller,surface,world_config,preview_render
                 exit=function(s,e) return outward.towns:exit(s,e) end,
                 eligibility=function(s,e) return service:eligibility(s,e) end})
             if #listed.eligible+#listed.skipped>64 then return false,"limit: settlement has more than 64 exits." end
+            local planner=outward.cardinal
+            -- The four-direction plan for one settlement, built from the Towns exits and the
+            -- service's current eligibility and served directions. `attempts` counts this run's
+            -- attempts per direction; `excluded` holds exits whose attempt already failed in
+            -- this run. Nothing is written here.
+            local function plan_for(record,attempts,excluded)
+                local ids,seen={},{}
+                for _,e in ipairs(record.exits or {}) do
+                    if type(e)=="table" and type(e.id)=="string" and not seen[e.id] then seen[e.id]=true; ids[#ids+1]=e.id end
+                end
+                table.sort(ids)
+                local exits,states,operations={},{},{}
+                for _,exit_id in ipairs(ids) do
+                    local desc,why=outward.towns:exit(record,exit_id)
+                    if not desc then
+                        exits[#exits+1]={id=exit_id,unsupported=type(why)=="table" and why.reason or "unsupported exit"}
+                    elseif not outward.policy.is_major_exit(desc.source) then
+                        exits[#exits+1]={id=exit_id,source=desc.source,unsupported="not a major gate, source "..tostring(desc.source)}
+                    else
+                        exits[#exits+1]={id=exit_id,source=desc.source,direction=desc.direction,anchor=desc.anchor}
+                    end
+                    local state=service:eligibility(record.id,exit_id)
+                    if state=="open" then
+                        if excluded and excluded[exit_id] then states[exit_id]="tried" end
+                    elseif state=="reserved" then
+                        operations[#operations+1]={id="",exit_id=exit_id,status="built"}
+                    elseif state=="active" or state=="claimed" then
+                        states[exit_id]=state
+                    else
+                        states[exit_id]="unreadable"
+                    end
+                end
+                local served,why=service:served(record.id)
+                if not served then return nil,why end
+                for _,L in ipairs(CARDINAL_ORDER) do
+                    local s=served[L]
+                    if s then
+                        operations[#operations+1]={id=s.op_id,exit_id=s.exit_id,assigned=L,
+                            status=s.status=="uncertain" and "interrupted" or "built"}
+                    end
+                end
+                return planner.plan({center=record.center,exits=exits,states=states,
+                    operations=operations,attempts=attempts or {}})
+            end
             if mode=="list" then
                 local lines={"Settlement "..sid.." gates:"}
                 for _,e in ipairs(listed.eligible) do lines[#lines+1]=e.exit_id.." (open)" end
                 for _,e in ipairs(listed.skipped) do lines[#lines+1]=e.exit_id.." ("..e.state..(e.reason and ": "..e.reason or e.op_state and ": "..e.op_state or "")..")" end
                 if listed.published==0 then lines[#lines+1]="no published exits" end
+                local plan,plan_error=plan_for(settlement,{})
+                if plan then
+                    lines[#lines+1]="Plan:"
+                    for _,L in ipairs(CARDINAL_ORDER) do lines[#lines+1]=direction_text(L,plan.directions[L]) end
+                else
+                    lines[#lines+1]="Plan unavailable: "..(error_text(plan_error) or "unknown")..";"
+                end
                 return true,table.concat(lines," ")
             end
             local gates={}
@@ -574,13 +648,21 @@ function commands.register(engine,controller,surface,world_config,preview_render
                 end
                 return false,failure(choice_error)
             end
-            local run={requester=name,settlement_id=sid,gates=gates,index=0,results={},state="running"}
+            local run={requester=name,settlement_id=sid,mode=mode,gates=gates,index=0,results={},
+                attempts={},tried={},state="running"}
             outward_run=run; last_runs[name]=run; last_outward[name]=sid
             local advance
+            -- An exit whose attempt failed is not offered again in this run (to any direction).
+            local function mark_tried(item)
+                run.tried[item.exit_id]=true
+            end
             local function completed(result)
                 if outward_run~=run or not run.current or result.op_id~=run.current.op_id then return end
-                run.results[#run.results+1]={exit_id=run.current.exit_id,op_id=result.op_id,state=result.state,reason=result.error and result.error.reason}
+                local item=run.current
+                run.results[#run.results+1]={exit_id=item.exit_id,direction=item.direction,op_id=result.op_id,
+                    state=result.state,reason=error_text(result.error)}
                 run.last_op=result.op_id; run.current=nil
+                mark_tried(item)
                 if result.state=="cancelled" then
                     run.state="cancelled"; outward_run=nil
                     if engine.chat_send_player then engine.chat_send_player(name,"[roads] "..run_summary(run)) end
@@ -588,39 +670,65 @@ function commands.register(engine,controller,surface,world_config,preview_render
                 end
                 advance()
             end
+            -- The next attempt: {exit_id, direction, assigned} or nil when the run is over.
+            -- The plan's first direction (aligned before turns, then N, E, S, W) is attempted.
+            -- Its per-direction reasons are kept in run.directions for the summary.
+            local function next_attempt()
+                if run.mode=="gate" then
+                    if run.index>=#run.gates then return nil end
+                    run.index=run.index+1
+                    return {exit_id=run.gates[run.index]}
+                end
+                local fresh,problem=outward.towns:settlement(sid)
+                if not fresh then return nil,problem end
+                local plan,plan_error=plan_for(fresh,run.attempts,run.tried)
+                if not plan then return nil,plan_error end
+                run.directions=plan.directions
+                local a=plan.order[1]
+                if not a then return nil end
+                return {exit_id=plan.directions[a.direction].exit_id,direction=a.direction,assigned=CARDINAL_VECTOR[a.direction]}
+            end
             advance=function()
                 while outward_run==run do
-                    run.index=run.index+1
-                    local gate=run.gates[run.index]
-                    if not gate then
-                        run.index=#run.gates; run.state="complete"; outward_run=nil
+                    local item,problem=next_attempt()
+                    if not item then
+                        run.error=problem
+                        run.index=run.mode=="gate" and #run.gates or run.index
+                        run.state="complete"; outward_run=nil
                         if engine.chat_send_player then engine.chat_send_player(name,"[roads] "..run_summary(run)) end
                         return
                     end
-                    local fresh,problem=outward.towns:settlement(sid)
+                    if item.direction then run.attempts[item.direction]=(run.attempts[item.direction] or 0)+1 end
+                    local fresh,fresh_problem=outward.towns:settlement(sid)
                     local current
-                    if fresh then current,problem=select_for({fresh},gate) end
+                    if fresh then current,problem=select_for({fresh},item.exit_id,item.assigned)
+                    else problem=fresh_problem end
                     if current then
                         local starting,pending=true,nil
-                        local started,start_error=service:start({settlement_id=sid,exit_id=gate,requester=name,
+                        local started,start_error=service:start({settlement_id=sid,exit_id=item.exit_id,requester=name,
                             policy=current.policy,candidates=current.candidates,on_done=function(result)
                                 if starting then pending=result else completed(result) end
                             end})
                         starting=false
                         if pending then
-                            run.current={exit_id=gate,op_id=pending.op_id}
+                            run.current={exit_id=item.exit_id,op_id=pending.op_id,direction=item.direction}
                             completed(pending)
                             return
                         end
-                        if started then run.current={exit_id=gate,op_id=started.op_id}; return end
+                        if started then run.current={exit_id=item.exit_id,op_id=started.op_id,direction=item.direction}; return end
                         problem=start_error
                     end
-                    run.results[#run.results+1]={exit_id=gate,state="unavailable",reason=problem and (tostring(problem.code)..": "..tostring(problem.reason)) or "unknown"}
+                    run.results[#run.results+1]={exit_id=item.exit_id,direction=item.direction,state="unavailable",
+                        reason=error_text(problem) or "unknown"}
+                    mark_tried(item)
                 end
             end
             advance()
             if not run.current then return run.last_op~=nil,run_summary(run) end
-            return true,"Outward road "..run.current.op_id.." started: settlement "..sid..", exit "..run.current.exit_id..". It may generate terrain and automatically builds roads; use /roads_status to follow the run. "..run_summary(run)
+            local current=run.current
+            return true,"Outward road "..current.op_id.." started: settlement "..sid..", exit "..current.exit_id
+                ..(current.direction and (", direction "..current.direction) or "")
+                ..". It may generate terrain and automatically builds roads; use /roads_status to follow the run. "..run_summary(run)
         end})
     end
     if growth then

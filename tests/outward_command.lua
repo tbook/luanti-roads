@@ -9,6 +9,7 @@ local outward = dofile('src/outward.lua')
 local outward_store = dofile('src/outward_store.lua')
 local adapter = dofile('src/towns_adapter.lua')
 local policy = dofile('src/outward_policy.lua')
+local cardinal = dofile('src/outward_cardinal.lua')
 local surface = dofile('src/surface.lua')
 local towns_fixture = dofile('tests/towns_fixture.lua')
 local fx = dofile('tests/outward_fixture.lua')
@@ -133,7 +134,7 @@ local function harness(options)
         local engine = {register_chatcommand = function(name, def) registered[name] = def end,
             get_player_by_name = function(name) return h.players[name] end}
         assert(commands.register(engine, h.controller, surface, function() return CONFIG end, preview,
-            {service = h.service, towns = towns_obj or h.adapter, policy = policy,
+            {service = h.service, towns = towns_obj or h.adapter, policy = policy, cardinal = cardinal,
                 seed = function() return seed or h.seed end}))
         return registered
     end
@@ -211,27 +212,31 @@ test('Towns absence and unsupported integration versions are reported and never 
     assert(h.storage.sets == 0 and h.service.active == nil and h.controller.active == nil)
 end)
 
-test('default run builds both gates sequentially and reports outcomes', function()
+test('default run plans N then E sequentially and reports each direction', function()
     local h = harness({hold_survey = true})
     local ok, msg = h.run_cmd('roads_outward')
-    assert(ok and msg:find('exit '..EAST, 1, true), msg)
+    assert(ok and msg:find('exit '..NORTH, 1, true) and msg:find('direction N', 1, true), msg)
+    assert(msg:find('N: planned from exit '..NORTH..' (aligned)', 1, true), msg)
+    assert(msg:find('E: planned from exit '..EAST..' (aligned)', 1, true), msg)
     h.run_until(function() return h.service:status().stage == 'surveying' end)
     ok, msg = h.run_cmd('roads_status')
-    assert(msg:find('Current gate '..EAST, 1, true) and msg:find('1 gate(s) remaining', 1, true), msg)
+    assert(msg:find('Current gate '..NORTH, 1, true) and msg:find('N: planned from exit '..NORTH, 1, true), msg)
     h.survey.state = 'succeeded'
     h.run_until(function() return h.build ~= nil end)
     local first = h.build
     first.done(nil, {writes = 2, pause_seconds = 0.01})
-    assert(h.service:status().exit_id == NORTH)
+    assert(h.service:status().exit_id == EAST)
     ok, msg = h.run_cmd('roads_status')
-    assert(msg:find('Gate '..EAST..': built', 1, true) and msg:find('Current gate '..NORTH, 1, true), msg)
+    assert(msg:find('Gate '..NORTH..': built', 1, true) and msg:find('Current gate '..EAST, 1, true), msg)
     h.build = nil
     h.run_until(function() return h.service:status().stage == 'surveying' end)
     h.survey.state = 'succeeded'
     h.run_until(function() return h.build ~= nil end)
     h.build.done(nil, {writes = 2, pause_seconds = 0.01})
     ok, msg = h.run_cmd('roads_status')
-    assert(msg:find('complete', 1, true) and msg:find('Gate '..NORTH..': built', 1, true), msg)
+    assert(msg:find('complete', 1, true) and msg:find('Gate '..EAST..': built', 1, true), msg)
+    assert(msg:find('N: served by exit '..NORTH, 1, true) and msg:find('E: served by exit '..EAST, 1, true), msg)
+    assert(msg:find('S: unavailable', 1, true) and msg:find('W: unavailable', 1, true), msg)
     ok, msg = h.run_cmd('roads_outward')
     assert(not ok and msg:find('no_usable_exit', 1, true), msg)
 end)
@@ -282,8 +287,8 @@ test('synchronous terminal callbacks retain results and continue', function()
         return {op_id = op, state = 'planning'}
     end
     local ok, msg = h.run_cmd('roads_outward')
-    assert(ok and calls == 2 and msg:find('Gate '..EAST..': failed', 1, true) and msg:find('Gate '..NORTH..': built', 1, true), msg)
-    assert(msg:find(SID..'/'..EAST..'#1', 1, true) and msg:find(SID..'/'..NORTH..'#2', 1, true), msg)
+    assert(ok and calls == 2 and msg:find('Gate '..NORTH..': failed', 1, true) and msg:find('Gate '..EAST..': built', 1, true), msg)
+    assert(msg:find(SID..'/'..NORTH..'#1', 1, true) and msg:find(SID..'/'..EAST..'#2', 1, true), msg)
 end)
 
 test('selector does not search farther and reports minor or reserved gates', function()
@@ -306,13 +311,89 @@ test('selector does not search farther and reports minor or reserved gates', fun
     assert(not ok and msg:find('not published', 1, true), msg)
 end)
 
-test('failure continues once to the next gate', function()
+test('failure continues to the next direction; each exit is offered once per run', function()
     local h = harness({planner_fail = true})
     assert(h.run_cmd('roads_outward'))
     h.run()
     local ok, msg = h.run_cmd('roads_status')
-    assert(ok and msg:find('Gate '..EAST..': failed', 1, true) and msg:find('Gate '..NORTH..': failed', 1, true), msg)
-    assert(h.latest().exit_id == NORTH and h.service:eligibility(SID, EAST) == 'open')
+    assert(ok and msg:find('Gate '..NORTH..': failed', 1, true) and msg:find('(direction N)', 1, true), msg)
+    assert(msg:find('Gate '..EAST..': failed', 1, true) and msg:find('(direction E)', 1, true), msg)
+    assert(msg:find('N: unavailable (no_exit_for_direction)', 1, true) and msg:find('E: unavailable (no_exit_for_direction)', 1, true), msg)
+    assert(#h.builds == 0 and h.latest().exit_id == EAST and h.service:eligibility(SID, NORTH) == 'open', msg)
+    assert(h.service:eligibility(SID, EAST) == 'open')
+end)
+
+test('a failed direction falls back once to another exit facing it', function()
+    local h = harness()
+    local second = towns_fixture.exit({x = 0, z = 1}, 'flat', 2)
+    for _, c in ipairs(second.columns) do c.x = c.x - 30; c.z = c.z + 10 end
+    second.id = '+z:'..second.columns[1].x..':'..second.columns[1].z
+    table.insert(h.settlement.exits, second)
+    local failed
+    local start = h.service.start
+    function h.service:start(request)
+        if not failed and request.exit_id ~= EAST then
+            failed = request.exit_id
+            return nil, {code = 'bounded_no_route', reason = 'forced'}
+        end
+        return start(self, request)
+    end
+    local ok, msg = h.run_cmd('roads_outward')
+    assert(ok and msg:find('direction N', 1, true), msg)
+    assert(failed and h.service:status().exit_id == second.id and h.service:status().exit_id ~= failed, msg)
+    h.run_until(function() return h.build ~= nil end)
+    h.build.done(nil, {writes = 2, pause_seconds = 0.01})
+    ok, msg = h.run_cmd('roads_status')
+    assert(msg:find('Gate '..failed..': unavailable', 1, true) and msg:find('Gate '..second.id..': built', 1, true), msg)
+    assert(msg:find('N: served by exit '..second.id, 1, true), msg)
+end)
+
+test('gate <exit-id> attempts that exit facing its own direction without planning the others', function()
+    local h = harness()
+    local ok, msg = h.run_cmd('roads_outward', nil, 'gate '..EAST)
+    assert(ok and h.latest().exit_id == EAST and not msg:find('direction', 1, true), msg)
+    local doc = h.store:doc(SID)
+    local op = doc.operations[#doc.operations]
+    assert(op.exit_id == EAST and op.policy.assigned.x == 1 and op.policy.assigned.z == 0 and op.policy.relation == 'aligned')
+    h.run_until(function() return h.build ~= nil end)
+    h.build.done(nil, {writes = 2, pause_seconds = 0.01}); h.build = nil
+    h.run()
+    ok, msg = h.run_cmd('roads_outward', nil, 'gate '..NORTH)
+    assert(ok and h.latest().exit_id == NORTH and not msg:find('(direction', 1, true), msg)
+end)
+
+test('list shows the four-direction plan and the reason for each direction', function()
+    local h = harness()
+    local south = towns_fixture.exit({x = 0, z = -1}, 'flat', 2)
+    local west = towns_fixture.exit({x = -1, z = 0}, 'flat', 2)
+    table.insert(h.settlement.exits, south); table.insert(h.settlement.exits, west)
+    local ok, msg = h.run_cmd('roads_outward', nil, 'list')
+    assert(ok and msg:find('Plan:', 1, true), msg)
+    assert(msg:find('N: planned from exit '..NORTH..' (aligned).', 1, true), msg)
+    assert(msg:find('E: planned from exit '..EAST..' (aligned).', 1, true), msg)
+    assert(msg:find('S: planned from exit '..south.id..' (aligned).', 1, true), msg)
+    assert(msg:find('W: planned from exit '..west.id..' (aligned).', 1, true), msg)
+    local lonely = harness()
+    ok, msg = lonely.run_cmd('roads_outward', nil, 'list')
+    assert(ok and msg:find('S: unavailable (exits_used)', 1, true) and msg:find('W: unavailable (exits_used)', 1, true), msg)
+end)
+
+test('a town with four facing gates builds N, E, S and W in order', function()
+    local h = harness()
+    local south = towns_fixture.exit({x = 0, z = -1}, 'flat', 2)
+    local west = towns_fixture.exit({x = -1, z = 0}, 'flat', 2)
+    table.insert(h.settlement.exits, south); table.insert(h.settlement.exits, west)
+    assert(h.run_cmd('roads_outward'))
+    local order = {}
+    for i = 1, 4 do
+        h.run_until(function() return h.build ~= nil end)
+        order[i] = h.service:status().exit_id
+        h.build.done(nil, {writes = 2, pause_seconds = 0.01})
+        h.build = nil
+    end
+    assert(order[1] == NORTH and order[2] == EAST and order[3] == south.id and order[4] == west.id, table.concat(order, ' '))
+    local ok, msg = h.run_cmd('roads_status')
+    assert(ok and msg:find('complete', 1, true) and msg:find('W: served by exit '..west.id, 1, true), msg)
 end)
 
 test('a claim appearing during the run skips that gate', function()
@@ -320,7 +401,7 @@ test('a claim appearing during the run skips that gate', function()
     local eligibility = h.service.eligibility
     local claimed = false
     function h.service:eligibility(sid, eid)
-        if claimed and eid == NORTH then return 'claimed' end
+        if claimed and eid == EAST then return 'claimed' end
         return eligibility(self, sid, eid)
     end
     assert(h.run_cmd('roads_outward'))
@@ -330,9 +411,9 @@ test('a claim appearing during the run skips that gate', function()
     claimed = true
     h.build.done(nil, {writes = 2})
     local ok, msg = h.run_cmd('roads_status')
-    assert(ok and msg:find('Gate '..NORTH..': unavailable', 1, true), msg)
+    assert(ok and msg:find('E: unavailable (blocked)', 1, true) and not msg:find('Gate '..EAST..':', 1, true), msg)
     assert(h.service:status() == nil and #h.builds == 1)
-    ok, msg = h.run_cmd('roads_outward', nil, 'gate '..NORTH)
+    ok, msg = h.run_cmd('roads_outward', nil, 'gate '..EAST)
     assert(not ok and msg:find('claimed', 1, true), msg)
 end)
 
@@ -418,7 +499,8 @@ test('a partial or uncertain exit is skipped and the other exit is used', functi
     assert(h.store:save(SID, op))
     local ok, msg = h.run_cmd('roads_outward')
     assert(ok, msg)
-    assert(msg:find('exit '..NORTH, 1, true) and not msg:find(EAST, 1, true), msg)
+    assert(msg:find('exit '..NORTH, 1, true) and not msg:find('exit '..EAST, 1, true), msg)
+    assert(msg:find('exits in use by existing road: '..EAST, 1, true), msg)
 end)
 
 test('cancellation releases the slot, records who cancelled, and the exit is open again', function()
