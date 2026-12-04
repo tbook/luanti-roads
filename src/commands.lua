@@ -405,6 +405,16 @@ function commands.auto_summary(s)
             ..(l.exit_id and (", exit "..tostring(l.exit_id)) or "")..(l.state and (", "..tostring(l.state)) or "")
             ..(l.code and (" ("..tostring(l.code)..")") or "").."."
     end
+    if l and type(l.directions)=="table" then
+        for _,L in ipairs({"N","E","S","W"}) do
+            local d=l.directions[L]
+            if type(d)=="table" then
+                lines[#lines+1]=L..": "..tostring(d.status)..(d.exit_id and (" by "..tostring(d.exit_id)..(d.relation and (" ("..tostring(d.relation)..")") or "")) or "")
+                    ..((d.code and d.code~=d.status) and (" ["..tostring(d.code).."]") or "")
+                    ..(d.attempts and (", "..tostring(d.attempts).." attempt(s)") or "")..(d.reason and (" - "..tostring(d.reason)) or "")..""
+            end
+        end
+    end
     if s.last_error then
         lines[#lines+1]="Last problem: "..tostring(s.last_error.code)..": "..tostring(s.last_error.reason).."."
     end
