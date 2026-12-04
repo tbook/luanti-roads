@@ -112,9 +112,9 @@ position; a driver moves it one waypoint per scheduler tick (the scheduler's rea
 python3 tools/growth_trial/run.py --luanti /path/to/luanti --scenario scheduler [--mg-name flat|v7] [--interrupt planning|build]
 ```
 
-Phase 1: a player first seen inside 24 nodes never arms (no start); automatic cycle 1 and cycle 2
+Phase 1: a player first seen inside 48 nodes never arms (no start); automatic cycle 1 and cycle 2
 (`GROWTH_TRIAL_SCHEDULER_AUTO`, directional and the rejected-`away` fallback) each start at the
-first sample inside 24 after samples beyond 36, and the walk continues forward from the previous
+first sample inside 48 after samples beyond 56, and the walk continues forward from the previous
 trigger point to the next endpoint without backtracking (a start before the last waypoint fails the
 trial); after the seam endpoint node is edited the next automatic start is refused `seam_changed`, is
 not repeated while the player stands inside, and nothing is repaired
@@ -135,6 +135,16 @@ a destination arrival onto a registered road (junction scenario has no scheduler
 `init.lua` scheduler instance (the trial builds its own over the trial service; init only proves
 the setting enables the wiring), restart after a hard crash. The blocked stop is a scripted survey
 failure, not a naturally unroutable terrain.
+
+## Continuous walking scenario
+
+Run `python3 tools/growth_trial/run.py --luanti /path/to/luanti --scenario walking`.
+This single-phase disposable trial moves a scripted player at four nodes per
+second while growth runs, stopping at the current road end until it extends.
+It logs trigger-to-publication time, sampled stage totals and time spent waiting
+at the end for each completed cycle, and stops after three cycles or 120 seconds.
+The player is simulated; terrain, planning, storage and building use the real
+engine and growth service. The timeout reports how many cycles actually finished.
 
 Not verified (growth and junction scenarios): player traversal, restart after a hard crash, partial writes
 inside one builder tick, or the real Towns API.

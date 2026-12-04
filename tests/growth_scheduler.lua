@@ -117,21 +117,54 @@ test('bounded queue: coalesce owners, refuse the 17th key, admit in FIFO order, 
 end)
 
 ------------------------------------------------------------ the exact straight advance
-test('ordinary 64-node advance: arm 40 from the new endpoint, then walk into 24 with no backtracking', function()
+test('walking through successive 64-node advances rearms without backtracking', function()
     local w = world()
     local s = w.sched()
     w.add_road(A, {x = 0, z = 0})
-    w.at('alice', 60, 0); w.tick(s)              -- outside 36: arms revision 1
-    w.at('alice', 24, 0); w.tick(s)              -- inside 24: the one token
-    assert(#w.calls == 1 and w.calls[1] == A and w.busy, 'the first crossing starts one cycle')
-    w.publish(A, {x = 64, z = 0})                -- the 64-node extension publishes revision 2
-    w.at('alice', 24, 0); w.tick(s)              -- old inner forward edge is 40 from the new endpoint: arms
-    assert(#w.calls == 1, 'arming alone never starts work')
-    w.at('alice', 30, 0); w.tick(s)              -- 34 from the endpoint: between the radii
-    assert(#w.calls == 1)
-    w.at('alice', 40, 0); w.tick(s)              -- 24 from the endpoint: the token
-    assert(#w.calls == 2 and w.calls[2] == A, 'advancing into 24 activates the new endpoint')
-    assert(w.byid[A].revision == 2)
+    w.at('alice', -60, 0); w.tick(s)
+    for revision = 1, 3 do
+        local endpoint = (revision - 1) * 64
+        w.at('alice', endpoint - 48, 0); w.tick(s)
+        assert(#w.calls == revision and w.busy, 'one crossing starts each revision')
+        w.publish(A, {x = endpoint + 64, z = 0})
+        w.tick(s) -- still behind the new endpoint, arms but does not trigger
+        assert(#w.calls == revision, 'publication alone never starts work')
+        w.at('alice', endpoint + 8, 0); w.tick(s) -- exactly 56 away
+        assert(#w.calls == revision)
+    end
+end)
+
+test('continuous walker keeps moving during successive five-second builds', function()
+    local w = world()
+    local s = w.sched()
+    w.add_road(A, {x = 0, z = 0})
+    local x, pending, complete_at, completions = -60, false, 0, 0
+    for tick = 1, 50 do
+        w.at('alice', x, 0); w.tick(s)
+        if w.busy and not pending then pending, complete_at = true, tick + 5 end
+        if pending and tick == complete_at then
+            local endpoint = w.byid[A].endpoint.x
+            assert(x < endpoint, 'walker has not reached the unfinished end')
+            w.publish(A, {x = endpoint + 64, z = 0})
+            completions, pending = completions + 1, false
+        end
+        x = x + 4
+    end
+    assert(completions >= 3, 'successive extensions keep up with this scripted walk')
+end)
+
+test('radius boundaries arm beyond 56 and trigger at 48', function()
+    local w = world()
+    local s = w.sched()
+    w.add_road(A, {x = 0, z = 0})
+    w.at('alice', -56, 0); w.tick(s)
+    w.at('alice', -48, 0); w.tick(s)
+    assert(#w.calls == 0, '56 is not outside')
+    w.at('alice', -57, 0); w.tick(s)
+    w.at('alice', -49, 0); w.tick(s)
+    assert(#w.calls == 0, '49 is not inside')
+    w.at('alice', -48, 0); w.tick(s)
+    assert(#w.calls == 1, '48 triggers and is admitted')
 end)
 
 ------------------------------------------------------------ revisions
@@ -170,7 +203,7 @@ test('stationary, first-seen-inside, endpoint-occupant and road-caused emergence
     assert(#w.calls == 0, 'emergence and publication alone never activate')
 end)
 
-test('leaving beyond 36 and returning activates a still-open endpoint once per revision', function()
+test('leaving beyond 56 and returning activates a still-open endpoint once per revision', function()
     local w = world()
     local s = w.sched()
     w.add_road(A, {x = 0, z = 0})
@@ -178,7 +211,7 @@ test('leaving beyond 36 and returning activates a still-open endpoint once per r
     w.at('alice', 60, 0); w.tick(s)
     w.at('alice', 20, 0); w.tick(s)
     assert(#w.calls == 1 and w.byid[A].state == 'open' and w.byid[A].activation == 'needs_departure')
-    w.at('alice', 60, 0); w.tick(s)              -- leaves beyond 36
+    w.at('alice', 60, 0); w.tick(s)              -- leaves beyond 56
     w.at('alice', 20, 0); w.tick(s)              -- returns: a fresh token
     assert(#w.calls == 2, 'leaving and returning gives one more token')
     for _ = 1, 5 do w.tick(s) end                -- standing still inside is not a new crossing
@@ -217,7 +250,7 @@ test('disconnected players lose arming and queued owners; a reconnect inside is 
 end)
 
 ------------------------------------------------------------ coalescing and busy slot
-test('a queued owner that is no longer within 24 when the slot frees is dropped without starting', function()
+test('a queued owner that is no longer within 48 when the slot frees is dropped without starting', function()
     local w = world()
     local s = w.sched()
     w.add_road(A, {x = 0, z = 0})
@@ -225,7 +258,7 @@ test('a queued owner that is no longer within 24 when the slot frees is dropped 
     w.at('alice', 60, 0); w.tick(s)
     w.at('alice', 20, 0); w.tick(s)              -- queued
     assert(s.queue:size() == 1)
-    w.at('alice', 60, 0); w.tick(s)              -- still present, but back outside 36
+    w.at('alice', 60, 0); w.tick(s)              -- still present, but back outside 56
     w.busy = false
     w.tick(s)
     assert(#w.calls == 0 and s.queue:size() == 0, 'continued proximity is rechecked at admission')
@@ -565,6 +598,11 @@ local function road_summary(state, activation)
 end
 
 test('status text explains disabled automatic growth, queued waiting, arming and blocked endpoints', function()
+    local active = road_summary('planning', 'consumed')
+    active.active, active.stage = true, 'building'
+    active.timings = {surveying = 1.25, searching = 2, durability_wait = 10, building = 0.5}
+    local elapsed = commands.growth_summary(active)
+    assert(elapsed:find('surveying 1.2s, searching 2.0s, durability_wait 10.0s, building 0.5s', 1, true), elapsed)
     local disabled = commands.growth_summary(road_summary('open', 'needs_departure'),
         {enabled = false, slot_busy = false, queue = {length = 0, max = 16}, armed = 0, eligible = true})
     assert(disabled:find('Automatic growth is disabled (roads_growth_automatic is false)', 1, true), disabled)
@@ -577,7 +615,7 @@ test('status text explains disabled automatic growth, queued waiting, arming and
     assert(queued:find('The server slot is busy', 1, true) and queued:find('is not cancelled', 1, true), queued)
     local waiting = commands.growth_summary(road_summary('open', 'needs_departure'),
         {enabled = true, slot_busy = false, queue = {length = 0, max = 16}, armed = 1, eligible = true})
-    assert(waiting:find('Waiting for a player: approach within 24 nodes after being seen beyond 36 (1 armed nearby).', 1, true), waiting)
+    assert(waiting:find('Waiting for a player: approach within 48 nodes after being seen beyond 56 (1 armed nearby).', 1, true), waiting)
     local blocked = commands.growth_summary(road_summary('stopped', 'consumed'),
         {enabled = true, slot_busy = false, queue = {length = 0, max = 16}, armed = 0, eligible = false})
     assert(blocked:find('automatic growth never retries a stopped road', 1, true), blocked)
@@ -618,7 +656,7 @@ test('real service: two advancing segments, each activated by its own approach, 
     local players = {}
     local s = live(h, players)
     local function tick() s:tick(); h.time = h.time + 1 end
-    players.alice = {x = 100, y = 0, z = 0}; tick()          -- outside 36 of the endpoint at 48
+    players.alice = {x = 110, y = 0, z = 0}; tick()          -- outside 56 of the endpoint at 48
     players.alice = {x = 60, y = 0, z = 0}; tick()           -- 12 from it: token, cycle starts
     assert(h.growth.active ~= nil, 'the approach admits one cycle')
     h.run_until(function() return h.growth.active == nil end)
@@ -641,7 +679,7 @@ test('real service: a busy manual slot holds the approach, and release admits it
     local function tick() s:tick(); h.time = h.time + 1 end
     local manual = assert(h.jobs:hold({kind = 'planning', cancel = function() return nil, {code = 'no_plan'} end,
         status = function() return {kind = 'planning'} end}))
-    players.alice = {x = 100, y = 0, z = 0}; tick()
+    players.alice = {x = 110, y = 0, z = 0}; tick()
     players.alice = {x = 60, y = 0, z = 0}; tick()
     for _ = 1, 5 do tick() end
     assert(h.jobs.active == manual and h.builds == 0 and h.road(road_id).state == 'open', 'manual job is untouched')
@@ -660,14 +698,14 @@ test('real service: a stopped endpoint is not retried automatically', function()
     local s = live(h, players)
     local function tick() s:tick(); h.time = h.time + 1 end
     h.survey_error = {code = 'survey_failed', reason = 'scripted survey failure'}
-    players.alice = {x = 100, y = 0, z = 0}; tick()
+    players.alice = {x = 110, y = 0, z = 0}; tick()
     players.alice = {x = 60, y = 0, z = 0}; tick()
     h.run_until(function() return h.growth.active == nil end)
     local stopped = h.road(road_id)
     assert(stopped.state == 'stopped' and stopped.activation == 'consumed', stopped.state)
     local surveys = h.surveys
     for _ = 1, 3 do
-        players.alice = {x = 100, y = 0, z = 0}; tick()
+        players.alice = {x = 110, y = 0, z = 0}; tick()
         players.alice = {x = 60, y = 0, z = 0}; tick()
     end
     assert(h.surveys == surveys and h.growth.active == nil and h.road(road_id).state == 'stopped',
@@ -681,7 +719,7 @@ test('real service: restart replays nothing and a stationary player cannot chain
     local players = {}
     local s = live(h, players)
     local function tick() s:tick(); h.time = h.time + 1 end
-    players.alice = {x = 100, y = 0, z = 0}; tick()
+    players.alice = {x = 110, y = 0, z = 0}; tick()
     players.alice = {x = 60, y = 0, z = 0}; tick()
     h.run_until(function() return h.growth.active == nil end)
     assert(h.road(road_id).revision == 2 and h.builds == 1)

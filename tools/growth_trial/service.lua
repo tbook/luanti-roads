@@ -771,7 +771,7 @@ local function sched_towns()
 end
 local function at(x) return {x = x, y = 1, z = 0} end
 -- Waypoints ending exactly at `to`, spaced 12 nodes (a walking pace per 1 s sample is slower; the
--- scheduler only sees positions), starting at `from`. Spacing keeps intermediate samples outside 24.
+-- scheduler only sees positions), starting at `from`. Spacing keeps intermediate samples outside 48.
 local function walk_path(from, to)
     local list = {}
     local x = to
@@ -822,7 +822,7 @@ local function sched_trap(mod_storage, done, s_ref)
         if trap.stop then return end
         trap.stop = true
         local rec = s_ref.s.extends[#s_ref.s.extends]
-        assert(rec and rec.actor == 'proximity' and rec.dist and rec.dist <= 24,
+        assert(rec and rec.actor == 'proximity' and rec.dist and rec.dist <= 48,
             'the interrupted cycle was not started by the scheduler: ' .. core.serialize(rec))
         core.log('action', 'GROWTH_TRIAL_INTERRUPT ' .. kind .. ' ' .. core.serialize({actor = rec.actor, dist = rec.dist}))
         done()
@@ -854,15 +854,15 @@ local function sched_one(done, mod_storage)
         assert(report:find('Automatic growth is enabled', 1, true) and report:find('Waiting for a player', 1, true), report)
 
         -- One automatic cycle: the player walks on from where the previous trigger left them, with no
-        -- backtracking, until the first sample inside 24 of the new endpoint.
+        -- backtracking, until the first sample inside 48 of the new endpoint.
         local function advance(towns, from, then_do)
             local st = cur()
             local before = #s.extends
             s.show(towns)
-            drive(s, trap, walk_path(from or s.players[WALKER].x, st.endpoint.x - 20), function()
+            drive(s, trap, walk_path(from or s.players[WALKER].x, st.endpoint.x - 48), function()
                 assert(#s.extends == before + 1, 'expected one automatic start, saw ' .. (#s.extends - before))
                 local rec = s.extends[#s.extends]
-                assert(rec.id and rec.actor == 'proximity' and rec.dist <= 24 and rec.revision == st.revision, core.serialize(rec))
+                assert(rec.id and rec.actor == 'proximity' and rec.dist <= 48 and rec.revision == st.revision, core.serialize(rec))
                 local now_status = cur()
                 assert(now_status.state == 'open' and now_status.revision == st.revision + 1
                     and now_status.endpoint.x > st.endpoint.x and now_status.endpoint.z == 0, core.serialize(now_status))
@@ -897,8 +897,8 @@ local function sched_one(done, mod_storage)
                     local ahead_name = node_name(ahead)
                     core.swap_node(edit, {name = DIRT})
                     local builds, before = counters.builds, #s.extends
-                    local seam_walk = walk_path(s.players[WALKER].x, c2.endpoint.x - 20)
-                    drive(s, trap, join(seam_walk, stay(c2.endpoint.x - 20, 4)), function()
+                    local seam_walk = walk_path(s.players[WALKER].x, c2.endpoint.x - 48)
+                    drive(s, trap, join(seam_walk, stay(c2.endpoint.x - 48, 4)), function()
                         assert(#s.extends == before + 1, 'the refused cycle was started ' .. (#s.extends - before) .. ' times')
                         local rec = s.extends[#s.extends]
                         assert(not rec.id and rec.err and rec.err.code == 'seam_changed' and rec.actor == 'proximity', core.serialize(rec))
@@ -915,17 +915,17 @@ local function sched_one(done, mod_storage)
                         s.show({})
                         local x = c2.endpoint.x
                         local count = #s.extends
-                        drive(s, trap, walk_path(x - 56, x - 20), function()
+                        drive(s, trap, walk_path(x - 60, x - 48), function()
                             assert(#s.extends == count + 1, 'expected one blocked start')
                             local rec2 = s.extends[#s.extends]
-                            assert(rec2.id and rec2.actor == 'proximity' and rec2.dist <= 24, core.serialize(rec2))
+                            assert(rec2.id and rec2.actor == 'proximity' and rec2.dist <= 48, core.serialize(rec2))
                             local stopped = cur()
                             assert(stopped.state == 'stopped' and stopped.stop and stopped.stop.code == 'survey_failed'
                                 and stopped.revision == c2.revision and stopped.pending == nil, core.serialize(stopped))
                             local blocked = grow('status ' .. road_id)
                             assert(blocked:find('Blocked: automatic growth never retries a stopped road', 1, true), blocked)
                             -- Leaving and returning twice (and standing inside): no automatic retry.
-                            drive(s, trap, join(walk_path(x - 56, x - 20), stay(x - 20, 2), walk_path(x - 56, x - 20), stay(x - 20, 3)), function()
+                            drive(s, trap, join(walk_path(x - 60, x - 48), stay(x - 20, 2), walk_path(x - 60, x - 48), stay(x - 20, 3)), function()
                                 assert(#s.extends == count + 1 and service.active == nil and cur().state == 'stopped',
                                     'a stopped road was retried automatically')
                                 core.log('action', 'GROWTH_TRIAL_SCHEDULER_BLOCKED ' .. blocked:gsub('\n', ' | '))
@@ -939,11 +939,11 @@ local function sched_one(done, mod_storage)
                                     -- Cycle 4: the automatic start that is cut off.
                                     local from = s.players[WALKER].x
                                     mod_storage:set_string(SCHED_KEY, core.serialize({road_id = road_id, revision = c3.revision,
-                                        endpoint = c3.endpoint, mode = mode, edit = edit, ahead_x = c3.endpoint.x + 4, player_x = c3.endpoint.x - 20,
+                                        endpoint = c3.endpoint, mode = mode, edit = edit, ahead_x = c3.endpoint.x + 4, player_x = c3.endpoint.x - 48,
                                         extends = #s.extends + 1}))
                                     trap.survey, trap.build = mode == 'planning', mode == 'build'
                                     s.show({TOWNS.steer})
-                                    drive(s, trap, walk_path(from, c3.endpoint.x - 20), function()
+                                    drive(s, trap, walk_path(from, c3.endpoint.x - 48), function()
                                         error('the cut-off cycle should have stopped the server')
                                     end)
                                 end)
@@ -995,10 +995,10 @@ local function sched_two(done, mod_storage)
                 assert(c4.state == 'open' and c4.revision == expect.revision + 1 and c4.endpoint.x > ex, core.serialize(c4))
                 assert(#s.extends == 0, 'the scheduler took part in a deliberate retry')
                 -- Cycle 5: the automatic final attachment to the built exit, from the old forward inner edge.
-                drive(s, trap, walk_path(s.players[WALKER].x, c4.endpoint.x - 20), function()
+                drive(s, trap, walk_path(s.players[WALKER].x, c4.endpoint.x - 48), function()
                     assert(#s.extends == 1, 'expected one automatic start, saw ' .. #s.extends)
                     local rec = s.extends[1]
-                    assert(rec.id and rec.actor == 'proximity' and rec.dist <= 24 and rec.revision == c4.revision, core.serialize(rec))
+                    assert(rec.id and rec.actor == 'proximity' and rec.dist <= 48 and rec.revision == c4.revision, core.serialize(rec))
                     local after = check(service:status(road_id))
                     assert(after.state == 'connected' and after.revision == c4.revision + 1
                         and after.connected.approach_id == STEER.id and after.connected.id == TOWNS.steer.id, core.serialize(after))
@@ -1032,16 +1032,82 @@ local function sched_two(done, mod_storage)
     end)
 end
 
+-- A separate real-time walk: keep moving at four nodes per second while a
+-- cycle runs, stopping only at the currently built endpoint. Timings are sampled
+-- from the real service; a timeout reports an incomplete walk as such.
+local function walking_one(done, mod_storage)
+    fill_area()
+    local ref = {}
+    local trap = sched_trap(mod_storage, done, ref)
+    local counters = {surveys = 0, builds = 0}
+    local s = services(trap, counters, {scheduler = true})
+    ref.s = s
+    s.show({})
+    check(s.outward:start({settlement_id = SID, exit_id = EXIT, requester = 'trial', policy = {version = 1, seed = 1},
+        candidates = {{x = ORIGIN_X, z = 0}}}))
+    wait(function() return s.outward:status() == nil end, function()
+        local source = check(s.outward:status(SID))
+        assert(source.state == 'built')
+        s.grow('adopt ' .. source.op_id)
+        local id = 'growth:v1:' .. source.op_id
+        local start = core.get_us_time() / 1e6
+        local last, x, completed, seen = start, ORIGIN_X - 60, 0, 0
+        local cycle_start, cycle_revision, last_active, wait_since = nil, nil, nil, nil
+        local poll
+        poll = guarded(function()
+            local now = core.get_us_time() / 1e6
+            local road = check(s.service:status(id))
+            x = math.min(road.endpoint.x, x + 4 * (now - last))
+            last = now
+            if x >= road.endpoint.x and not wait_since then wait_since = now end
+            s.players[WALKER] = at(x)
+            s.proximity:step()
+            if #s.extends > seen then
+                seen = #s.extends
+                local rec = s.extends[seen]
+                assert(rec.id, 'walking trial growth was refused: ' .. core.serialize(rec.err))
+                assert(not cycle_start, 'walking trial started overlapping cycles')
+                cycle_start = now
+                cycle_revision = rec.revision
+            end
+            road = check(s.service:status(id))
+            if road.active then last_active = road end
+            if cycle_start and not road.active then
+                assert(road.state == 'open' and road.revision == cycle_revision + 1,
+                    'walking trial did not publish the expected revision: ' .. core.serialize(road))
+                completed = completed + 1
+                core.log('action', 'GROWTH_TRIAL_WALK ' .. core.serialize({cycle = completed,
+                    elapsed = now - cycle_start, stage_seconds = last_active and last_active.timings,
+                    wait_at_end = wait_since and now - wait_since or 0, state = road.state,
+                    endpoint = road.endpoint, player_x = x}))
+                cycle_start, cycle_revision, last_active, wait_since = nil, nil, nil, nil
+            end
+            assert(road.state ~= 'stopped', 'walking trial stopped: ' .. core.serialize(road.stop))
+            if completed >= 3 or now - start > 120 then
+                core.log('action', 'GROWTH_TRIAL_WALK_RESULT ' .. core.serialize({completed = completed,
+                    elapsed = now - start, state = road.state, player_x = x, endpoint = road.endpoint,
+                    wait_at_end = wait_since and now - wait_since or 0}))
+                return done()
+            end
+            core.after(0.1, poll)
+        end)
+        poll()
+    end)
+end
+
 return function(phase, done, mod_storage)
     local scenario = core.settings:get('roads_trial_scenario')
     local junction = scenario == 'junction'
-    local scheduler = scenario == 'scheduler'
+    local walking = scenario == 'walking'
+    local scheduler = scenario == 'scheduler' or walking
     if junction then a, b = J.a, J.b end
     if scheduler then b = {x = 800, y = 31, z = 70}; sched_towns() end
     core.emerge_area(a, b, function(_, _, left)
         if left ~= 0 then return end
         core.after(0, guarded(function()
-            if scheduler then
+            if walking then
+                walking_one(done, mod_storage)
+            elseif scheduler then
                 if phase == 1 then sched_one(done, mod_storage) else sched_two(done, mod_storage) end
             elseif junction then
                 if phase == 1 then junction_one(done, mod_storage) else junction_two(done, mod_storage) end

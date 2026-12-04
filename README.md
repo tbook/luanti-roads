@@ -66,8 +66,8 @@ to disable. With the setting off there is
 no sampling and nothing calls `extend` automatically; `/roads_grow` is unchanged.
 
 When on, the server samples connected players about once per second. A player
-who has been seen more than 36 horizontal nodes from an open endpoint (or more
-than 16 nodes vertically away) and then comes within 24 nodes supplies one approach.
+who has been seen more than 56 horizontal nodes from an open endpoint (or more
+than 16 nodes vertically away) and then comes within 48 nodes supplies one approach.
 Players first seen close to an endpoint, after a login, or after a long teleport
 do not. Each endpoint revision needs its own approach. Approaches queue (at most 16
 endpoints, expiring after 30 seconds, with duplicates coalesced) and start when the
@@ -75,7 +75,12 @@ shared server slot is free; a planning or outward job that holds the slot is nev
 cancelled. Blocked (`stopped`) endpoints are never retried automatically: use
 `/roads_grow retry`. Arming and the queue are session-only and are lost on restart.
 `/roads_grow status <road-id>` explains whether automatic growth is enabled, queued,
-waiting for a player, or blocked.
+waiting for a player, or blocked. During a cycle it also reports elapsed time by stage;
+these in-memory timings are lost when the cycle ends. Earlier activation gives more
+lead time but cannot guarantee completion before a player reaches the end, especially
+when terrain or the shared server slot delays work. If the player is first observed
+within 56 nodes of a newly published endpoint, they must leave that radius and
+approach again before it can grow automatically.
 
 ## Development
 

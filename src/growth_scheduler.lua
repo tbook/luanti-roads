@@ -13,10 +13,10 @@
 -- (#42) can reuse instead of adding a second worker.
 local scheduler = {}
 
-local INNER, OUTER, VERTICAL = 24, 36, 16
+local INNER, OUTER, VERTICAL = 48, 56, 16
 -- Two consecutive samples further apart than this are a teleport, not an
 -- approach: arming is dropped so the first inside sample is not a token.
-local JUMP = 2 * OUTER
+local JUMP = 72
 local CELL = 128
 local MAX_PLAYERS = 32        -- retained player slots (samples per tick)
 local MAX_ROADS = 128         -- armed endpoints kept per player slot
@@ -186,7 +186,7 @@ function scheduler.new(ops)
     end
 
     -- Endpoints in the player's cell and its eight neighbours (cells are 128 nodes,
-    -- wider than the 36-node outer radius), in road-id order.
+    -- wider than the 56-node outer radius), in road-id order.
     local function nearby(pos)
         local cx, cz = cell_of(pos.x), cell_of(pos.z)
         local found = {}
