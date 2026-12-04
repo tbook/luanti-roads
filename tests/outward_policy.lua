@@ -413,4 +413,133 @@ test('a settlement whose only exits are minor is skipped in favour of the next s
     assert(not none and err.code == 'no_usable_exit' and err.skipped[1].state == 'minor')
 end)
 
+-- Assigned directions. Letters follow N=(0,+1), E=(+1,0), S=(0,-1), W=(-1,0).
+local LETTER = {N = {x=0, z=1}, E = {x=1, z=0}, S = {x=0, z=-1}, W = {x=-1, z=0}}
+local LETTER_OF = {['1,0'] = 'E', ['-1,0'] = 'W', ['0,1'] = 'N', ['0,-1'] = 'S'}
+local function vec(letter) return {x = LETTER[letter].x, z = LETTER[letter].z} end
+local function is_vec(v, letter) return v.x == LETTER[letter].x and v.z == LETTER[letter].z end
+local function exit_at(d, kind, width)
+    return placed_exit(d, kind, width, -120, -40)
+end
+local function assigned_town(e)
+    return town('auto:-4:-1', -120, -40, {e}, 80)
+end
+local function assigned_request(s, overrides)
+    return request({s}, overrides)
+end
+
+test('aligned assigned direction matches the unassigned request exactly and keeps its pinned output', function()
+    -- Pinned from the pre-turn policy: exit facing E, world seed '1', one target.
+    local e = exit_at({x=1, z=0}, 'flat', 2)
+    local pinned = assert(policy.select(assigned_request(assigned_town(e), {world_seed = '1', count = 1})))
+    assert(pinned.candidates[1].x == -19 and pinned.candidates[1].z == -47 and pinned.policy.draws == 2, 'pinned target')
+    assert(pinned.policy.relation == 'aligned' and is_vec(pinned.policy.assigned, 'E'))
+    for _, d in ipairs(DIRS) do
+        local letter = LETTER_OF[d.x .. ',' .. d.z]
+        for _, kind in ipairs({'flat', 'down', 'up'}) do
+            for _, seed in ipairs({'1', '77'}) do
+                for _, count in ipairs({1, 4}) do
+                    local s = assigned_town(exit_at(d, kind, 4))
+                    local none = assert(policy.select(assigned_request(s, {world_seed = seed, count = count})))
+                    local same = assert(policy.select(assigned_request(s, {world_seed = seed, count = count, assigned = vec(letter)})))
+                    assert(none.policy.seed == same.policy.seed and none.policy.draws == same.policy.draws, 'draws')
+                    assert(#none.candidates == #same.candidates and same_targets(none.candidates, same.candidates), 'targets')
+                    assert(same.policy.relation == 'aligned' and is_vec(same.policy.assigned, letter))
+                end
+            end
+        end
+    end
+end)
+
+-- Independent oracle for a turn target: measured from the exit direction d
+-- toward the assigned unit vector a, with floating point angles, not the
+-- production integer tests.
+local function turn_oracle(desc, nominal, t, d, a)
+    local vx, vz = t.x - nominal.x, t.z - nominal.z
+    local len = math.sqrt(vx * vx + vz * vz)
+    assert(len >= 64 - 1e-9 and len <= 128 + 1e-9, 'distance ' .. len)
+    local across = vx * a.x + vz * a.z
+    assert(across > 0, 'on the assigned side')
+    local angle = math.deg(math.acos((vx * d.x + vz * d.z) / len))
+    assert(angle >= 45 - 1e-9 and angle <= 80 + 1e-9, 'sector angle ' .. angle)
+    for _, f in ipairs(desc.footprint) do
+        assert(not (t.x >= f.x1 and t.x <= f.x2 and t.z >= f.z1 and t.z <= f.z2), 'outside the footprint')
+    end
+    local rx, rz = t.x - desc.anchor.x, t.z - desc.anchor.z
+    assert(rx * rx + rz * rz <= 192 * 192, 'requested separation')
+    assert(len + 11 + 3 <= 192, 'resolved separation bound')
+end
+
+test('turn targets lie in the 45-80 degree sector toward the assigned side, outside the footprint and within separation', function()
+    local checked, seen_perpendicular = 0, 0
+    for _, d in ipairs(DIRS) do
+        local exit_letter = LETTER_OF[d.x .. ',' .. d.z]
+        for letter, a in pairs(LETTER) do
+            if a.x * d.x + a.z * d.z == 0 then
+                seen_perpendicular = seen_perpendicular + 1
+                for _, kind in ipairs({'flat', 'down', 'up'}) do
+                    for _, width in ipairs({2, 4}) do
+                        for _, seed in ipairs({'1', '77', '4242'}) do
+                            local s = assigned_town(exit_at(d, kind, width))
+                            local r = assert(policy.select(assigned_request(s, {world_seed = seed, assigned = vec(letter)})))
+                            assert(r.policy.relation == 'turn' and is_vec(r.policy.assigned, letter), exit_letter .. '->' .. letter)
+                            assert(#r.candidates >= 1 and #r.candidates <= 4)
+                            local nominal = nominal_of(r.descriptor)
+                            assert(r.nominal.x == nominal.x and r.nominal.z == nominal.z)
+                            for _, t in ipairs(r.candidates) do
+                                turn_oracle(r.descriptor, nominal, t, d, a)
+                                checked = checked + 1
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    assert(seen_perpendicular == 8 and checked >= 40, checked)
+end)
+
+test('turn draws use their own seed text: a different turn direction gives different targets', function()
+    local s = assigned_town(exit_at({x=1, z=0}, 'flat', 2))
+    local north = assert(policy.select(assigned_request(s, {assigned = vec('N')})))
+    local south = assert(policy.select(assigned_request(s, {assigned = vec('S')})))
+    local aligned = assert(policy.select(assigned_request(s)))
+    assert(not same_targets(north.candidates, south.candidates), 'N and S turns differ')
+    assert(not same_targets(north.candidates, aligned.candidates), 'turn differs from aligned')
+    local again = assert(policy.select(assigned_request(s, {assigned = vec('N')})))
+    assert(same_targets(north.candidates, again.candidates), 'turn is reproducible')
+end)
+
+test('an assigned direction opposite the exit facing is refused with opposite_direction', function()
+    for _, d in ipairs(DIRS) do
+        local opposite = LETTER_OF[d.x .. ',' .. d.z] == 'E' and 'W' or LETTER_OF[d.x .. ',' .. d.z] == 'W' and 'E'
+            or LETTER_OF[d.x .. ',' .. d.z] == 'N' and 'S' or 'N'
+        assert(LETTER[opposite].x == -d.x and LETTER[opposite].z == -d.z, 'opposite letter')
+        local e = exit_at(d, 'flat', 2)
+        local result, err = policy.select(assigned_request(assigned_town(e), {assigned = vec(opposite)}))
+        assert(not result and err.code == 'opposite_direction', opposite)
+        assert(is_vec(err.assigned, opposite) and err.exit_id == e.id and err.settlement_id == 'auto:-4:-1')
+    end
+end)
+
+test('an unknown assigned value is an invalid request', function()
+    local s = assigned_town(exit_at({x=1, z=0}, 'flat', 2))
+    -- Letters are not accepted on input; only cardinal unit vectors are.
+    for _, bad in ipairs({'N', 0, {x = 1, z = 1}, {x = 0, z = 0}, {x = 2, z = 0}, {x = 0}, {x = 0.5, z = 0}}) do
+        local result, err = policy.select(assigned_request(s, {assigned = bad}))
+        assert(not result and err.code == 'invalid_request', tostring(bad))
+    end
+end)
+
+test('the persisted policy carries assigned, relation and the turn sector', function()
+    local s = assigned_town(exit_at({x=1, z=0}, 'flat', 2))
+    local turn = assert(policy.select(assigned_request(s, {assigned = vec('N')})))
+    assert(is_vec(turn.policy.assigned, 'N') and turn.policy.relation == 'turn')
+    assert(turn.policy.turn_angle_range[1] == 45 and turn.policy.turn_angle_range[2] == 80)
+    assert(turn.policy.turn_angle_range[1] == policy.TURN_MIN_ANGLE and turn.policy.turn_angle_range[2] == policy.TURN_MAX_ANGLE)
+    local aligned = assert(policy.select(assigned_request(s)))
+    assert(is_vec(aligned.policy.assigned, 'E') and aligned.policy.relation == 'aligned')
+    assert(aligned.policy.turn_angle_range[2] == 80 and aligned.policy.max_angle == 45)
+end)
+
 print('ok - ' .. count .. ' outward selection policy tests')
