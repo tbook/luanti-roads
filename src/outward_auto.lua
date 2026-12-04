@@ -1,23 +1,10 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Automatic initial outward roads for NEWLY completed Towns settlements (#42).
 --
--- Towns has no completion event, so completions are found by polling
--- `towns_api.settlements` around online players (never from on_generated or an
--- emerge callback). Detection rule ("new"):
---   * A completed settlement is NEW when its id has not been seen and its centre
---     lies in a coverage cell that an earlier poll covered completely without
---     listing it. Absent then, present now: it completed while observed.
---   * Any other unseen settlement (first observation of that land) is recorded as
---     seen WITHOUT queueing a road. This is what keeps existing towns untouched:
---     towns present when the feature is enabled, or in land no poll has covered
---     yet, are baseline, however they are first met (startup, visit, loading).
---   * Coverage is only accumulated while the feature is active, and is dropped
---     when it is disabled, so towns completing while it was off are never new.
--- Limits: a town that completes while no player is within the poll radius of it
--- is never observed as new (it becomes baseline on first sight). A town that
--- completes in covered land is detected only when a player is near again; it is
--- still new because it was never seen. A poll never covers more than the nearest
--- 32 settlements, so coverage shrinks to the distance of the 32nd.
+-- A durable Towns completion head establishes the enable-time floor. Spatial
+-- polling finds records above that floor; older and unsequenced records are baseline.
+-- A restart cannot reconstruct road-job timing, so records already completed at
+-- startup require a nearby player before work begins.
 --
 -- Accepted work is a bounded persisted list of settlement ids with the exits
 -- already tried. Roads go one gate at a time through `policy.select` (which goes
@@ -33,8 +20,6 @@ auto.POLL_INTERVAL = 10      -- seconds between poll rounds
 auto.POLL_PLAYERS = 2        -- players polled per round (round robin)
 auto.STEP_INTERVAL = 1       -- seconds between processing steps
 auto.MAX_PLAYERS = 32        -- player positions read per step
-auto.CELL = 64               -- coverage cell size
-auto.MAX_CELLS = 4096        -- persisted coverage cells (then coverage stops growing)
 auto.MAX_SEEN = 4096         -- persisted seen settlement ids (then detection stops)
 auto.MAX_PENDING = 16        -- persisted accepted settlements
 auto.MAX_STARTS = 8          -- gate roads started per settlement
@@ -70,7 +55,7 @@ function auto.new(ops)
     local log = ops.log or function() end
     local self = {setting = ops.enabled == true}
 
-    local doc, seen_set, cells_set = nil, {}, {}
+    local doc, seen_set = nil, {}
     local unreadable = nil
     local dirty, last_flush = false, nil
     local current = nil            -- {settlement_id, exit_id, op_id}
@@ -79,15 +64,15 @@ function auto.new(ops)
     local cursor = 0
     local counters = {polls = 0, accepted = 0, baseline = 0, deferred_full = 0, poll_errors = 0}
     local last_error = nil
+    local startup_head, ready, head_error, sequence_error, head_uncertain = nil, false, false, false, false
 
     ------------------------------------------------------------ persistence
     local function new_doc()
         return {schema = auto.SCHEMA, paused = false, seen = {}, cells = {}, pending = {}, last = nil}
     end
     local function rebuild_sets()
-        seen_set, cells_set = {}, {}
+        seen_set = {}
         for _, id in ipairs(doc.seen) do seen_set[id] = true end
-        for _, key in ipairs(doc.cells) do cells_set[key] = true end
     end
     local function valid_doc(d)
         if type(d) ~= "table" or d.schema ~= auto.SCHEMA or type(d.seen) ~= "table" or type(d.cells) ~= "table"
@@ -97,6 +82,11 @@ function auto.new(ops)
         for _, e in ipairs(d.pending) do
             if type(e) ~= "table" or type(e.id) ~= "string" or type(e.tried) ~= "table" then return false end
         end
+        if d.floor ~= nil and (not finite(d.floor) or d.floor < 0 or d.floor ~= math.floor(d.floor)) then return false end
+        if d.head ~= nil and (not finite(d.head) or d.head < 0 or d.head ~= math.floor(d.head)) then return false end
+        if d.chain_through ~= nil and (not finite(d.chain_through) or d.chain_through < 0
+            or d.chain_through ~= math.floor(d.chain_through) or not d.head or d.chain_through > d.head) then return false end
+        if (d.floor == nil) ~= (d.head == nil) or (d.floor and d.head < d.floor) then return false end
         return true
     end
     local function persist()
@@ -139,18 +129,53 @@ function auto.new(ops)
         end
     end
 
-    -- Coverage never survives a period in which the feature was off.
+    -- A disabled startup ends the previous enable interval. Save that boundary
+    -- immediately so re-enabling cannot accidentally reuse an old floor.
     if not self.setting or doc.paused then
-        if #doc.cells > 0 and not unreadable then
-            doc.cells = {}; cells_set = {}; dirty = true
-            persist()
+        if not unreadable then
+            doc.floor, doc.head, doc.chain_through, doc.cells = nil, nil, nil, {}
+            dirty = true
+            local ok, why = persist()
+            if not ok then unreadable = why.reason end
         end
     end
 
     local function active()
         return self.setting and not doc.paused and not unreadable
     end
-    function self:enabled() return active() end
+    function self:enabled() return active() and ready and not sequence_error end
+
+    -- Every accepted observation is preceded by a saved, monotonic head. Failure
+    -- leaves the detector and worker idle until the storage/API problem clears.
+    local function sync_head()
+        local head, why = ops.towns:completion_head()
+        if head == nil then last_error = why; head_error = true; head_uncertain = true; ready = false; return false end
+        if doc.head and head < doc.head then
+            last_error = {code = "towns_head_rollback", reason = "Towns completion head moved backwards; restore matching world data or disable and re-enable automatic roads to rebaseline"}
+            head_error = true; head_uncertain = true; ready = false; return false
+        end
+        local old_floor, old_head, old_chain = doc.floor, doc.head, doc.chain_through
+        if doc.floor == nil then doc.floor = head end
+        doc.head = head
+        if old_head and head > old_head and (head_uncertain or current ~= nil or ops.slot_busy()
+            or (last_busy ~= nil and ops.now() - last_busy < auto.QUIET)) then
+            doc.chain_through = head
+        end
+        if old_floor ~= doc.floor or old_head ~= head or old_chain ~= doc.chain_through then
+            local ok, save_why = persist()
+            if not ok then
+                doc.floor, doc.head, doc.chain_through = old_floor, old_head, old_chain
+                last_error = save_why; head_error = true; head_uncertain = true; ready = false; return false
+            end
+        end
+        if startup_head == nil then startup_head = head end
+        ready = true
+        head_uncertain = false
+        if head_error then last_error = nil; head_error = false end
+        return true
+    end
+    -- Establish the floor during initialization, before the first player poll.
+    if active() then sync_head() end
 
     local function record_last(entry)
         entry.at = ops.time()
@@ -159,9 +184,6 @@ function auto.new(ops)
     end
 
     ------------------------------------------------------------ detection
-    local function cell_key(x, z)
-        return math.floor(x / auto.CELL) .. ":" .. math.floor(z / auto.CELL)
-    end
     local function add_seen(id)
         if #doc.seen >= auto.MAX_SEEN then return false end
         doc.seen[#doc.seen + 1] = id
@@ -169,30 +191,6 @@ function auto.new(ops)
         dirty = true
         return true
     end
-    local function add_cell(key)
-        if cells_set[key] or #doc.cells >= auto.MAX_CELLS then return end
-        doc.cells[#doc.cells + 1] = key
-        cells_set[key] = true
-        dirty = true
-    end
-
-    -- Cells completely inside the disc of radius r around (x, z).
-    local function cover(x, z, r)
-        if r < auto.CELL then return end
-        local c = auto.CELL
-        for cx = math.floor((x - r) / c), math.floor((x + r) / c) do
-            for cz = math.floor((z - r) / c), math.floor((z + r) / c) do
-                local inside = true
-                for _, corner in ipairs({{cx * c, cz * c}, {(cx + 1) * c, cz * c}, {cx * c, (cz + 1) * c},
-                    {(cx + 1) * c, (cz + 1) * c}}) do
-                    local dx, dz = corner[1] - x, corner[2] - z
-                    if dx * dx + dz * dz > r * r then inside = false; break end
-                end
-                if inside then add_cell(cx .. ":" .. cz) end
-            end
-        end
-    end
-
     local function pending_entry(id)
         for _, e in ipairs(doc.pending) do if e.id == id then return e end end
     end
@@ -203,14 +201,14 @@ function auto.new(ops)
         return current ~= nil or ops.slot_busy() or (last_busy ~= nil and now - last_busy < auto.QUIET)
     end
 
-    local function accept(settlement, now)
+    local function accept(settlement, now, restart_discovered)
         if #doc.pending >= auto.MAX_PENDING or #doc.seen >= auto.MAX_SEEN then
             -- Leave it unseen: it is detected again while a player stays near.
             counters.deferred_full = counters.deferred_full + 1
             return false
         end
         local entry = {id = settlement.id, center = {x = settlement.center.x, z = settlement.center.z}, tried = {}, starts = 0, transient = 0,
-            chained = caused_by_roads(now) or nil, since = ops.time()}
+            chained = (restart_discovered or caused_by_roads(now)) or nil, since = ops.time()}
         doc.pending[#doc.pending + 1] = entry
         doc.seen[#doc.seen + 1] = settlement.id
         seen_set[settlement.id] = true
@@ -235,27 +233,25 @@ function auto.new(ops)
             return
         end
         counters.polls = counters.polls + 1
-        -- Judge against coverage from earlier polls only.
+        for _, s in ipairs(list) do
+            local seq = s.completion_seq
+            if seq ~= nil and (not finite(seq) or seq ~= math.floor(seq) or seq < 1 or seq > doc.head) then
+                last_error = {code = "towns_invalid_sequence", reason = "invalid completion sequence for " .. s.id}
+                sequence_error = true
+                return false
+            end
+        end
         for _, s in ipairs(list) do
             if not seen_set[s.id] then
-                local c = s.center
-                if cells_set[cell_key(c.x, c.z)] then
-                    accept(s, now)
+                local seq = s.completion_seq
+                if seq and seq > doc.floor then
+                    accept(s, now, seq <= startup_head or (doc.chain_through and seq <= doc.chain_through))
                 elseif add_seen(s.id) then
                     counters.baseline = counters.baseline + 1
                 end
             end
         end
-        local radius = auto.POLL_RADIUS
-        if info and info.returned and info.returned >= TOWNS_MAX then
-            -- The registry may hold more than the 32 returned: only the nearest ones are certain.
-            radius = 0
-            if #list == info.returned then
-                local c = list[#list].center
-                radius = math.min(math.sqrt((c.x - pos.x) ^ 2 + (c.z - pos.z) ^ 2) - 1, auto.POLL_RADIUS)
-            end
-        end
-        cover(pos.x, pos.z, radius)
+        return true
     end
 
     local function positions()
@@ -274,10 +270,12 @@ function auto.new(ops)
         local players = positions()
         if #players == 0 then return end
         local n = math.min(auto.POLL_PLAYERS, #players)
+        local all_valid = true
         for _ = 1, n do
             cursor = cursor % #players + 1
-            poll_player(players[cursor], now)
+            if not poll_player(players[cursor], now) then all_valid = false end
         end
+        if all_valid and sequence_error then last_error = nil; sequence_error = false end
     end
 
     ------------------------------------------------------------ work
@@ -449,6 +447,7 @@ function auto.new(ops)
         next_step = now + auto.STEP_INTERVAL
         if not active() then return end
         if current ~= nil or ops.slot_busy() then last_busy = now end
+        if not sync_head() then return end
         if now >= next_poll then
             next_poll = now + auto.POLL_INTERVAL
             local ok, why = pcall(poll, now)
@@ -457,6 +456,7 @@ function auto.new(ops)
                 last_error = {code = "poll_failed", reason = tostring(why)}
             end
         end
+        if not ready or sequence_error then return end
         local ok, why = pcall(work, now)
         if not ok then
             retry_after = now + auto.RETRY_DELAY
@@ -466,16 +466,19 @@ function auto.new(ops)
         flush_if_due(now)
     end
 
-    -- Administrative switch. Disabling drops coverage so a later enable starts clean.
+    -- Administrative switch. Disabling clears the floor for a fresh enable interval.
     function self:set_paused(paused)
         if unreadable then return err("unreadable", unreadable) end
         paused = paused == true
         if doc.paused == paused then return true end
+        local old = copy(doc)
         doc.paused = paused
-        if paused then doc.cells = {}; cells_set = {} end
+        doc.floor, doc.head, doc.chain_through, doc.cells = nil, nil, nil, {}
         dirty = true
         local ok, why = persist()
-        if not ok then doc.paused = not paused; return nil, why end
+        if not ok then doc = old; rebuild_sets(); unreadable = why.reason; return nil, why end
+        ready, startup_head = false, nil
+        if not paused and self.setting then sync_head() end
         return true
     end
 
@@ -487,8 +490,9 @@ function auto.new(ops)
             for _ in pairs(e.tried) do tried = tried + 1 end
             pending[#pending + 1] = {settlement_id = e.id, starts = e.starts, tried = tried, chained = e.chained == true}
         end
-        return {setting = self.setting, paused = doc.paused == true, enabled = active(), unreadable = unreadable,
-            seen = #doc.seen, max_seen = auto.MAX_SEEN, cells = #doc.cells, max_cells = auto.MAX_CELLS,
+        return {setting = self.setting, paused = doc.paused == true, enabled = active() and ready and not sequence_error, unreadable = unreadable,
+            completion_floor = doc.floor, completion_head = doc.head,
+            seen = #doc.seen, max_seen = auto.MAX_SEEN, cells = #doc.cells,
             pending = #doc.pending, max_pending = auto.MAX_PENDING, pending_list = pending,
             current = copy(current), last = copy(doc.last), last_error = copy(last_error),
             polls = counters.polls, accepted = counters.accepted, baseline = counters.baseline,

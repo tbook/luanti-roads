@@ -136,6 +136,20 @@ function adapter.new(get_api, now)
         return true
     end
 
+    -- Additive v1 capability: older Towns cannot safely support auto discovery.
+    function self:completion_head()
+        local a, e = api(); if not a then return nil, e end
+        local good, aerr = self:available(); if not good then return nil, aerr end
+        if type(a.completion_head) ~= "function" then
+            return err("towns_unsupported", "Towns lacks completion_head; update Towns")
+        end
+        local ok, head, why = pcall(a.completion_head)
+        if not ok or type(head) ~= "number" or head ~= math.floor(head) or head < 0 or head > 9007199254740991 then
+            return err("towns_unavailable", "invalid or unavailable Towns completion head: " .. tostring(ok and why or head))
+        end
+        return head
+    end
+
     -- Complete published settlements only.
     function self:settlement(id)
         local a, e = api(); if not a then return nil, e end

@@ -192,4 +192,15 @@ test('nearby keeps Towns order, drops incomplete or malformed records and return
     bad, why = a:nearby({x = 0, z = 0}, 512); assert(not bad and why.code == 'towns_unsupported')
 end)
 
+test('completion head requires the additive API and validates its value', function()
+    local fake, a = ready()
+    local h, e = a:completion_head(); assert(h == nil and e.code == 'towns_unsupported')
+    fake.api.completion_head = function() return 17 end
+    assert(a:completion_head() == 17)
+    for _, bad in ipairs({-1, 1.5, math.huge, '1'}) do
+        fake.api.completion_head = function() return bad end
+        h, e = a:completion_head(); assert(h == nil and e.code == 'towns_unavailable')
+    end
+end)
+
 print('ok - '..count..' towns adapter tests')

@@ -316,31 +316,31 @@ complete, but the #38 engine trials (required before automatic construction) hav
 not run. Flip the default in `init.lua` once they have. With the setting off there
 is no globalstep and no polling; `/roads_outward` is unchanged.
 
-**Detection.** Towns publishes no completion event or cursor, and Roads does not
-read Towns storage. Every 10 seconds, up to 2 connected players (round robin, at
-most 32 positions read) are used to call `towns_api.settlements` within 512 nodes
-(at most 32 results). Polling runs on a timer from player positions, never from
-`on_generated` or emerge callbacks. A completed settlement is **new** when its id
-is not in the persisted seen set and its centre lies in a 64-node coverage cell that
-an earlier poll covered completely without listing it (absent then, present now).
-Any other unseen settlement is recorded as seen without a road. So towns that exist
-when the feature is enabled, or that a player meets for the first time later, are
-baseline and are never backfilled; only a completion observed in land that was
-already being watched qualifies. Coverage is the part of each poll that is certain:
-the whole 512-node disc, or, when Towns returns its 32-result cap, only out to the
-32nd settlement. It is persisted (at most 4096 cells) and is dropped whenever the
-feature is off (setting false at startup, or `/roads_outward_auto off`), so towns
-completing while it was off never count as new.
+**Detection.** Roads requires the additive `towns_api.completion_head()` and
+`completion_seq` contract from Towns issue #72. On enable, Roads saves the current
+head before any player poll; settlements with a higher sequence are eligible,
+including those completed before the first poll. Older or unsequenced settlements
+are baseline. On an active restart the floor is retained. Starting with the setting
+off or switching off clears it; switching on establishes a new floor, excluding
+completions while disabled. Migrating existing Roads state establishes a fresh
+floor, retaining seen and pending work; old Towns records without sequences are
+never backfilled. Missing or unhealthy completion support pauses automatic work
+and reports the problem; manual commands still work. If the initial head cannot
+be saved, the eventual successful floor excludes completions that occurred while
+tracking was unavailable. A head below the saved head
+fails closed: restore matching world data, or deliberately switch off and on to
+rebaseline after accepting that intermediate completions will not be backfilled.
 
-Limits: a town completing while no player is within 512 nodes of it is first seen
-as baseline and gets no automatic road. A town completing in watched land is found
-the next time a player is within range, and is still new because it was never seen.
-At 4096 seen ids detection stops (reported) rather than forgetting old towns.
+Every 10 seconds Roads scans within 512 nodes of up to two players (at most 32
+positions read), with at most 32 Towns results per scan. There is no global cursor:
+a town is found only when a player returns within range and it appears in the
+capped results. Dense clusters can hide more distant results. At 4096 seen ids
+detection stops instead of forgetting old towns.
 
 **Accepted work.** A new settlement id is added, in one storage write with the seen
 set, to a persisted pending list (at most 16). When the list is full the town stays
 unseen and is found again on a later poll; `deferred` in the status counts this.
-Storage key `outward_auto/v1` holds seen ids, coverage cells, pending entries (id,
+Storage key `outward_auto/v1` holds the completion floor and last head, seen ids, pending entries (id,
 centre, gates already tried, gates started) and the last result. Per-exit outcomes
 remain in the outward store; an unreadable automatic state disables the feature
 without overwriting it.
@@ -363,7 +363,13 @@ conservative. The module records the last time the shared job slot was held by A
 road job (manual plan, growth cycle, outward road, automatic road), sampled once a
 second. A town first seen while the slot is held, or within 300 seconds
 (`auto.QUIET`, generous because Towns completes in stages) after it was last held,
-is still accepted but waits until a player is within 128 nodes of it. Guaranteed:
+is still accepted but waits until a player is within 128 nodes of it. Completions
+already present at an active restart and discovered later use the same guard,
+because the previous session’s road-job timing is unknown. Roads also saves a
+conservative sequence ceiling when the head advances during a road job or its
+quiet window or after an interrupted head read/save, so delayed discoveries retain
+the guard. This can guard an older
+unseen completion that was unrelated to the job. Guaranteed:
 such a town starts only with a player nearby, and road terrain loading alone never
 triggers detection. Not guaranteed: a job shorter than the one-second sampling, or a
 town completing more than 300 seconds after the job, is not recognised as
@@ -378,5 +384,5 @@ gate, and the save is retried. If storage stays broken across a restart the
 unsaved cancel is lost.
 
 **Admin.** `/roads_outward_auto [status|on|off]` (server privilege) shows enabled
-state, seen/coverage/pending counts, current gate, last result and last problem, and
-pauses or resumes persistently. `off` drops coverage.
+state, seen/pending counts, completion floor and head, current gate, last result and
+last problem, and pauses or resumes persistently. `off` clears the floor.

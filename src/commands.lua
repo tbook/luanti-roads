@@ -384,10 +384,14 @@ function commands.auto_summary(s)
     local state=s.unreadable and ("DISABLED, stored state unreadable: "..tostring(s.unreadable))
         or (s.enabled and "enabled")
         or (not s.setting and "disabled by the roads_outward_automatic setting")
-        or "paused by an administrator"
+        or (s.paused and "paused by an administrator")
+        or "waiting for Towns completion tracking"
     lines[#lines+1]="Automatic outward roads for new towns: "..state..string.format(
-        ". Seen %d/%d settlements, %d coverage cells, %d/%d pending, %d accepted this session, %d deferred for capacity, %d poll errors.",
-        s.seen or 0,s.max_seen or 0,s.cells or 0,s.pending or 0,s.max_pending or 0,s.accepted or 0,s.deferred_full or 0,s.poll_errors or 0)
+        ". Seen %d/%d settlements, %d/%d pending, %d accepted this session, %d deferred for capacity, %d poll errors.",
+        s.seen or 0,s.max_seen or 0,s.pending or 0,s.max_pending or 0,s.accepted or 0,s.deferred_full or 0,s.poll_errors or 0)
+    if s.completion_floor ~= nil then
+        lines[#lines+1]="Towns completion floor "..s.completion_floor..", last head "..tostring(s.completion_head).."."
+    end
     for _,e in ipairs(s.pending_list or {}) do
         lines[#lines+1]=string.format("Pending %s: %d gate(s) started%s.",tostring(e.settlement_id),e.starts or 0,
             e.chained and ", waits for a player within 128 nodes" or "")
