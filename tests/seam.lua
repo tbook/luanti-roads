@@ -15,9 +15,9 @@ for _,v in ipairs({true,'unknown'}) do
     protection=v; ok,err=check(); assert(not ok and err.code=='seam_changed'); protection=false
     timer=v; ok,err=check(); assert(not ok and err.code=='seam_changed'); timer=false
 end
-node={name=p.name,param2=8}; assert(not check())
-node={name='ignore',param2=7}; assert(not check())
-node=nil; assert(not check())
+node={name=p.name,param2=8}; local ok,err=check(); assert(not ok and err.code=='seam_changed')
+node={name='ignore',param2=7}; ok,err=check(); assert(not ok and err.code=='seam_unavailable')
+node=nil; ok,err=check(); assert(not ok and err.code=='seam_unavailable')
 node={name=p.name,param2=p.param2}
 assert(not check({p,p}))
 local oversized={}; for i=1,513 do oversized[i]=p end

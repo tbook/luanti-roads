@@ -18,6 +18,7 @@ parser.add_argument('--mg-name', default='singlenode', choices=['singlenode', 'f
 parser.add_argument('--interrupt', default='planning', choices=['planning', 'build'],
     help='where the fourth cycle is cut off before the restart: during planning (zero writes, '
          'expect stopped) or right after construction (expect uncertain)')
+parser.add_argument('--port', type=int, default=30126, help='server port for the disposable world')
 parser.add_argument('--scenario', default='all', choices=['growth', 'junction', 'scheduler', 'walking', 'all'],
     help='growth: bends, Towns attachment and interruption; junction: roads joining roads (T and end to end, '
          'interruption in a second disposable world); scheduler: automatic growth by scripted player proximity '
@@ -49,7 +50,7 @@ def make_world():
 
 def launch(world, phase, pass_marker, scenario):
     config = world / f'trial-phase{phase}.conf'
-    config.write_text(f'mg_name = {args.mg_name}\nserver_announce = false\nport = 30126\n'
+    config.write_text(f'mg_name = {args.mg_name}\nserver_announce = false\nport = {args.port}\n'
         'mg_flags = nodecorations,nocaves,nodungeons\nserver_unload_unused_data_timeout = 100000\nserver_map_save_interval = 5.3\n'
         f'roads_growth_automatic = {str(scenario in ("scheduler", "walking")).lower()}\nroads_trial_phase = {phase}\nroads_trial_interrupt = {args.interrupt}\nroads_trial_scenario = {scenario}\n')
     result = subprocess.run([args.luanti, '--server', '--world', str(world), '--config', str(config),

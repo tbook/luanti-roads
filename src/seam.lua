@@ -268,7 +268,10 @@ function seam.check_patch(preserved, access, owner, has_timer)
         if seen[key] then return changed('duplicate seam expectation',p) end
         seen[key]=true
         local ok,node=pcall(access.get_node,p)
-        if not ok or type(node)~='table' or node.name~=p.name or node.param2~=p.param2 then
+        if not ok or type(node)~='table' or node.name=='ignore' then
+            return nil,{code='seam_unavailable',reason='seam node could not be read',position=p}
+        end
+        if node.name~=p.name or node.param2~=p.param2 then
             return changed('seam node is missing or changed',p)
         end
         local mok,metadata=pcall(access.has_metadata,p)

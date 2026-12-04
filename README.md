@@ -70,6 +70,18 @@ extend by itself when a player approaches its open endpoint. Set it to `false`
 to disable. With the setting off there is
 no sampling and nothing calls `extend` automatically; `/roads_grow` is unchanged.
 
+When enabled, completed outward roads are registered for growth after their
+verified seeds and seams pass the same checks as `/roads_grow adopt`. This also
+backfills older verified, unadopted seeds without rebuilding roads: the server
+examines at most one registry entry per second and retries failures on later
+passes. `/roads_status` reports registration as pending, registered, disabled,
+or blocked with a reason. Legacy roads without verified seeds and interrupted or
+uncertain construction are not promoted. A changed or unavailable seam must be
+resolved before registration; manual adoption remains available.
+For roads built automatically or before a restart, `/roads_outward list` shows
+nearby reserved gate operation IDs; `/roads_outward status <operation-id>`
+inspects one, and `/roads_outward status <settlement-id>` inspects the latest.
+
 When on, the server samples connected players about once per second. A player
 who has been seen more than 56 horizontal nodes from an open endpoint (or more
 than 16 nodes vertically away) and then comes within 48 nodes supplies one approach.
