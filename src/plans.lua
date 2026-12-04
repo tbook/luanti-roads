@@ -180,7 +180,7 @@ function plans.compose(terrain, route, config)
     local counts = {road_count=0, fill_count=0, clear_count=0, cut_count=0, write_count=0}
     local function expect(p,y,entry)
         expectations[#expectations+1] = {x=p.x,y=y,z=p.z,kind=entry.kind,
-            material=entry.material,protected=entry.protected}
+            material=entry.material,node_param2=entry.node_param2,protected=entry.protected}
     end
     local function write(p,y,kind,material,entry)
         local noop = kind == 'air' and entry.kind == 'air'
@@ -246,7 +246,7 @@ function plans.compose(terrain, route, config)
                     for _,p in ipairs(c.transition[name]) do
                         local q=map[k(p)]
                         if not q or q.kind~=p.kind or q.material~=p.material
-                            or (name=='expectations' and q.protected~=p.protected) then
+                            or (name=='expectations' and (q.protected~=p.protected or q.node_param2~=p.node_param2)) then
                             return fail('composition_failed','transition operation differs from surveyed terrain',p)
                         end
                     end

@@ -272,7 +272,7 @@ local function check_constraints(terrain, columns, constraints, material)
                     if height~=r then return 'connector', 'landing cap height differs', p end
                     local expected=cap.expectations[k]
                     if not expected or expected.kind~=entry.kind or expected.material~=entry.material
-                        or expected.protected~=entry.protected then return 'connector', 'landing cap expectation differs', pos end
+                        or expected.protected~=entry.protected or expected.node_param2~=entry.node_param2 then return 'connector', 'landing cap expectation differs', pos end
                     local kind,write_material
                     if y==r then kind='road' elseif y>r then kind='air'
                     elseif r>g and y>g then kind='fill'; write_material=col.material end

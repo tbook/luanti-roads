@@ -21,9 +21,27 @@ allow("natural", {"mcl_core:stone", "mcl_core:dirt", "mcl_core:dirt_with_grass",
     "mcl_copper:stone_with_copper"})
 local leaves = {"mcl_core:leaves", "mcl_core:darkleaves", "mcl_core:jungleleaves",
     "mcl_core:acacialeaves", "mcl_core:spruceleaves", "mcl_core:birchleaves",
-    "mcl_core:mangroveleaves"}
+    "mcl_mangrove:mangroveleaves"}
+local trees = {}
+for _, base in ipairs({"tree", "darktree", "jungletree", "acaciatree", "sprucetree", "birchtree",
+    "stripped_oak", "stripped_dark_oak", "stripped_jungle", "stripped_acacia",
+    "stripped_spruce", "stripped_birch"}) do
+    trees[#trees+1] = "mcl_core:" .. base
+    trees[#trees+1] = "mcl_core:" .. base .. "_bark"
+end
+for _, base in ipairs({"mangrove_tree", "mangrove_stripped"}) do
+    trees[#trees+1] = "mcl_mangrove:" .. base
+    trees[#trees+1] = "mcl_mangrove:" .. base .. "_bark"
+end
+for _, name in ipairs(leaves) do
+    trees[#trees+1] = name
+    trees[#trees+1] = name .. "_orphan"
+end
+allow("replaceable", trees)
 allow("replaceable", leaves)
-for _, name in ipairs(leaves) do walkable_leaves[name] = true end
+for _, name in ipairs(trees) do walkable_leaves[name] = true end
+local tree_nodes = {}
+for _, name in ipairs(trees) do tree_nodes[name] = true end
 allow("replaceable", {"mcl_flowers:tallgrass", "mcl_flowers:fern",
     "mcl_flowers:clover", "mcl_flowers:fourleaf_clover", "mcl_core:deadbush",
     "mcl_flowers:poppy", "mcl_flowers:dandelion", "mcl_flowers:oxeye_daisy",
@@ -40,7 +58,8 @@ function surface.classify(node, metadata)
     end
     if metadata then return {kind="obstacle", material=node.name} end
     local kind = classes[node.name] or "obstacle"
-    return {kind=kind, material=kind ~= "air" and node.name or nil}
+    return {kind=kind, material=kind ~= "air" and node.name or nil,
+        node_param2=tree_nodes[node.name] and (node.param2 or 0) or nil}
 end
 
 -- Metadata is rejected even on otherwise recognized natural materials.
@@ -113,7 +132,7 @@ function surface.inspect(bounds, owner, access, classify)
                     local entry = nodes[y]
                     local protected = access.is_protected({x=x,y=y,z=z}, owner)
                     if type(protected) ~= "boolean" then entry = {kind="unknown"}; protected = false end
-                    band[offset] = {kind=entry.kind, material=entry.material, protected=protected}
+                    band[offset] = {kind=entry.kind, material=entry.material, node_param2=entry.node_param2, protected=protected}
                 end
                 col = {status="ok", ground_y=ground, material=nodes[ground].material, band=band}
             end

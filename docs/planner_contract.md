@@ -69,8 +69,9 @@ Material IDs are adapter-owned interned identifiers, not per-column copies of
 node definitions. `protected` describes the requesting owner's ability to write
 that particular node. `natural` means full walkable solid from the conservative
 allowlist; slabs and leaves do not qualify. `replaceable` means explicitly allowed
-plants/leaves. Trunks, authored nodes, metadata-bearing nodes, and unrecognized
-nodes are obstacles unless the adapter explicitly classifies them otherwise.
+plants, logs, and leaves. Metadata-bearing and unrecognized nodes are obstacles
+unless the adapter explicitly classifies them otherwise. Recognized logs and
+leaves retain their node orientation for construction revalidation.
 
 The survey scans a column within its full vertical inspection window to find an
 outdoor natural surface; canopy is not ground. It must not select a cave floor
