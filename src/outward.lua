@@ -44,6 +44,25 @@ local function error_result(code, reason, extra)
 end
 local function integer(n) return type(n) == "number" and n == math.floor(n) and math.abs(n) <= 31000 end
 
+-- Cardinal letters for the four outward directions: N is +z, E is +x.
+-- policy.assigned and descriptor.direction are {x, z} unit vectors.
+local function letter_of(d)
+    if type(d) ~= "table" then return nil end
+    if d.x == 0 and d.z == 1 then return "N" end
+    if d.x == 1 and d.z == 0 then return "E" end
+    if d.x == 0 and d.z == -1 then return "S" end
+    if d.x == -1 and d.z == 0 then return "W" end
+    return nil
+end
+-- The direction an operation serves: its assigned direction when that is
+-- cardinal, otherwise the cardinal of its exit's outward direction (legacy
+-- operations, and malformed assignments, as growth's seed fallback does).
+local function served_direction(op)
+    local assigned = type(op.policy) == "table" and letter_of(op.policy.assigned) or nil
+    if assigned then return assigned end
+    return letter_of(type(op.source) == "table" and op.source.direction or nil)
+end
+
 -- Errors that prove the builder performed no writes.
 local ZERO_WRITE = {stale_plan = true, towns_busy = true, towns_conflict = true, build_failed = true, write_budget = true}
 local BUDGET = {survey_budget = true, expansion_budget = true}
@@ -566,6 +585,31 @@ function outward.new(ops)
             if claim_err then return claim_err.code == "already_reserved" and "claimed" or "unreadable", claim_err end
         end
         return state, detail
+    end
+
+    -- Outward directions served by a settlement's reserving operations:
+    -- {N=..., E=..., S=..., W=...} where each entry is {op_id, exit_id, state,
+    -- writes, status}. status is "served" for built, partial and building
+    -- operations and for interrupted ones that may have written; "uncertain"
+    -- for an interrupted operation whose writes are unknown. A served entry
+    -- wins over an uncertain one for the same direction, and otherwise the
+    -- later operation wins. Failed and cancelled operations never serve.
+    function self:served(settlement_id)
+        local doc, why = store:doc(settlement_id)
+        if not doc then return nil, why end
+        local result = {}
+        for _, op in ipairs(doc.operations) do
+            local d = served_direction(op)
+            local status
+            if op.state == "built" or op.state == "partial" or op.state == "building" then status = "served"
+            elseif op.state == "interrupted" and op.writes == "unknown" then status = "uncertain"
+            elseif op.state == "interrupted" and op.writes ~= "none" then status = "served" end
+            local current = d and result[d]
+            if d and status and (not current or status == "served" or current.status ~= "served") then
+                result[d] = {op_id = op.op_id, exit_id = op.exit_id, state = op.state, writes = op.writes, status = status}
+            end
+        end
+        return result
     end
 
     -- Startup sweep (called once). Never builds anything.
