@@ -297,6 +297,7 @@ test("cost weights affect only their intended terms and reject invalid values", 
 end)
 
 print("ok - " .. count .. " planner geometry/edge tests")
+dofile("tests/road_shapes.lua")
 dofile("tests/planner.lua")
 dofile("tests/plans.lua")
 dofile("tests/surface.lua")
