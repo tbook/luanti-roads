@@ -42,8 +42,17 @@ local bend=layout({{x=0,y=0,z=0},{x=1,y=1,z=0},{x=1,y=1,z=1},{x=0,y=0,z=1}})
 assert(at(bend,1,0).name=='mcl_stairs:slab_cobble')
 assert(at(bend,1,1).name=='mcl_stairs:slab_cobble')
 
-local no,why=shapes.layout({{x=0,y=0,z=0,locked=true},{x=1,y=1,z=0,locked=true}})
-assert(not no and why=='no compatible layout found')
+-- Two locked columns keep full blocks even across a one-node step; a locked
+-- column next to an unlocked one remains constrained.
+local locked_step=layout({{x=0,y=0,z=0,locked=true},{x=1,y=1,z=0,locked=true}})
+assert(at(locked_step,0,0).name=='mcl_core:cobble' and at(locked_step,1,0).name=='mcl_core:cobble')
+local locked_mixed,mixed_why=shapes.layout({{x=0,y=0,z=0,locked=true},{x=1,y=2,z=0}})
+assert(locked_mixed==nil and mixed_why=='no compatible layout found')
+-- Unlocked step between locked full tails: the locked pair is fixed, the unlocked
+-- high-side column is shaped.
+local tailed=layout({{x=0,y=0,z=0,locked=true},{x=1,y=0,z=0},{x=2,y=1,z=0},{x=3,y=1,z=0,locked=true}})
+assert(at(tailed,0,0).name=='mcl_core:cobble' and at(tailed,3,0).name=='mcl_core:cobble')
+assert(at(tailed,2,0).name=='mcl_stairs:slab_cobble')
 assert(not shapes.layout({{x=0,y=0,z=0},{x=0,y=1,z=0}}))
 local negative_zero=-1/math.huge
 assert(not shapes.layout({{x=0,y=0,z=0},{x=negative_zero,y=1,z=0}}))

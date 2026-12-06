@@ -220,3 +220,58 @@ do
     assert(not finished and wrote==0)
 end
 print('ok - construction guard scenarios')
+
+-- Shaped road writes: only allowlisted names and param2 values reach the write op.
+do
+    local function shaped(change) return scenario(function(plan,ops,w) if change then change(plan,ops,w) end end) end
+    local r,m,w=shaped(function(plan) plan.writes[1].name='mcl_stairs:stair_cobble'; plan.writes[1].param2=3 end)
+    assert(r=='success' and m.writes==2 and w[1].node.name=='mcl_stairs:stair_cobble' and w[1].node.param2==3)
+    r,m,w=shaped(function(plan) plan.writes[1].name='mcl_stairs:stair_cobble' end)
+    assert(r=='success' and w[1].node.name=='mcl_stairs:stair_cobble' and w[1].node.param2==0)
+    r,m,w=shaped(function(plan) plan.writes[1].name='mcl_stairs:slab_cobble'; plan.writes[1].param2=0 end)
+    assert(r=='success' and w[1].node.name=='mcl_stairs:slab_cobble' and w[1].node.param2==0)
+    r,m,w=shaped(function(plan) plan.writes[1].name='mcl_core:cobble'; plan.writes[1].param2=0 end)
+    assert(r=='success' and w[1].node.name=='mcl_core:cobble' and w[1].node.param2==0)
+    for _,change in ipairs({
+        function(plan) plan.writes[1].name='mcl_stairs:slab_cobble_top' end,
+        function(plan) plan.writes[1].name='mcl_stairs:slab_cobble_double' end,
+        function(plan) plan.writes[1].name='mcl_stairs:stair_cobble_top' end,
+        function(plan) plan.writes[1].name='mcl_core:stone' end,
+        function(plan) plan.writes[1].name='' end,
+        function(plan) plan.writes[1].name=7 end,
+        function(plan) plan.writes[1].name='mcl_stairs:slab_cobble'; plan.writes[1].param2=1 end,
+        function(plan) plan.writes[1].name='mcl_stairs:stair_cobble'; plan.writes[1].param2=4 end,
+        function(plan) plan.writes[1].name='mcl_stairs:stair_cobble'; plan.writes[1].param2=-1 end,
+        function(plan) plan.writes[1].name='mcl_stairs:stair_cobble'; plan.writes[1].param2=1.5 end,
+        function(plan) plan.writes[1].name='mcl_stairs:stair_cobble'; plan.writes[1].param2='1' end,
+        function(plan) plan.writes[1].name='mcl_core:cobble'; plan.writes[1].param2=1 end,
+        function(plan) plan.writes[1].param2=1 end, -- param2 without a name
+        function(plan) plan.writes[2].name='air' end,
+        function(plan) plan.writes[2].param2=0 end,
+        function(plan) plan.writes[#plan.writes+1]={x=1,y=0,z=0,kind='fill',material='mcl_core:dirt',name='mcl_core:dirt'} end,
+        function(plan) plan.writes[#plan.writes+1]={x=1,y=0,z=0,kind='fill',material='mcl_core:dirt',param2=0} end,
+    }) do
+        local _,_,w,job,e=shaped(change)
+        assert(not job and e.code=='build_failed' and #w==0)
+    end
+    -- Version 2 connector plans accept shaped interior roads, but a shaped write
+    -- in a connector transition column is rejected by the builder.
+    local r2,_,w2=connector_scenario(function(plan) plan.writes[1].name='mcl_stairs:stair_cobble' end)
+    assert(r2=='success' and w2[1].node.name=='mcl_stairs:stair_cobble' and w2[1].node.param2==0)
+    local _,_,w,job,e=connector_scenario(function(plan)
+        plan.endpoints.start.connector.transition={surfaces={{x=0,y=0,z=0}}}
+        plan.writes[1].name='mcl_stairs:stair_cobble'
+    end)
+    assert(not job and e.code=='build_failed' and e.reason:find('connector transition column') and #w==0)
+    _,_,w,job,e=connector_scenario(function(plan)
+        plan.endpoints.start.connector.transition={surfaces={{x=0,y=0,z=0}}}
+        plan.writes[1].name='mcl_core:cobble'
+    end)
+    assert(not job and e.code=='build_failed' and #w==0)
+    r2,_,w2=connector_scenario(function(plan)
+        plan.endpoints.start.connector.transition={surfaces={{x=5,y=0,z=5}}}
+        plan.writes[1].name='mcl_stairs:slab_cobble'
+    end)
+    assert(r2=='success' and w2[1].node.name=='mcl_stairs:slab_cobble')
+end
+print('ok - shaped road write acceptance and rejection')

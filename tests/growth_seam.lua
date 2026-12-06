@@ -135,4 +135,16 @@ local missing_write=table.remove(lastplan.writes,1)
 job,e=build.new(lastplan,{classify=classify},function() end)
 assert(not job and e.code=='build_failed')
 lastplan.writes[#lastplan.writes+1]=missing_write
+-- Shaped road writes are accepted on a v3 interior road and rejected when invalid.
+assert(not lastplan.endpoints.goal.connector, 'fixture must have no arrival transition')
+local road
+for _,w in ipairs(lastplan.writes) do if w.kind=='road' then road=w; break end end
+assert(road)
+road.name='mcl_stairs:stair_cobble'; road.param2=1
+job,e=build.new(lastplan,{classify=classify,after=function() end},function() end)
+assert(job and not e, e and e.reason)
+road.param2=4
+job,e=build.new(lastplan,{classify=classify,after=function() end},function() end)
+assert(not job and e.code=='build_failed')
+road.name=nil; road.param2=nil
 print('ok - growth seam planner, composition, and builder')

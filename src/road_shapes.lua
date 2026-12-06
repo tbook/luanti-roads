@@ -85,7 +85,9 @@ function shapes.layout(columns)
                                 if n.domain[j] then
                                     work=work+1
                                     if work>4000000 then return nil,'layout work limit exceeded' end
-                                    if compatible(p,c,n,nc,d[1],d[2]) then supported=true; break end
+                                    -- Two locked columns cannot change, so their step is accepted as
+                                    -- ordinary full-block road (today's behavior).
+                                    if (p.locked and n.locked) or compatible(p,c,n,nc,d[1],d[2]) then supported=true; break end
                                 end
                             end
                             if not supported then p.domain[i]=nil; changed=true end

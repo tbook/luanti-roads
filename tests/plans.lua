@@ -216,4 +216,121 @@ test('connector reserves its approach and composes exact expectations', function
     local _,err=plans.compose(t,result.route,{road_material='cobble'})
     assert(err and err.code=='composition_failed')
 end)
+-- Shaped road nodes (src/road_shapes.lua): names and param2 only, never the write set.
+local shapes = dofile('src/road_shapes.lua')
+assert(plans.set_shapes_dependency(shapes) == nil)
+local function cobble_route(t,a,b)
+    local s = assert(planner.new(t,request(a,b),{road_material='mcl_core:cobble'}))
+    local result = s:step({max_expansions=5000})
+    while result.status == 'running' do result = s:step({max_expansions=5000}) end
+    assert(result.status == 'succeeded', result.error and result.error.reason)
+    return result.route
+end
+local function two_steps()
+    local t = fixture.rectangle(-4,40,-4,4,0)
+    for x=0,40 do for z=-4,4 do t:set_column(x,z,(x>=6 and 1 or 0)+(x>=10 and 1 or 0)) end end
+    return t
+end
+test('shaped roads change only road names and param2, never the write set', function()
+    local t = two_steps()
+    local r = cobble_route(t,{x=0,y=0,z=0},{x=24,y=2,z=0})
+    local shaped = assert(plans.compose(t,r,{road_material='mcl_core:cobble'}))
+    local full = assert(plans.compose(t,r,{road_material='mcl_core:cobble',shapes=false}))
+    assert(#shaped.writes == #full.writes and #shaped.expectations == #full.expectations)
+    assert(shaped.metrics.write_count == full.metrics.write_count)
+    local named = 0
+    for i,w in ipairs(shaped.writes) do
+        local f = full.writes[i]
+        assert(w.x==f.x and w.y==f.y and w.z==f.z and w.kind==f.kind and w.material==f.material)
+        assert(f.name == nil and f.param2 == nil)
+        if w.name then named = named + 1 end
+    end
+    for i,p in ipairs(shaped.expectations) do
+        local q = full.expectations[i]
+        assert(p.x==q.x and p.y==q.y and p.z==q.z and p.kind==q.kind and p.material==q.material)
+    end
+    assert(named > 0, 'sloped fixture must produce shaped writes')
+    -- The high side of each one-node rise is a bottom slab; the rising road is cobble elsewhere.
+    for _,w in ipairs(shaped.writes) do
+        if w.name then
+            assert(w.name == 'mcl_stairs:slab_cobble' and w.param2 == 0)
+            assert((w.x == 6 and w.y == 1) or (w.x == 10 and w.y == 2))
+        end
+    end
+end)
+test('shaping keeps the growth tail as full cobble and disabling shapes stamps nothing', function()
+    local t = two_steps()
+    local r = cobble_route(t,{x=0,y=0,z=0},{x=24,y=2,z=0})
+    local tailx = r.centerline[#r.centerline-2].x
+    local p = assert(plans.compose(t,r,{road_material='mcl_core:cobble'}))
+    for _,w in ipairs(p.writes) do
+        if w.x >= tailx then assert(w.name == nil and w.param2 == nil) end
+    end
+    local off = assert(plans.compose(t,r,{road_material='mcl_core:cobble',shapes=false}))
+    for _,w in ipairs(off.writes) do assert(w.name == nil and w.param2 == nil) end
+    -- Shaping applies to cobble roads only.
+    local plain = route(t,{x=0,y=0,z=0},{x=24,y=2,z=0})
+    local other = assert(plans.compose(t,plain,{road_material='cobble'}))
+    for _,w in ipairs(other.writes) do assert(w.name == nil and w.param2 == nil) end
+end)
+test('layout failure or error falls back to all full blocks without failing the plan', function()
+    local t = two_steps()
+    local r = cobble_route(t,{x=0,y=0,z=0},{x=24,y=2,z=0})
+    local full = assert(plans.compose(t,r,{road_material='mcl_core:cobble',shapes=false}))
+    for _,fake in ipairs({{layout=function() return nil,'forced' end},
+        {layout=function() error('boom') end}}) do
+        plans.set_shapes_dependency(fake)
+        local p = assert(plans.compose(t,r,{road_material='mcl_core:cobble'}))
+        assert(#p.writes == #full.writes)
+        for _,w in ipairs(p.writes) do assert(w.name == nil and w.param2 == nil) end
+    end
+    plans.set_shapes_dependency(shapes)
+end)
+test('a locked tail step is accepted while the unlocked part still shapes', function()
+    local t = fixture.rectangle(-4,30,-4,4,0)
+    for x=0,30 do for z=-4,4 do t:set_column(x,z,math.floor(x/4)) end end
+    local r = cobble_route(t,{x=0,y=0,z=0},{x=16,y=4,z=0})
+    local p = assert(plans.compose(t,r,{road_material='mcl_core:cobble'}))
+    local tailx = r.centerline[#r.centerline-2].x
+    local named = 0
+    for _,w in ipairs(p.writes) do
+        if w.name then
+            named = named + 1
+            assert(w.name == 'mcl_stairs:slab_cobble' and w.param2 == 0 and w.x < tailx)
+        end
+    end
+    assert(named == 6, 'both unlocked steps must be slabs, got '..named)
+end)
+test('stair stamping writes each orientation onto unlocked road writes only', function()
+    -- Stub layout: every unlocked column becomes a stair facing `facing`; locked
+    -- columns stay full. The locked set comes from what compose actually passed.
+    local t = two_steps()
+    local r = cobble_route(t,{x=0,y=0,z=0},{x=24,y=2,z=0})
+    for facing=0,3 do
+        local locked = {}
+        plans.set_shapes_dependency({layout=function(columns)
+            local out = {}
+            for i,c in ipairs(columns) do
+                locked[c.x..':'..c.z] = c.locked
+                if c.locked then out[i] = {x=c.x,y=c.y,z=c.z,name='mcl_core:cobble',param2=0}
+                else out[i] = {x=c.x,y=c.y,z=c.z,name='mcl_stairs:stair_cobble',param2=facing} end
+            end
+            return out
+        end})
+        local p = assert(plans.compose(t,r,{road_material='mcl_core:cobble'}))
+        local named = 0
+        for _,w in ipairs(p.writes) do
+            if w.kind == 'road' then
+                if locked[w.x..':'..w.z] then assert(w.name == nil and w.param2 == nil)
+                else
+                    assert(w.name == 'mcl_stairs:stair_cobble' and w.param2 == facing)
+                    named = named + 1
+                end
+            end
+        end
+        assert(named > 0)
+    end
+    plans.set_shapes_dependency(shapes)
+end)
+plans.set_shapes_dependency(nil)
 print('ok - '..count..' complete-plan tests')
