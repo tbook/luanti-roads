@@ -60,6 +60,22 @@ assert(not seam.derive(raster,plan,columns,snapshot,source_classify)); snapshot[
 local name=snapshot[1].name; snapshot[1].name='mcl_core:dirt'
 assert(not seam.derive(raster,plan,columns,snapshot,source_classify)); snapshot[1].name=name
 plan.headings[2]=1; assert(not seam.derive(raster,plan,columns,snapshot,source_classify)); plan.headings[2]=0
+-- A shaped road write inside the tail is rejected; explicit cobble is recorded as cobble.
+local road=plan.writes[1]
+assert(road.kind=='road' and road.y==0)
+for _,shape in ipairs({{name='mcl_stairs:stair_cobble'},{name='mcl_stairs:slab_cobble'},{name='mcl_core:cobble',param2=1},{param2=2}}) do
+    road.name=shape.name; road.param2=shape.param2
+    local rejected,why=seam.derive(raster,plan,columns,snapshot,source_classify)
+    assert(not rejected and why.code=='seam_changed')
+end
+road.name='mcl_core:cobble'; road.param2=0
+local explicit=assert(seam.derive(raster,plan,columns,snapshot,source_classify))
+local found
+for _,v in ipairs(explicit.preserved) do if v.x==road.x and v.y==0 and v.z==road.z then found=v end end
+assert(found and found.name=='mcl_core:cobble' and found.param2==0)
+road.name=nil; road.param2=nil
+assert(seam.derive(raster,plan,columns,snapshot,source_classify))
+print('ok - shaped road writes rejected inside seam tail')
 local first=columns[1]
 for y=-510,-2 do
     plan.expectations[#plan.expectations+1]={x=first.x,y=y,z=first.z,kind='natural',material='mcl_core:stone',protected=false}

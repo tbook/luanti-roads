@@ -30,12 +30,14 @@ local growth_policy=load("src/growth_policy.lua")
 local outward_policy=load("src/outward_policy.lua")
 local outward_auto=load("src/outward_auto.lua")
 local outward_cardinal=load("src/outward_cardinal.lua")
+local road_shapes=load("src/road_shapes.lua")
 
 assert(edges.set_raster(raster))
 assert(planner.set_edges(edges))
 assert(plans.set_dependencies(raster,edges))
 planner.set_seam_dependencies(seam,raster)
 plans.set_seam_dependency(seam)
+plans.set_shapes_dependency(road_shapes)
 build.set_seam_dependencies(seam,raster)
 
 local function world_config()
@@ -44,7 +46,7 @@ local function world_config()
     if not world then return nil,err end
     return {world=world,
         planner={weights={slope=4,turn=2,cut=1,fill=1},road_material="mcl_core:cobble"},
-        composition={road_material="mcl_core:cobble"},
+        composition={road_material="mcl_core:cobble",shapes=true},
     }
 end
 

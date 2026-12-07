@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Pure composition of a route against the same immutable terrain snapshot.
 local plans = {}
-local raster, edges, seam
+local raster, edges, seam, shapes
 local dirs = {{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}}
 local function copy(v)
     if type(v) ~= 'table' then return v end
@@ -32,6 +32,7 @@ function plans.set_dependencies(r, e)
     return true
 end
 function plans.set_seam_dependency(s) seam=s end
+function plans.set_shapes_dependency(s) shapes=s end
 
 function plans.compose(terrain, route, config)
     if not raster or not edges or type(terrain) ~= 'table' or type(terrain.get_column) ~= 'function'
@@ -114,6 +115,7 @@ function plans.compose(terrain, route, config)
         return fail('composition_failed','the final heading does not satisfy the goal attachment',copy(route.centerline[#route.centerline]))
     end
     local surfaces, surface_list = {}, {}
+    local edge_columns = {}
     local anchor = route.centerline[1]
     for i=1,#route.headings do
         local a,b,h = route.centerline[i],route.centerline[i+1],route.headings[i]
@@ -136,6 +138,7 @@ function plans.compose(terrain, route, config)
         end
         local segment, err = raster.segment(a,b)
         if not segment then return fail('composition_failed', err.reason, err.position) end
+        edge_columns[i] = segment.columns
         for _,p in ipairs(segment.columns) do
             local id = key(p.x,p.z)
             local old = surfaces[id]
@@ -172,6 +175,43 @@ function plans.compose(terrain, route, config)
             if n and math.abs(n.y-p.y)>1 then return fail('composition_failed', 'adjacent surface rise exceeds one node', copy(p)) end
         end
     end
+    -- Shaped road nodes (src/road_shapes.lua). Shapes only rename road writes,
+    -- so positions and kinds match the full-block composition exactly. These
+    -- columns stay full blocks: the last two centerline edges (the growth tail
+    -- read by seam.derive), growth seam surfaces, connector transition surfaces,
+    -- and surveyed cobble that needs no write. Any layout failure means all full.
+    local shaped = {}
+    if config.shapes ~= false and config.road_material == 'mcl_core:cobble'
+        and type(shapes) == 'table' and type(shapes.layout) == 'function' then
+        local locked = {}
+        for i = math.max(1, #route.headings-1), #route.headings do
+            for _,p in ipairs(edge_columns[i]) do locked[key(p.x,p.z)] = true end
+        end
+        if growth then
+            for _,p in ipairs(request.start_seam.surfaces) do locked[key(p.x,p.z)] = true end
+        end
+        for _,endpoint in ipairs({pa,pb}) do
+            if endpoint.connector then
+                for _,p in ipairs(endpoint.connector.transition.surfaces) do locked[key(p.x,p.z)] = true end
+            end
+        end
+        local input = {}
+        for i,p in ipairs(surface_list) do
+            local col = terrain.get_column(p.x,p.z)
+            local entry = type(col) == 'table' and col.status == 'ok' and type(col.band) == 'table'
+                and col.band[p.y-col.ground_y]
+            if type(entry) ~= 'table' or entry.kind == 'natural' and entry.material == 'mcl_core:cobble' then
+                locked[key(p.x,p.z)] = true
+            end
+            input[i] = {x=p.x,y=p.y,z=p.z,locked=locked[key(p.x,p.z)] == true}
+        end
+        local ok, layout = pcall(shapes.layout, input)
+        if ok and type(layout) == 'table' then
+            for _,q in ipairs(layout) do
+                if q.name ~= 'mcl_core:cobble' then shaped[key(q.x,q.z)] = {name=q.name, param2=q.param2} end
+            end
+        end
+    end
     local writes, expectations = {}, {}
     local preserved={}
     if growth then
@@ -188,7 +228,10 @@ function plans.compose(terrain, route, config)
             or kind == 'fill' and entry.material == material and entry.kind == 'natural'
         if noop then return true end
         if #writes >= cap then return false end
-        writes[#writes+1] = {x=p.x,y=y,z=p.z,kind=kind,material=material}
+        local w = {x=p.x,y=y,z=p.z,kind=kind,material=material}
+        local s = kind == 'road' and shaped[key(p.x,p.z)]
+        if s then w.name = s.name; w.param2 = s.param2 end
+        writes[#writes+1] = w
         counts[kind == 'air' and 'clear_count' or kind..'_count'] = counts[kind == 'air' and 'clear_count' or kind..'_count'] + 1
         if kind == 'air' and entry.kind == 'natural' then counts.cut_count = counts.cut_count+1 end
         return true

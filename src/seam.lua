@@ -150,6 +150,11 @@ function seam.derive(raster, plan, source_surfaces, snapshot, classify)
                 end
                 local name,param2=old.name,old.param2
                 if write then
+                    -- Seam patches record only the ordinary cobble road.
+                    if write.kind=='road' and ((write.name~=nil and write.name~='mcl_core:cobble')
+                        or (write.param2 or 0)~=0) then
+                        return changed('shaped road write inside seam tail',pos)
+                    end
                     name=write.kind=='road' and 'mcl_core:cobble' or write.kind=='air' and 'air' or write.material
                     param2=0
                 end

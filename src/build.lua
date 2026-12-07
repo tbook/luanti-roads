@@ -37,6 +37,17 @@ function build.validate_surface_steps(surfaces)
     end
     return true
 end
+-- Shaped road writes: only these node names, with these param2 values.
+-- Absent name means the ordinary cobble road (param2 0).
+local shaped_road={['mcl_core:cobble']={[0]=true},['mcl_stairs:slab_cobble']={[0]=true},
+    ['mcl_stairs:stair_cobble']={[0]=true,[1]=true,[2]=true,[3]=true}}
+local function write_shape_ok(p)
+    if p.kind~='road' then return p.name==nil and p.param2==nil end
+    if p.name==nil then return p.param2==nil end
+    local allowed=shaped_road[p.name]
+    local param2=p.param2 or 0
+    return allowed~=nil and type(param2)=='number' and param2==math.floor(param2) and allowed[param2]==true
+end
 function build.new(plan,ops,done)
     if type(plan)~='table' or type(plan.owner)~='string' or type(plan.writes)~='table'
         or type(plan.expectations)~='table' then
@@ -44,6 +55,11 @@ function build.new(plan,ops,done)
     end
     if #plan.writes>10000 or #plan.expectations>50000 then
         return nil,fail('write_budget','construction exceeds the 10,000-write or 50,000-node inspection limit')
+    end
+    for _,p in ipairs(plan.writes) do
+        if type(p)~='table' or not write_shape_ok(p) then
+            return nil,fail('build_failed','invalid road shape or write')
+        end
     end
     local e=plan.endpoints or {}
     local provenance=plan.request and plan.request.provenance or {}
@@ -62,6 +78,24 @@ function build.new(plan,ops,done)
         or (plan.version==1 and ((provenance.start and provenance.start.connector)
             or (provenance.goal and provenance.goal.connector))) then
         return nil,fail('build_failed','unsupported plan version or connector')
+    end
+    if plan.version==2 then
+        -- Connector transition columns stay full blocks (compose locks them);
+        -- reject a shaped write there even if a plan was edited by hand.
+        local transition={}
+        for _,side in ipairs({'start','goal'}) do
+            local c=e[side] and e[side].connector
+            if type(c)=='table' and type(c.transition)=='table' and type(c.transition.surfaces)=='table' then
+                for _,p in ipairs(c.transition.surfaces) do
+                    if valid_position(p) then transition[p.x..':'..p.z]=true end
+                end
+            end
+        end
+        for _,p in ipairs(plan.writes) do
+            if valid_position(p) and transition[p.x..':'..p.z] and (p.name~=nil or p.param2~=nil) then
+                return nil,fail('build_failed','shaped road write in a connector transition column')
+            end
+        end
     end
     if plan.version==3 then
         local request=plan.request
@@ -108,6 +142,7 @@ function build.new(plan,ops,done)
         if not arrival_ok then return nil,fail('build_failed','invalid goal attachment') end
         local goal_connector=e.goal.connector
         local transition_surfaces={}
+        local transition_columns={}
         if goal_connector then
             local c=goal_connector
             if c.version~=1 or c.origin~='published_exit' or not dense_array(c.preserved,50000) or #c.preserved==0
@@ -130,6 +165,7 @@ function build.new(plan,ops,done)
                     return nil,fail('build_failed','invalid arrival transition surface')
                 end
                 transition_surfaces[#transition_surfaces+1]=p
+                transition_columns[p.x..':'..p.z]=true
             end
         end
         if next(exact) then return nil,fail('build_failed','unattributed exact expectation') end
@@ -217,6 +253,7 @@ function build.new(plan,ops,done)
                 or (p.y==surface.y and p.kind~='road')
                 or (p.y<surface.y and p.kind~='fill')
                 or (p.y>surface.y and p.kind~='air')
+                or (transition_columns[p.x..':'..p.z] and (p.name~=nil or p.param2~=nil))
                 or entry.protected~=false
                 or (entry.kind~='natural' and entry.kind~='air' and entry.kind~='replaceable') then
                 return nil,fail('build_failed','write outside growth geometry')
@@ -351,8 +388,9 @@ function build.new(plan,ops,done)
         end
         local count=0
         for _,p in ipairs(plan.writes) do
-            local name=p.kind=='road' and 'mcl_core:cobble' or p.kind=='air' and 'air' or p.material
-            local ok,err=pcall(ops.write,p,{name=name})
+            local node=p.kind=='road' and {name=p.name or 'mcl_core:cobble',param2=p.param2 or 0}
+                or {name=p.kind=='air' and 'air' or p.material}
+            local ok,err=pcall(ops.write,p,node)
             if not ok then
                 return finish(fail('partial_build','construction stopped after '..count..' completed writes; the failed write may also have changed terrain: '..tostring(err)),
                     {writes=count,pause_seconds=ops.now()-started})
