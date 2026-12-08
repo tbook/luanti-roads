@@ -180,15 +180,22 @@ function growth.new(ops)
         return minp, maxp
     end
     local function patch_bounds(patch) return list_bounds(patch.preserved) end
-    -- Existing mapblocks only: load_area never generates terrain.
-    local function check_seam(patch, owner)
-        local valid, why = seam.validate(raster, patch)
-        if not valid then return nil, why end
+    -- Existing mapblocks only: load_area never generates terrain. Seam nodes may
+    -- unload during a survey or search, so callers that read them through the
+    -- planner or composer load them again immediately before that call.
+    local function load_seam(patch)
         local minp, maxp = patch_bounds(patch)
         local loaded, result = pcall(ops.load_area, minp, maxp)
         if not loaded or result == false then
-            return nil, error_result("seam_unavailable", "seam mapblocks could not be loaded", {position = minp})
+            return error_result("seam_unavailable", "seam mapblocks could not be loaded", {position = minp})
         end
+        return nil
+    end
+    local function check_seam(patch, owner)
+        local valid, why = seam.validate(raster, patch)
+        if not valid then return nil, why end
+        local unavailable = load_seam(patch)
+        if unavailable then return nil, unavailable end
         return seam.check_patch(patch.preserved, access, owner, ops.has_timer)
     end
 
@@ -839,6 +846,8 @@ function growth.new(ops)
         set_stage(act, "composing")
         local config = copy(act.config.composition)
         config.seam_access, config.seam_has_timer = access, ops.has_timer
+        local unavailable = load_seam(act.patch)
+        if unavailable then return attempt_failed(act, unavailable) end
         local ok, plan, why = pcall(ops.compose, act.terrain, route, config)
         if not ok then why = error_result("composition_failed", "plan composition failed: " .. tostring(plan)); plan = nil end
         if not plan then return attempt_failed(act, why or error_result("composition_failed", "route composition failed")) end
@@ -970,6 +979,8 @@ function growth.new(ops)
             end
             local planner_config = {weights = act.config.planner.weights, road_material = act.config.planner.road_material,
                 max_expansions = act.allowance, seam_access = access, seam_has_timer = ops.has_timer}
+            local unavailable = load_seam(act.patch)
+            if unavailable then return attempt_failed(act, unavailable) end
             local made, search, serr = pcall(ops.new_planner, wrapped, request, planner_config)
             if not made then serr = error_result("invalid_config", "planner creation failed: " .. tostring(search)); search = nil end
             if not search then return attempt_failed(act, serr or error_result("invalid_config", "planner could not start")) end
@@ -1025,6 +1036,8 @@ function growth.new(ops)
         allowance = math.max(1, allowance)
         local config = {weights = act.config.planner.weights, road_material = act.config.planner.road_material,
             max_expansions = allowance, seam_access = access, seam_has_timer = ops.has_timer}
+        local unavailable = load_seam(act.patch)
+        if unavailable then return attempt_failed(act, unavailable) end
         local made, search, err = pcall(ops.new_planner, act.terrain, request, config)
         if not made then return attempt_failed(act, error_result("invalid_config", "planner creation failed: " .. tostring(search))) end
         if not search then
