@@ -167,6 +167,7 @@ local function harness(options)
     local function new_planner(terrain, request, c)
         if h.on_planner then h.on_planner(terrain, request, c) end
         local job, err = planner.new(terrain, request, c)
+        if h.after_planner then h.after_planner() end
         if job and h.planner_wrap then return h.planner_wrap(job, c, request) end
         return job, err
     end

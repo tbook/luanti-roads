@@ -222,7 +222,27 @@ function growth.new(ops)
         return list, extra
     end
 
+    -- Existing mapblocks only: each distinct 16-node block of the expectations,
+    -- loaded as the builder loads them. Called in the same callback as the reads.
+    local function load_expectation_blocks(plan)
+        local seen = {}
+        for _, p in ipairs(plan.expectations) do
+            local x, y, z = math.floor(p.x / 16) * 16, math.floor(p.y / 16) * 16, math.floor(p.z / 16) * 16
+            local key = x .. ":" .. y .. ":" .. z
+            if not seen[key] then
+                seen[key] = true
+                local loaded, result = pcall(ops.load_area, {x = x, y = y, z = z}, {x = x + 15, y = y + 15, z = z + 15})
+                if not loaded or result == false then
+                    return error_result("seed_unavailable", "expected mapblocks could not be loaded", {position = {x = p.x, y = p.y, z = p.z}})
+                end
+            end
+        end
+        return nil
+    end
+
     local function capture_snapshot(plan)
+        local unavailable = load_expectation_blocks(plan)
+        if unavailable then return nil, unavailable end
         local snapshot = {}
         for _, p in ipairs(plan.expectations) do
             local ok, node = pcall(access.get_node, p)
