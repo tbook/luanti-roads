@@ -32,11 +32,21 @@ local path_column=terrain:set_column(10,0,-2)
 path_column.material='mcl_core:grass_path'; path_column.fill_material='mcl_core:dirt'
 path_column.band[0].material='mcl_core:grass_path'
 path_column.band[-1].material='mcl_core:dirt'; path_column.band[-2].material='mcl_core:dirt'
+local fern_column=terrain:set_column(12,1,2)
+fern_column.material='mcl_core:stone'
+for _,entry in pairs(fern_column.band) do if entry.kind=='natural' then entry.material='mcl_core:stone' end end
+terrain:set_node(12,1,3,{kind='replaceable',material='mcl_flowers:double_fern',protected=false})
+terrain:set_node(12,1,4,{kind='replaceable',material='mcl_flowers:double_fern_top',protected=false})
 local raw={}
 local function key(p) return p.x..':'..p.y..':'..p.z end
 for _,p in ipairs(patch.preserved) do raw[key(p)]={name=p.name,param2=p.param2} end
 for _,p in ipairs(patch.surfaces) do terrain:set_node(p.x,p.z,p.y,{kind='natural',material='mcl_core:cobble',protected=false}) end
 local access={get_node=function(p)
+    if p.x==12 and p.z==1 then
+        if p.y==3 then return {name='mcl_flowers:double_fern',param2=0} end
+        if p.y==4 then return {name='mcl_flowers:double_fern_top',param2=0} end
+        return {name=p.y<=2 and 'mcl_core:stone' or 'air',param2=0}
+    end
     if p.x==10 and p.z==0 and p.y==-2 then return {name='mcl_core:grass_path',param2=0} end
     if p.x==10 and p.z==0 and p.y==-1 then return {name='air',param2=0} end
     if p.x==10 and p.z==0 and p.y==0 then return {name='air',param2=0} end
@@ -62,6 +72,22 @@ for _,old_y in ipairs({-2,2}) do
     assert(plan,why and why.reason)
     lastplan=plan
     assert(plan.version==3 and plan.seam_version==1)
+    local fern_top_index
+    for i,w in ipairs(plan.writes) do
+        if w.x==12 and w.y==4 and w.z==1 then fern_top_index=i; assert(w.kind=='air') end
+    end
+    assert(fern_top_index,'growth must clear the fern top beyond normal headroom')
+    local top_write=table.remove(plan.writes,fern_top_index)
+    local missing,missing_err=build.new(plan,{classify=classify},function() end)
+    assert(not missing and missing_err.code=='build_failed')
+    table.insert(plan.writes,fern_top_index,top_write)
+    local top_expectation
+    for _,e in ipairs(plan.expectations) do if e.x==12 and e.y==4 and e.z==1 then top_expectation=e end end
+    assert(top_expectation)
+    top_expectation.material='mcl_flowers:fern'
+    local invalid,invalid_err=build.new(plan,{classify=classify},function() end)
+    assert(not invalid and invalid_err.code=='build_failed')
+    top_expectation.material='mcl_flowers:double_fern_top'
     local path_fill
     for _,write in ipairs(plan.writes) do
         if write.x==10 and write.y==-1 and write.z==0 then path_fill=write; break end

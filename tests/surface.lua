@@ -92,6 +92,17 @@ test("ordinary flowers allow routing but retain metadata and protection", functi
     assert(surface.classify({name="mcl_core:tree"},false).kind=="replaceable")
     assert(surface.classify({name="mcl_flowerpots:flower_pot"},false).kind=="obstacle")
 end)
+test("both double fern halves are replaceable while metadata remains an obstacle", function()
+    for _,name in ipairs({"mcl_flowers:double_fern", "mcl_flowers:double_fern_top"}) do
+        assert(surface.classify({name=name},false).kind=="replaceable",name)
+        assert(surface.classify({name=name},true).kind=="obstacle",name)
+    end
+    reset(); set(0,1,"mcl_flowers:double_fern"); set(0,2,"mcl_flowers:double_fern_top")
+    protection["0:1:0"]=true
+    local col=snap().get_column(0,0)
+    assert(col.status=="ok" and col.band[1].kind=="replaceable" and col.band[2].kind=="replaceable")
+    assert(col.band[1].protected and not col.band[2].protected)
+end)
 test("thin snow permits endpoint selection while retaining metadata and protection", function()
     reset(); set(0,0,"mcl_core:dirt_with_grass_snow"); set(0,1,"mcl_core:snow")
     set(1,1,"mcl_core:snow"); metadata["1:1:0"]=true

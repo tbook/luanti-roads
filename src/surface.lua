@@ -43,6 +43,7 @@ for _, name in ipairs(trees) do walkable_leaves[name] = true end
 local tree_nodes = {}
 for _, name in ipairs(trees) do tree_nodes[name] = true end
 allow("replaceable", {"mcl_flowers:tallgrass", "mcl_flowers:fern",
+    "mcl_flowers:double_fern", "mcl_flowers:double_fern_top",
     "mcl_flowers:clover", "mcl_flowers:fourleaf_clover", "mcl_core:deadbush",
     "mcl_flowers:poppy", "mcl_flowers:dandelion", "mcl_flowers:oxeye_daisy",
     "mcl_flowers:tulip_orange", "mcl_flowers:tulip_pink", "mcl_flowers:tulip_red",

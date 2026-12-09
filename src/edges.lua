@@ -268,7 +268,12 @@ local function check_constraints(terrain, columns, constraints, material)
         local col=terrain.get_column(p.x,p.z)
         local g,r=col.ground_y,p.y
         local first=r<=g and r-1 or g
-        for y=first,r+3 do
+        local last=r+3
+        local edge=node(col,last)
+        if edge and edge.kind=='replaceable' and edge.material=='mcl_flowers:double_fern' then
+            last=last+1
+        end
+        for y=first,last do
             local pos={x=p.x,y=y,z=p.z}; local k=id3(pos)
             if constraints.preserved[k] then return 'connector', 'road intersects preserved connector', pos end
             local entry=node(col,y)
@@ -396,6 +401,20 @@ local function check_column(column, p, counts, road_material)
             if code then return code, reason, pos end
         end
         if entry.kind == "natural" then count_cut(counts, p, y) end
+    end
+    -- A cut of two nodes can put the bottom half of a double fern at the
+    -- far edge of the ordinary three-node headroom. Its top half sits one
+    -- node beyond that range, so validate it as part of the same write.
+    local fern_bottom = node(column, r + 3)
+    if fern_bottom and fern_bottom.kind == "replaceable"
+        and fern_bottom.material == "mcl_flowers:double_fern" then
+        local fern_top = node(column, r + 4)
+        if not fern_top then return "unknown", "double fern top sample is missing", p end
+        if fern_top.kind ~= "replaceable" or fern_top.material ~= "mcl_flowers:double_fern_top" then
+            return "clearance", "double fern has no matching top half", p
+        end
+        local code, reason, pos = check_write(fern_top, {x=p.x,y=r+4,z=p.z})
+        if code then return code, reason, pos end
     end
     return nil
 end

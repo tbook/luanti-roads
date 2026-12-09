@@ -224,6 +224,14 @@ function build.new(plan,ops,done)
                     return nil,fail('build_failed','missing clearance expectation or required write')
                 end
             end
+            local bottom=state(p,p.y+3)
+            if bottom and bottom.kind=='replaceable' and bottom.material=='mcl_flowers:double_fern' then
+                local top,top_write=state(p,p.y+4)
+                if not top or top.kind~='replaceable' or top.material~='mcl_flowers:double_fern_top'
+                    or not top_write or top_write.kind~='air' then
+                    return nil,fail('build_failed','missing double fern top clearance')
+                end
+            end
             local supported=false
             local fills={}
             for y=p.y-1,p.y-2,-1 do
@@ -249,7 +257,11 @@ function build.new(plan,ops,done)
         for _,p in ipairs(plan.writes) do
             local surface=route_surfaces[p.x..':'..p.z]
             local entry=observed[key(p)]
-            if not surface or p.y<surface.y-1 or p.y>surface.y+3
+            local bottom=surface and state(p,surface.y+3)
+            local fern_top=surface and p.y==surface.y+4 and bottom
+                and bottom.kind=='replaceable' and bottom.material=='mcl_flowers:double_fern'
+                and entry.kind=='replaceable' and entry.material=='mcl_flowers:double_fern_top'
+            if not surface or p.y<surface.y-1 or (p.y>surface.y+3 and not fern_top)
                 or (p.y==surface.y and p.kind~='road')
                 or (p.y<surface.y and p.kind~='fill')
                 or (p.y>surface.y and p.kind~='air')

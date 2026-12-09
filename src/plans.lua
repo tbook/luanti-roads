@@ -242,6 +242,12 @@ function plans.compose(terrain, route, config)
         local g,r = col.ground_y,p.y
         local first = r <= g and r-1 or g
         local last = r+3
+        local edge=col.band[r+3-g]
+        local beyond=col.band[r+4-g]
+        if edge and edge.kind=='replaceable' and edge.material=='mcl_flowers:double_fern'
+            and beyond and beyond.kind=='replaceable' and beyond.material=='mcl_flowers:double_fern_top' then
+            last=r+4
+        end
         for y=first,last do
             local entry = col.band[y-g]
             if type(entry) ~= 'table' then return fail('composition_failed', 'missing semantic expectation', {x=p.x,y=y,z=p.z}) end
