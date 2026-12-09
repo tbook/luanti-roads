@@ -358,6 +358,7 @@ function build.new(plan,ops,done)
         for _,p in ipairs(plan.writes) do
             if p.kind=='air' then clears[p.x..':'..p.y..':'..p.z]=true end
         end
+        local seam_index=plan.version==3 and seam.preserved_index(plan.request.start_seam.preserved) or nil
         for _,p in ipairs(plan.expectations) do
             local node=ops.access.get_node(p)
             local meta=node and ops.access.has_metadata(p)
@@ -369,8 +370,10 @@ function build.new(plan,ops,done)
             end
             local protected=ops.access.is_protected(p,plan.owner)
             if p.name ~= nil then
-                if (plan.version~=2 and plan.version~=3) or not node or node.name~=p.name
-                    or node.param2~=p.param2 or meta~=p.has_metadata
+                if (plan.version~=2 and plan.version~=3) or not node
+                    or (not (node.name==p.name and node.param2==p.param2)
+                        and not (seam_index and seam_index[p.x..':'..p.y..':'..p.z]
+                            and seam.matches_node(p,node,seam_index))) or meta~=p.has_metadata
                     or protected~=p.protected then
                     return finish(fail(plan.version==3 and 'seam_changed' or 'stale_plan','preserved node changed at '..p.x..','..p.y..','..p.z))
                 end

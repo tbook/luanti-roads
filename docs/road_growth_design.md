@@ -402,7 +402,12 @@ Future outward operations produce `growth_seed={version=1, origin_op_id,
 geometry_version=1, centerline, headings, footprint, terminal, preferred,
 seam, state="intended"}` in a separate bounded 128-KiB record before any writes.
 The seam records intended final material, param2, support and clearance derived
-from the actual composed expectations plus writes. Persist/read back that seed
+from the actual composed expectations plus writes. Covered grass is allowed to decay from
+`mcl_core:dirt_with_grass` to `mcl_core:dirt` with param2 zero only immediately
+beneath a preserved cobble node in the authenticated seam. The durable expectation
+remains unchanged; all other node, metadata, protection, and timer checks still
+apply. This exception also applies to seam surveys, composition, build preflight,
+next-seam derivation, and inspection. Persist/read back that seed
 and the operation's reference before the existing outward durability wait.
 After construction, read back its exact patch and only then mark the seed
 verified. If verification or saving fails, the outward result remains inspectable

@@ -1409,14 +1409,14 @@ function growth.new(ops)
     ------------------------------------------------------------ inspect
     -- Compare intended seam nodes with the loaded world. Read-only: existing
     -- mapblocks may be loaded, nothing is generated, promoted or repaired.
-    local function compare_list(list)
+    local function compare_list(list, seam_index)
         local minp, maxp = list_bounds(list)
         local loaded, result = pcall(ops.load_area, minp, maxp)
         local report = {checked = #list, mismatched = 0, samples = {}, loaded = loaded and result ~= false}
         for _, p in ipairs(list) do
             local reason
             local g_ok, node = pcall(access.get_node, p)
-            if not g_ok or type(node) ~= "table" or node.name ~= p.name or node.param2 ~= p.param2 then
+            if not g_ok or type(node) ~= "table" or not seam.matches_node(p, node, seam_index) then
                 reason = "node differs or is unloaded"
             else
                 local m_ok, meta = pcall(access.has_metadata, p)
@@ -1433,7 +1433,7 @@ function growth.new(ops)
         report.matches = report.mismatched == 0
         return report
     end
-    local function compare_patch(patch) return compare_list(patch.preserved) end
+    local function compare_patch(patch) return compare_list(patch.preserved, seam.preserved_index(patch.preserved)) end
 
     function self:inspect(road_id, actor)
         local ok, why = disabled(); if not ok then return nil, why end

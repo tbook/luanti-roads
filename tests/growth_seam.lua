@@ -103,6 +103,82 @@ local function attempt(change)
     while #queue>0 do table.remove(queue,1)() end
     return outcome,writes
 end
+-- A saved grass support may decay only under its preserved cobble. Exercise
+-- both a survey already seeing dirt and decay after composition/preflight setup.
+local support
+for _,p in ipairs(patch.preserved) do
+    if p.x==8 and p.y==-1 and p.z==0 then support=p end
+end
+assert(support)
+support.name='mcl_core:dirt_with_grass'; support.param2=28
+raw[key(support)]={name=support.name,param2=support.param2}
+terrain.get_column(8,0).band[-1].material=support.name
+local search=assert(planner.new(terrain,request(0),config))
+local result=search:step({max_expansions=1000})
+while result.status=='running' do result=search:step({max_expansions=1000}) end
+assert(result.status=='succeeded')
+local undecayed=assert(plans.compose(terrain,result.route,config))
+raw[key(support)]={name='mcl_core:dirt',param2=0}
+-- A previously captured survey still reports grass.
+assert(seam.check_request(raster,request(0),terrain,access,timer))
+terrain.get_column(8,0).band[-1].material='mcl_core:dirt'
+local queue,outcome={},nil
+local ops={after=function(_,f) queue[#queue+1]=f end,load=function() end,now=function() return 0 end,
+    access=access,has_timer=timer,classify=classify,write=function() end}
+assert(build.new(undecayed,ops,function(e) outcome=e or 'ok' end))
+while #queue>0 do table.remove(queue,1)() end
+assert(outcome=='ok',type(outcome)=='table' and outcome.reason or tostring(outcome))
+search=assert(planner.new(terrain,request(0),config))
+result=search:step({max_expansions=1000})
+while result.status=='running' do result=search:step({max_expansions=1000}) end
+assert(result.status=='succeeded')
+local decayed,why=plans.compose(terrain,result.route,config)
+assert(decayed,why and why.reason)
+local footprint={}
+for i=1,#decayed.centerline-1 do
+    for _,p in ipairs(assert(raster.segment(decayed.centerline[i],decayed.centerline[i+1])).columns) do
+        footprint[p.x..':'..p.z]=p
+    end
+end
+local columns={}; for _,p in pairs(footprint) do columns[#columns+1]=p end
+local snap={}
+for _,p in ipairs(decayed.expectations) do
+    local n=access.get_node(p)
+    snap[#snap+1]={x=p.x,y=p.y,z=p.z,name=n.name,param2=n.param2,
+        has_metadata=false,protected=false,has_timer=false}
+end
+local next_patch,derive_error=seam.derive(raster,decayed,columns,snap,classify)
+assert(next_patch,derive_error and derive_error.reason)
+assert(support.name=='mcl_core:dirt_with_grass' and support.param2==28)
+local carried=false
+for _,p in ipairs(next_patch.preserved) do
+    if key(p)==key(support) then
+        assert(p.name==support.name and p.param2==28); carried=true
+    end
+end
+assert(carried,'the next seam must retain the original expectation')
+local index=seam.preserved_index(patch.preserved)
+assert(not seam.matches_node(support,{name='mcl_core:dirt',param2=0},{}))
+local above=index['8:0:0']; local old_above=above.name
+above.name='mcl_core:stone'
+assert(not seam.matches_node(support,{name='mcl_core:dirt',param2=0},index))
+above.name=old_above
+local original_meta=access.has_metadata
+access.has_metadata=function(p) return key(p)==key(support) end
+assert(not seam.check_patch(patch.preserved,access,'alice',timer))
+access.has_metadata=original_meta
+local original_protection=access.is_protected
+access.is_protected=function(p) return key(p)==key(support) end
+assert(not seam.check_patch(patch.preserved,access,'alice',timer))
+access.is_protected=original_protection
+assert(not seam.check_patch(patch.preserved,access,'alice',function(p) return key(p)==key(support) end))
+raw[key(support)]={name='mcl_core:dirt',param2=1}
+assert(not seam.check_patch(patch.preserved,access,'alice',timer))
+raw[key(support)]={name='mcl_core:stone',param2=0}
+assert(not seam.check_patch(patch.preserved,access,'alice',timer))
+support.name='mcl_core:stone'; support.param2=0
+raw[key(support)]={name=support.name,param2=0}
+terrain.get_column(8,0).band[-1].material=support.name
 for i,change in ipairs({
     function(o) o.access.has_metadata=function() return true end end,
     function(o) o.access.is_protected=function() return true end end,
