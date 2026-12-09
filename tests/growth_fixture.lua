@@ -86,6 +86,7 @@ local function harness(options)
     function h.start_survey(a, b, owner)
         h.surveys = h.surveys + 1
         h.events[#h.events + 1] = 'survey'
+        if h.on_survey then h.on_survey() end
         if h.survey_error then return nil, h.survey_error end
         if h.survey_script then return h.survey_script(a, b, owner) end
         -- Like the engine's chunk-aligned survey, the surveyed bounds cover whole mapblocks.
@@ -166,6 +167,7 @@ local function harness(options)
     local function new_planner(terrain, request, c)
         if h.on_planner then h.on_planner(terrain, request, c) end
         local job, err = planner.new(terrain, request, c)
+        if h.after_planner then h.after_planner() end
         if job and h.planner_wrap then return h.planner_wrap(job, c, request) end
         return job, err
     end
@@ -180,7 +182,8 @@ local function harness(options)
         h.growth = assert(growth.new({policy = growth_policy, providers = h.providers, attachments = h.attachments,
             destination_unavailable = function(d) if h.unavailable then return h.unavailable(d) end end, store = h.growth_store, jobs = h.jobs, now = function() return h.time end,
             after = h.after, raster = raster, seam = seam, access = h.access, has_timer = has_timer,
-            classify = surface.classify, load_area = function() end, world_config = function() return config end,
+            classify = surface.classify, load_area = function(a, b) if h.load_area then return h.load_area(a, b) end end,
+            world_config = function() return config end,
             survey = h.survey, start_survey = h.start_survey, new_planner = new_planner, compose = compose,
             start_build = h.start_build, save_interval = function() return 5.3 end, towns = options.growth_towns,
             wrap_terrain = options.growth_towns and (options.wrap_terrain or function(t) return t end) or nil,
