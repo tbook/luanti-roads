@@ -57,6 +57,39 @@ test('fill, excavation, no-op road and protected unchanged clearance', function(
     assert(lookup(p.writes,2,1,-1).kind=='air' and lookup(p.writes,2,2,-1).kind=='air')
     assert(p.metrics.fill_count==1 and p.metrics.cut_count==2 and p.metrics.road_count==20)
 end)
+test('double ferns are cleared across the complete planned footprint', function()
+    local t=fixture.rectangle(-2,6,-2,2,0)
+    -- A two-node cut places the fern top beyond ordinary headroom.
+    t:set_column(2,1,2)
+    local function fern(x,z,y)
+        t:set_node(x,z,y,{kind='replaceable',material='mcl_flowers:double_fern',protected=false})
+        t:set_node(x,z,y+1,{kind='replaceable',material='mcl_flowers:double_fern_top',protected=false})
+    end
+    fern(2,1,3); fern(2,0,1)
+    local a,b={x=0,y=0,z=0},{x=4,y=0,z=0}
+    local r=route(t,a,b)
+    local p=assert(plans.compose(t,r,{road_material='cobble'}))
+    local constraints={preserved={['2:4:1']=true},reserved={},caps={}}
+    local blocked=edges.evaluate(t,a,{i=0,j=0},0,{road_material='cobble',constraints=constraints})
+    assert(not blocked.ok and blocked.code=='connector')
+    for _,pos in ipairs({{2,1,3},{2,1,4},{2,0,1},{2,0,2}}) do
+        local x,z,y=pos[1],pos[2],pos[3]
+        assert(lookup(p.writes,x,y,z).kind=='air')
+        assert(lookup(p.expectations,x,y,z).kind=='replaceable')
+    end
+    local _,budget=plans.compose(t,r,{road_material='cobble',max_writes=#p.writes-1})
+    assert(budget.code=='write_budget' and budget.observed==#p.writes)
+    local top=t.get_column(2,1).band[2]
+    top.protected=true
+    local _,err=plans.compose(t,r,{road_material='cobble'})
+    assert(err and err.code=='composition_failed')
+    top.protected=false; top.kind='obstacle'
+    _,err=plans.compose(t,r,{road_material='cobble'})
+    assert(err and err.code=='composition_failed')
+    top.kind='replaceable'; t.get_column(2,1).band[2]=nil
+    _,err=plans.compose(t,r,{road_material='cobble'})
+    assert(err and err.code=='composition_failed')
+end)
 test('raised road over grass path uses full dirt fill and retains the path expectation', function()
     local t=fixture.rectangle(-2,6,-2,2,0)
     local col=t:set_column(2,1,-2)

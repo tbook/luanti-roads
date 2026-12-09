@@ -21,6 +21,38 @@ local function scenario(change)
 end
 local result,metrics,writes=scenario()
 assert(result=='success' and metrics.writes==2 and writes[1].node.name=='mcl_core:cobble')
+local function fern_scenario(change)
+    local queue,writes={},{}
+    local nodes={['0:0:0']='mcl_core:dirt',['0:1:0']='mcl_flowers:double_fern',
+        ['0:2:0']='mcl_flowers:double_fern_top'}
+    local plan={version=1,owner='alice',expectations={
+        {x=0,y=0,z=0,kind='natural',material='mcl_core:dirt',protected=false},
+        {x=0,y=1,z=0,kind='replaceable',material='mcl_flowers:double_fern',protected=false},
+        {x=0,y=2,z=0,kind='replaceable',material='mcl_flowers:double_fern_top',protected=false}},
+        writes={{x=0,y=0,z=0,kind='road'}, {x=0,y=1,z=0,kind='air'}, {x=0,y=2,z=0,kind='air'}}}
+    local ops={now=function() return 0 end,after=function(_,fn) queue[#queue+1]=fn end,
+        load=function() end,classify=surface.classify,has_timer=function() return false end,
+        access={get_node=function(p) local name=nodes[p.x..':'..p.y..':'..p.z]; return name and {name=name} end,
+            has_metadata=function(p) return p.metadata or false end,
+            is_protected=function(p) return p.protected or false end},
+        write=function(p,node) writes[#writes+1]={p=p,node=node} end}
+    if change then change(plan,ops,nodes) end
+    local result
+    local job,err=build.new(plan,ops,function(e) result=e or 'success' end)
+    while #queue>0 do table.remove(queue,1)() end
+    return result,writes,job,err
+end
+result,writes=fern_scenario()
+assert(result=='success' and #writes==3 and writes[2].node.name=='air' and writes[3].node.name=='air')
+for _,change in ipairs({
+    function(_,ops) ops.access.has_metadata=function(p) return p.y==1 end end,
+    function(_,ops) ops.access.has_metadata=function(p) return p.y==2 end end,
+    function(_,ops) ops.access.is_protected=function(p) return p.y==1 end end,
+    function(_,ops) ops.access.is_protected=function(p) return p.y==2 end end,
+}) do
+    local stale,performed=fern_scenario(change)
+    assert(stale.code=='stale_plan' and #performed==0)
+end
 -- Snow melted after the survey: the support remains solid and the planned
 -- clear is still performed, even if its snow node is already gone.
 local function snow_scenario(change)
