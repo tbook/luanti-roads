@@ -87,6 +87,22 @@ local reverse,_,performed=scenario(function(plan,ops)
         or p.y==0 and 'mcl_core:dirt' or 'air'} end
 end)
 assert(reverse.code=='stale_plan' and #performed==0)
+local diagnostic,_,diagnostic_writes=scenario(function(_,ops)
+    ops.access.get_node=function(p)
+        return {name=p.y==-1 and 'mcl_core:stone' or p.y==0 and 'mcl_core:water_source' or 'air',param2=7}
+    end
+end)
+assert(diagnostic.code=='stale_plan' and #diagnostic_writes==0)
+assert(diagnostic.reason:find('expected kind=natural material=mcl_core:dirt node_param2=unknown protected=false',1,true))
+assert(diagnostic.reason:find('actual name=mcl_core:water_source param2=7 classification=water material=mcl_core:water_source',1,true))
+local unavailable,_,unavailable_writes=scenario(function(_,ops)
+    ops.access.get_node=function() return nil end
+    ops.access.has_metadata=function() return nil end
+    ops.access.is_protected=function() return nil end
+end)
+assert(unavailable.code=='stale_plan' and #unavailable_writes==0)
+assert(unavailable.reason:find('actual name=unknown param2=unknown classification=unknown material=unknown',1,true))
+assert(unavailable.reason:find('metadata=unknown protected=unknown',1,true))
 local occupied,_,none=scenario(function(_,ops)
     ops.access.get_node=function(p) return {name=p.y==-1 and 'mcl_core:stone'
         or p.y==0 and 'mcl_core:dirt' or 'mcl_core:snow'} end
