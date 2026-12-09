@@ -487,6 +487,61 @@ test('a segment with an unfinished cycle or settled state cannot be extended twi
     assert(h.growth_store:counts().segments == 1 and #road.segments == 1)
 end)
 
+test('covered grass decay survives verification, inspection and retry after restart', function()
+    local h = harness()
+    local function assert_saved_grass(record, x)
+        local found
+        for _, p in ipairs(record.next_seam.preserved) do
+            if p.x == x and p.y == -1 and p.z == 0 then found = p end
+        end
+        assert(found and found.name == 'mcl_core:dirt_with_grass' and found.param2 == 28,
+            'the durable seam must retain its original grass expectation')
+        local node = h.nodes[x..':-1:0']
+        assert(node and node.name == 'mcl_core:dirt' and node.param2 == 0, 'grass must have decayed')
+    end
+    local seed_decayed, continuation_decayed = false, false
+    h.set(48, -1, 0, {name = 'mcl_core:dirt_with_grass', param2 = 28})
+    h.write_hook = function(p, n)
+        if p.x == 48 and p.y == 0 and p.z == 0 and n.name == COBBLE then
+            seed_decayed = true
+            h.set(48, -1, 0, {name = 'mcl_core:dirt', param2 = 0})
+        end
+    end
+    local status = h.seeded_road()
+    local op = h.outward:operation(status.op_id)
+    assert(seed_decayed, 'seed decay hook did not run')
+    assert(op.growth.state == 'verified', 'decayed support must verify after source construction')
+    assert_saved_grass(assert(h.growth_store:load_record(op.growth.seed_id)), 48)
+    local road_id = assert(h.growth:adopt(status.op_id, 'admin'))
+    assert(h.growth:inspect(road_id, 'admin').world.status == 'matches_intended')
+    h.write_hook = nil
+    h.survey_error = {code = 'survey_failed', reason = 'scripted stop'}
+    assert(h.run_cycle(road_id))
+    assert(h.road(road_id).state == 'stopped')
+    h.restart()
+    h.survey_error = nil
+    assert(h.growth:inspect(road_id, 'admin').world.status == 'matches_intended')
+    -- Also decay support below the continuation endpoint during construction,
+    -- before the newly derived seam is verified and published.
+    h.set(144, -1, 0, {name = 'mcl_core:dirt_with_grass', param2 = 28})
+    h.write_hook = function(p, n)
+        if p.x == 144 and p.y == 0 and p.z == 0 and n.name == COBBLE then
+            continuation_decayed = true
+            h.set(144, -1, 0, {name = 'mcl_core:dirt', param2 = 0})
+        end
+    end
+    local segment_id = assert(h.growth:retry(road_id, 'admin'))
+    h.run_until(function() return h.growth.active == nil end)
+    local road = h.road(road_id)
+    assert(road.state == 'open' and road.revision == 2 and road.last_segment_id == segment_id,
+        road.stop and road.stop.reason)
+    local record = assert(h.growth_store:load_record(segment_id))
+    assert(continuation_decayed, 'continuation decay hook did not run')
+    assert(record.seam_status == 'verified')
+    assert_saved_grass(record, 144)
+    assert(h.growth:inspect(road_id, 'admin').world.status == 'matches_intended')
+end)
+
 test('an edited seam stops extension without consuming anything or repairing it', function()
     local h = harness()
     local road_id = h.adopted()

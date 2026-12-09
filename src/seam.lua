@@ -27,6 +27,23 @@ local function array(t, maximum)
     return n==#t
 end
 
+-- Call only with an authenticated preserved seam. The sole tolerated change is
+-- VoxeLibre covered-grass decay immediately below a preserved cobble node.
+function seam.preserved_index(preserved)
+    local index={}
+    for _,p in ipairs(preserved) do
+        if point(p) then index[key3(p)]=p end
+    end
+    return index
+end
+function seam.matches_node(p, node, index)
+    if type(node)~='table' then return false end
+    if node.name==p.name and node.param2==p.param2 then return true end
+    local above=index and index[p.x..':'..(p.y+1)..':'..p.z]
+    return p.name=='mcl_core:dirt_with_grass' and node.name=='mcl_core:dirt'
+        and node.param2==0 and above~=nil and above.name=='mcl_core:cobble' and above.param2==0
+end
+
 -- Derive an intended patch from an already validated source plan and a bounded
 -- exact snapshot captured and checked against that plan before any writes.
 -- source_surfaces is checked against the source plan's rasterized footprint.
@@ -122,6 +139,12 @@ function seam.derive(raster, plan, source_surfaces, snapshot, classify)
         end
         writes[key3(p)]=p
     end
+    local start_index
+    if plan.version==3 and plan.request and plan.request.start_seam then
+        local valid=seam.validate(raster,plan.request.start_seam)
+        if not valid then return changed('invalid source start seam') end
+        start_index=seam.preserved_index(plan.request.start_seam.preserved)
+    end
     local result={version=1,tail=tail,endpoint=last,heading=heading,surfaces={},bands={},preserved={}}
     for _,p in ipairs(joined.columns) do
         local actual=footprint[key2(p)]
@@ -140,7 +163,10 @@ function seam.derive(raster, plan, source_surfaces, snapshot, classify)
                 local expectation=expected[id]
                 local ok,entry=pcall(classify,{name=old.name,param2=old.param2},old.has_metadata)
                 local matches=expectation.name~=nil
-                    and expectation.name==old.name and expectation.param2==old.param2
+                    and ((expectation.name==old.name and expectation.param2==old.param2)
+                        or (start_index and start_index[id] and expectation.name==start_index[id].name
+                            and expectation.param2==start_index[id].param2
+                            and seam.matches_node(expectation,old,start_index)))
                     and expectation.has_metadata==old.has_metadata and expectation.protected==old.protected
                     or expectation.name==nil and ok and type(entry)=='table' and entry.kind==expectation.kind
                     and entry.material==expectation.material and expectation.protected==old.protected
@@ -149,6 +175,9 @@ function seam.derive(raster, plan, source_surfaces, snapshot, classify)
                     return changed('source snapshot differs from plan expectation',pos)
                 end
                 local name,param2=old.name,old.param2
+                if expectation.name and start_index and start_index[id] then
+                    name,param2=expectation.name,expectation.param2
+                end
                 if write then
                     -- Seam patches record only the ordinary cobble road.
                     if write.kind=='road' and ((write.name~=nil and write.name~='mcl_core:cobble')
@@ -261,6 +290,7 @@ function seam.check_patch(preserved, access, owner, has_timer)
         return changed('seam inspection is unavailable')
     end
     local seen={}
+    local index=seam.preserved_index(preserved)
     for i,p in ipairs(preserved) do
         if type(p)~='table' or not integer(p.x) or not integer(p.y) or not integer(p.z)
             or math.abs(p.x)>31000 or math.abs(p.y)>31000 or math.abs(p.z)>31000
@@ -276,7 +306,7 @@ function seam.check_patch(preserved, access, owner, has_timer)
         if not ok or type(node)~='table' or node.name=='ignore' then
             return nil,{code='seam_unavailable',reason='seam node could not be read',position=p}
         end
-        if node.name~=p.name or node.param2~=p.param2 then
+        if not seam.matches_node(p,node,index) then
             return changed('seam node is missing or changed',p)
         end
         local mok,metadata=pcall(access.has_metadata,p)
@@ -331,7 +361,9 @@ function seam.check_request(raster, request, terrain, access, has_timer)
             local node=exact[surface.x..':'..y..':'..surface.z]
             if not entry or not node or entry.protected~=false
                 or (node.name=='air' and entry.kind~='air')
-                or (node.name~='air' and entry.material~=node.name) then
+                or (node.name~='air' and entry.material~=node.name
+                    and not (entry.kind=='natural' and seam.matches_node(node,
+                        {name=entry.material,param2=entry.node_param2 or 0},exact))) then
                 return changed('surveyed seam band differs from exact world',surface)
             end
         end

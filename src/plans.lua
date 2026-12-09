@@ -250,7 +250,8 @@ function plans.compose(terrain, route, config)
             end
             local exact=preserved[p.x..':'..y..':'..p.z]
             if exact and not (entry.kind=='air' and exact.name=='air'
-                or entry.kind=='natural' and entry.material==exact.name) then
+                or entry.kind=='natural' and (entry.material==exact.name or seam.matches_node(exact,
+                    {name=entry.material,param2=entry.node_param2 or 0},preserved))) then
                 return fail('seam_changed','survey and exact seam node differ',{x=p.x,y=y,z=p.z})
             end
             if not exact then expect(p,y,entry) end
