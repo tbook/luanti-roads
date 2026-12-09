@@ -299,7 +299,9 @@ function commands.growth_summary(s,auto)
         end
         lines[#lines+1]=string.format("Attempt on %s from revision %s: %s%s%s; %d chunks, %d expansions.",
             tostring(a.segment_id),tostring(a.from_revision),tostring(a.outcome),a.result and (" ("..tostring(a.result)..")") or "",
-            #targets>0 and ("; "..table.concat(targets,"; ")) or "",a.chunks or 0,a.expansions or 0)
+            (#targets>0 and ("; "..table.concat(targets,"; ")) or "")
+                ..(a.reason and ("; "..tostring(a.code or "failure")..": "..tostring(a.reason)) or ""),
+            a.chunks or 0,a.expansions or 0)
     end
     local b=type(s.budgets)=="table" and s.budgets or {}
     lines[#lines+1]=string.format("Limits per cycle: %s chunks (%s for destinations, %s reserved for fallback), %s expansions (%s per destination attempt, %s reserved for fallback), %s attempts%s.",

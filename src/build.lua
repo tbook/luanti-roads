@@ -4,6 +4,25 @@ local build={}
 local seam,raster
 function build.set_seam_dependencies(s,r) seam,raster=s,r end
 local function fail(code,reason) return {code=code,reason=reason} end
+local function diagnostic_value(value)
+    if value==nil then return 'unknown' end
+    if type(value)=='boolean' or type(value)=='number' then return tostring(value) end
+    if type(value)~='string' then return 'unreadable' end
+    value=value:gsub('[^%w_:%-%.]','?')
+    if #value>64 then value=value:sub(1,61)..'...' end
+    return value
+end
+local function stale_detail(p,node,entry,meta,protected)
+    local expected='expected kind='..diagnostic_value(p.kind)..' material='..diagnostic_value(p.material)
+        ..' node_param2='..diagnostic_value(p.node_param2)..' protected='..diagnostic_value(p.protected)
+    local actual='actual name='..diagnostic_value(node and node.name)
+        ..' param2='..diagnostic_value(node and node.param2)
+        ..' classification='..diagnostic_value(entry and entry.kind)
+        ..' material='..diagnostic_value(entry and entry.material)
+        ..' node_param2='..diagnostic_value(entry and entry.node_param2)
+        ..' metadata='..diagnostic_value(meta)..' protected='..diagnostic_value(protected)
+    return 'terrain, metadata, or protection changed at '..p.x..','..p.y..','..p.z..'; '..expected..'; '..actual
+end
 local function equal(a,b)
     if type(a)~=type(b) then return false end
     if type(a)~='table' then return a==b end
@@ -397,7 +416,7 @@ function build.new(plan,ops,done)
             if (not melted_snow and not grass_changed
                 and (entry.kind~=p.kind or entry.material~=p.material
                     or (p.node_param2~=nil and entry.node_param2~=p.node_param2))) or protected~=p.protected then
-                return finish(fail('stale_plan','terrain, metadata, or protection changed at '..p.x..','..p.y..','..p.z))
+                return finish(fail('stale_plan',stale_detail(p,node,entry,meta,protected)))
             end
             end
         end

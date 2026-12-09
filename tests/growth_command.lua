@@ -231,6 +231,27 @@ test('a road that stopped with a scripted error reports the blocked reason and r
     assert(h.road(road_id).state == 'open' and h.road(road_id).revision == 2)
 end)
 
+test('attempt-level construction diagnostics remain visible after retry clears the stop', function()
+    local h = harness()
+    local cmds = commands_for(h)
+    local road_id = h.adopted()
+    h.build_script = function(_, done)
+        h.after(0, function() done({code = 'stale_plan', reason = 'expected kind=natural; actual name=mcl_core:water_source'}, {writes = 0}) end)
+        return {cancel = function() end}
+    end
+    assert(run(cmds, 'extend '..road_id))
+    h.run_until(function() return h.growth.active == nil end)
+    local ok, msg = run(cmds, 'status '..road_id)
+    assert(ok and msg:find('stale_plan: expected kind=natural; actual name=mcl_core:water_source', 1, true), msg)
+    h.build_script = nil
+    ok, msg = run(cmds, 'retry '..road_id)
+    assert(ok and msg:find('Retry started', 1, true), msg)
+    h.run_until(function() return h.growth.active == nil end)
+    ok, msg = run(cmds, 'status '..road_id)
+    assert(ok and not msg:find('Stop: stale_plan', 1, true), msg)
+    assert(msg:find('stale_plan: expected kind=natural; actual name=mcl_core:water_source', 1, true), msg)
+end)
+
 test('inspect shows at most four mismatched nodes and says when nothing was loaded', function()
     local h = harness()
     local cmds = commands_for(h)
