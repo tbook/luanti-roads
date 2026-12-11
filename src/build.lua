@@ -413,7 +413,9 @@ function build.new(plan,ops,done)
                 and entry.kind=='air' and clears[p.x..':'..p.y..':'..p.z]
             local grass_changed=p.kind=='natural' and entry.kind=='natural'
                 and p.material=='mcl_core:dirt_with_grass_snow' and entry.material=='mcl_core:dirt_with_grass'
-            if (not melted_snow and not grass_changed
+            local grass_decayed=p.kind=='natural' and entry.kind=='natural'
+                and p.material=='mcl_core:dirt_with_grass' and entry.material=='mcl_core:dirt'
+            if (not melted_snow and not grass_changed and not grass_decayed
                 and (entry.kind~=p.kind or entry.material~=p.material
                     or (p.node_param2~=nil and entry.node_param2~=p.node_param2))) or protected~=p.protected then
                 return finish(fail('stale_plan',stale_detail(p,node,entry,meta,protected)))

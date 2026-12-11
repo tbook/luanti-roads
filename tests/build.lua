@@ -87,6 +87,30 @@ local reverse,_,performed=scenario(function(plan,ops)
         or p.y==0 and 'mcl_core:dirt' or 'air'} end
 end)
 assert(reverse.code=='stale_plan' and #performed==0)
+-- Grass can decay to dirt while a route is being built. Keep all of the
+-- ordinary metadata, protection, and timer checks around this allowance.
+local function decay_scenario(change)
+    return scenario(function(plan,ops,w)
+        plan.expectations[2].material='mcl_core:dirt_with_grass'
+        ops.access.get_node=function(p)
+            return {name=p.y==-1 and 'mcl_core:stone' or p.y==0 and 'mcl_core:dirt' or 'air'}
+        end
+        if change then change(plan,ops,w) end
+    end)
+end
+local decayed,_,decayed_writes=decay_scenario()
+assert(decayed=='success' and #decayed_writes==2)
+for _,change in ipairs({
+    function(_,ops) ops.access.has_metadata=function(p) return p.y==0 end end,
+    function(_,ops) ops.access.is_protected=function(p) return p.y==0 end end,
+    function(_,ops) ops.has_timer=function(p) return p.y==0 end end,
+    function(_,ops) ops.access.get_node=function(p)
+        return {name=p.y==-1 and 'mcl_core:stone' or p.y==0 and 'mcl_core:coarse_dirt' or 'air'}
+    end end,
+}) do
+    local stale,_,no_writes=decay_scenario(change)
+    assert(stale.code=='stale_plan' and #no_writes==0)
+end
 local diagnostic,_,diagnostic_writes=scenario(function(_,ops)
     ops.access.get_node=function(p)
         return {name=p.y==-1 and 'mcl_core:stone' or p.y==0 and 'mcl_core:water_source' or 'air',param2=7}
