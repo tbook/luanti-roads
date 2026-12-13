@@ -42,9 +42,11 @@ local function compatible(a,ca,b,cb,dx,dz)
 end
 
 -- Input: dense array of unique integer {x,y,z,locked?} columns. Locked
--- columns remain full blocks. Returns a deterministic array of node layouts,
--- or nil and a reason. A bounded greedy choice can fail even if a solution
--- exists, so failure must never be interpreted as proof of impossibility.
+-- columns remain full blocks. A locked column with name and param2 is instead
+-- fixed to that single candidate shape (slab or stair). Returns a deterministic
+-- array of node layouts, or nil and a reason. A bounded greedy choice can fail
+-- even if a solution exists, so failure must never be interpreted as proof of
+-- impossibility.
 function shapes.layout(columns)
     if type(columns)~='table' or #columns>50000 then return nil,'invalid or oversized surface' end
     local count=0
@@ -56,11 +58,19 @@ function shapes.layout(columns)
     local list,map={},{}
     for _,p in ipairs(columns) do
         if type(p)~='table' or not integer(p.x) or not integer(p.y) or not integer(p.z)
-            or (p.locked~=nil and type(p.locked)~='boolean') then return nil,'invalid surface column' end
+            or (p.locked~=nil and type(p.locked)~='boolean')
+            or (p.name~=nil and (p.locked~=true or type(p.name)~='string' or not integer(p.param2))) then return nil,'invalid surface column' end
         local id=key(p.x,p.z)
         if map[id] then return nil,'duplicate surface column' end
         local q={x=p.x,y=p.y,z=p.z,locked=p.locked,domain={}}
-        for i=1,p.locked and 1 or #candidates do q.domain[i]=true end
+        if p.name~=nil then
+            for i,c in ipairs(candidates) do
+                if c.name==p.name and c.param2==p.param2 then q.domain[i]=true end
+            end
+            if not next(q.domain) then return nil,'no candidate for fixed shape' end
+        else
+            for i=1,p.locked and 1 or #candidates do q.domain[i]=true end
+        end
         list[#list+1]=q; map[id]=q
     end
     table.sort(list,function(a,b) return a.x<b.x or (a.x==b.x and a.z<b.z) end)
