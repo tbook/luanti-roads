@@ -60,22 +60,36 @@ assert(not seam.derive(raster,plan,columns,snapshot,source_classify)); snapshot[
 local name=snapshot[1].name; snapshot[1].name='mcl_core:dirt'
 assert(not seam.derive(raster,plan,columns,snapshot,source_classify)); snapshot[1].name=name
 plan.headings[2]=1; assert(not seam.derive(raster,plan,columns,snapshot,source_classify)); plan.headings[2]=0
--- A shaped road write inside the tail is rejected; explicit cobble is recorded as cobble.
+-- Allowlisted shaped road writes are recorded as written; anything else is rejected.
 local road=plan.writes[1]
 assert(road.kind=='road' and road.y==0)
-for _,shape in ipairs({{name='mcl_stairs:stair_cobble'},{name='mcl_stairs:slab_cobble'},{name='mcl_core:cobble',param2=1},{param2=2}}) do
-    road.name=shape.name; road.param2=shape.param2
+local function recorded(d)
+    for _,v in ipairs(d.preserved) do if v.x==road.x and v.y==0 and v.z==road.z then return v end end
+end
+for _,shape in ipairs({{'mcl_stairs:stair_cobble',3},{'mcl_stairs:slab_cobble',0},{'mcl_stairs:stair_cobble',0},
+    {'mcl_core:cobble',0}}) do
+    road.name=shape[1]; road.param2=shape[2]
+    local d=assert(seam.derive(raster,plan,columns,snapshot,source_classify))
+    local found=recorded(d)
+    assert(found.name==shape[1] and found.param2==shape[2])
+    assert(seam.validate(raster,d))
+end
+for _,shape in ipairs({{'mcl_stairs:stair_cobble',4},{'mcl_stairs:slab_cobble_top',0},{'mcl_stairs:slab_cobble',1},
+    {'mcl_core:cobble',1},{'mcl_core:stone',0},{nil,2}}) do
+    road.name=shape[1]; road.param2=shape[2]
     local rejected,why=seam.derive(raster,plan,columns,snapshot,source_classify)
     assert(not rejected and why.code=='seam_changed')
 end
-road.name='mcl_core:cobble'; road.param2=0
-local explicit=assert(seam.derive(raster,plan,columns,snapshot,source_classify))
-local found
-for _,v in ipairs(explicit.preserved) do if v.x==road.x and v.y==0 and v.z==road.z then found=v end end
-assert(found and found.name=='mcl_core:cobble' and found.param2==0)
 road.name=nil; road.param2=nil
-assert(seam.derive(raster,plan,columns,snapshot,source_classify))
-print('ok - shaped road writes rejected inside seam tail')
+local plain=assert(seam.derive(raster,plan,columns,snapshot,source_classify))
+assert(recorded(plain).name=='mcl_core:cobble' and recorded(plain).param2==0)
+-- validate rejects a non-road node at a surface y.
+recorded(plain).name='mcl_core:stone'
+local bad,why=seam.validate(raster,plain)
+assert(not bad and why.code=='seam_changed')
+recorded(plain).name='mcl_core:cobble'
+assert(seam.validate(raster,plain))
+print('ok - shaped road writes recorded inside seam tail')
 local first=columns[1]
 for y=-510,-2 do
     plan.expectations[#plan.expectations+1]={x=first.x,y=y,z=first.z,kind='natural',material='mcl_core:stone',protected=false}
@@ -85,5 +99,45 @@ end
 local oversized,limit=seam.derive(raster,plan,columns,snapshot,source_classify)
 assert(not oversized and limit.limit==512 and limit.observed==513)
 for y=-510,-2 do table.remove(plan.expectations); table.remove(snapshot) end
-table.remove(snapshot,1); assert(not seam.derive(raster,plan,columns,snapshot,source_classify))
+local first_node=table.remove(snapshot,1); assert(not seam.derive(raster,plan,columns,snapshot,source_classify))
+table.insert(snapshot,1,first_node)
 print('ok - derive exact source seam')
+
+-- check_request: an exact slab surface over a survey "structure" column.
+do
+    seam.set_classify(source_classify)
+    local function request(patch)
+        return {provenance={start={origin='growth_seam'}},start_seam=patch,start_heading=patch.heading,
+            start=patch.endpoint}
+    end
+    local function setup(name,param2)
+        local patch=assert(seam.derive(raster,plan,columns,snapshot,source_classify))
+        local nodes={}
+        for _,v in ipairs(patch.preserved) do
+            if v.y==0 then v.name=name; v.param2=param2 end
+            nodes[v.x..':'..v.y..':'..v.z]=v
+        end
+        local acc={get_node=function(p) local v=nodes[p.x..':'..p.y..':'..p.z]; return {name=v.name,param2=v.param2} end,
+            has_metadata=function() return false end,is_protected=function() return false end}
+        local terrain={owner='alice',get_column=function()
+            return {status='ok',ground_y=0,band={[-1]={kind='natural',material='mcl_core:stone',protected=false},
+                [0]={kind='obstacle',material=name,protected=false},
+                [1]={kind='air',protected=false},[2]={kind='air',protected=false},[3]={kind='air',protected=false}}}
+        end}
+        return patch,acc,terrain
+    end
+    local patch,acc,terrain=setup('mcl_stairs:slab_cobble',0)
+    local ok,err,overlay=seam.check_request(raster,request(patch),terrain,acc,function() return false end)
+    assert(ok,err and err.reason)
+    local col=overlay.get_column(patch.surfaces[1].x,patch.surfaces[1].z)
+    assert(col.status=='ok' and col.ground_y==0 and col.material=='mcl_stairs:slab_cobble')
+    assert(col.band[0].kind=='natural' and col.band[0].material=='mcl_stairs:slab_cobble' and col.band[0].protected==false)
+    assert(col.band[1].kind=='air' and col.band[3].kind=='air' and col.band[-1].material=='mcl_core:stone')
+    patch,acc,terrain=setup('mcl_core:stone',0)
+    ok,err=seam.check_request(raster,request(patch),terrain,acc,function() return false end)
+    assert(not ok and err.code=='seam_changed')
+    patch,acc,terrain=setup('mcl_stairs:slab_cobble_top',0)
+    ok,err=seam.check_request(raster,request(patch),terrain,acc,function() return false end)
+    assert(not ok and err.code=='seam_changed')
+end
+print('ok - seam request overlays an exact shaped surface')

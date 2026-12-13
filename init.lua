@@ -37,6 +37,7 @@ assert(planner.set_edges(edges))
 assert(plans.set_dependencies(raster,edges))
 planner.set_seam_dependencies(seam,raster)
 plans.set_seam_dependency(seam)
+seam.set_classify(surface.classify)
 plans.set_shapes_dependency(road_shapes)
 build.set_seam_dependencies(seam,raster)
 
