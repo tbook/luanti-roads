@@ -172,4 +172,62 @@ test("VoxeLibre biome surface materials are natural and retain identity", functi
         assert(surface.classify({name=name},false).kind=="obstacle",name)
     end
 end)
+test("seasons grass, tall grass, leaves and dormant flowers classify as the nodes they replace", function()
+    local same = {
+        {"seasons:dirt_with_grass_spring", "natural", "mcl_core:dirt_with_grass"},
+        {"seasons:dirt_with_grass_winter", "natural", "mcl_core:dirt_with_grass"},
+        {"seasons:tallgrass_spring", "replaceable", "mcl_flowers:tallgrass"},
+        {"seasons:tallgrass_winter", "replaceable", "mcl_flowers:tallgrass"},
+        {"seasons:oak_leaves_spring", "replaceable", "mcl_core:leaves"},
+        {"seasons:oak_leaves_fall_red", "replaceable", "mcl_core:leaves"},
+        {"seasons:oak_leaves_fall_yellow", "replaceable", "mcl_core:leaves"},
+        {"seasons:oak_leaves_winter", "replaceable", "mcl_core:leaves"},
+        {"seasons:oak_leaves_winter_orphan", "replaceable", "mcl_core:leaves_orphan"},
+        {"seasons:dark_oak_leaves_winter", "replaceable", "mcl_core:darkleaves"},
+        {"seasons:dark_oak_leaves_fall_red_orphan", "replaceable", "mcl_core:darkleaves_orphan"},
+        {"seasons:birch_leaves_fall", "replaceable", "mcl_core:birchleaves"},
+        {"seasons:birch_leaves_winter_orphan", "replaceable", "mcl_core:birchleaves_orphan"},
+        {"seasons:spruce_leaves_winter", "replaceable", "mcl_core:spruceleaves"},
+        {"seasons:mcl_flowers_poppy_dormant", "replaceable", "mcl_flowers:poppy"},
+        {"seasons:mcl_flowers_fern_dormant", "replaceable", "mcl_flowers:fern"},
+    }
+    for _, c in ipairs(same) do
+        local entry = surface.classify({name=c[1]}, false)
+        assert(entry.kind == c[2] and entry.material == c[3], c[1])
+        assert(surface.classify({name=c[1]}, true).kind == "obstacle", c[1] .. " with metadata")
+    end
+end)
+test("sweet berry stages classify as one replaceable plant", function()
+    for stage = 0, 3 do
+        local name = "mcl_farming:sweet_berry_bush_" .. stage
+        local entry = surface.classify({name=name}, false)
+        assert(entry.kind == "replaceable" and entry.material == "mcl_farming:sweet_berry_bush_0", name)
+        assert(surface.classify({name=name}, true).kind == "obstacle", name .. " with metadata")
+    end
+    assert(surface.classify({name="mcl_farming:sweet_berry_bush_4"}, false).kind == "obstacle")
+end)
+test("unlisted seasonal and excluded plants stay obstacles", function()
+    for _, name in ipairs({"seasons:double_grass_winter", "seasons:double_grass_top_winter",
+        "seasons:dirt_with_grass_summer", "seasons:mcl_flowers_wither_rose_dormant",
+        "mcl_flowers:double_grass", "mcl_flowers:waterlily", "mcl_core:birchsapling"}) do
+        assert(surface.classify({name=name}, false).kind == "obstacle", name)
+    end
+end)
+test("seasonal and berry variants plan like their base nodes and keep metadata and protection", function()
+    reset(); set(0,0,"seasons:dirt_with_grass_winter"); set(0,1,"seasons:tallgrass_winter")
+    set(1,1,"mcl_farming:sweet_berry_bush_3"); set(2,1,"seasons:mcl_flowers_poppy_dormant")
+    set(3,1,"seasons:tallgrass_spring"); metadata["3:1:0"]=true
+    set(4,1,"mcl_farming:sweet_berry_bush_1"); protection["4:1:0"]=true
+    local s = snap()
+    local grass = s.get_column(0,0)
+    assert(grass.status == "ok" and grass.material == "mcl_core:dirt_with_grass")
+    assert(grass.fill_material == "mcl_core:dirt_with_grass" and grass.band[0].kind == "natural")
+    assert(grass.band[1].kind == "replaceable" and grass.band[1].material == "mcl_flowers:tallgrass")
+    assert(s.get_column(1,0).band[1].material == "mcl_farming:sweet_berry_bush_0")
+    assert(s.get_column(2,0).band[1].material == "mcl_flowers:poppy")
+    assert(s.get_column(3,0).status == "structure")
+    local guarded = s.get_column(4,0)
+    assert(guarded.status == "ok" and guarded.band[1].kind == "replaceable" and guarded.band[1].protected)
+    assert(surface.endpoints(s, {x=0,y=.5,z=0}, {x=5,y=.5,z=0}))
+end)
 print("ok - " .. count .. " surface inspection tests")
