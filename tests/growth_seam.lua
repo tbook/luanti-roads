@@ -250,3 +250,52 @@ job,e=build.new(lastplan,{classify=classify,after=function() end},function() end
 assert(not job and e.code=='build_failed')
 road.name=nil; road.param2=nil
 print('ok - growth seam planner, composition, and builder')
+
+-- Version 3 seam roads: an exact preserved seam node may be an allowlisted shaped
+-- road. Other names, and stair param2 above 3, are rejected before any write.
+do
+    local function clone(t)
+        if type(t)~='table' then return t end
+        local r={}
+        for k,v in pairs(t) do r[k]=clone(v) end
+        return r
+    end
+    local function seam_road(name,param2)
+        local plan=clone(lastplan)
+        local node
+        for _,q in ipairs(plan.request.start_seam.preserved) do
+            if q.x==8 and q.y==0 and q.z==0 then node=q end
+        end
+        assert(node and node.name=='mcl_core:cobble')
+        local expectation
+        for _,x in ipairs(plan.expectations) do
+            if x.x==8 and x.y==0 and x.z==0 then expectation=x end
+        end
+        assert(expectation and expectation.name=='mcl_core:cobble')
+        node.name=name; node.param2=param2
+        expectation.name=name; expectation.param2=param2
+        local queue,writes={},0
+        local ops={after=function(_,f) queue[#queue+1]=f end,load=function() end,now=function() return 0 end,
+            access={get_node=function(pos)
+                if pos.x==8 and pos.y==0 and pos.z==0 then return {name=name,param2=param2} end
+                return access.get_node(pos)
+            end,has_metadata=access.has_metadata,is_protected=access.is_protected},
+            has_timer=timer,classify=classify,write=function() writes=writes+1 end}
+        local outcome
+        local job,err=build.new(plan,ops,function(e) outcome=e or 'ok' end)
+        if not job then return err.code,writes end
+        while #queue>0 do table.remove(queue,1)() end
+        return outcome,writes
+    end
+    for _,case in ipairs({{'mcl_core:cobble',0},{'mcl_stairs:slab_cobble',0},
+        {'mcl_stairs:stair_cobble',0},{'mcl_stairs:stair_cobble',3}}) do
+        local outcome,writes=seam_road(case[1],case[2])
+        assert(outcome=='ok' and writes>0, case[1]..' '..tostring(outcome))
+    end
+    for _,case in ipairs({{'mcl_stairs:stair_cobble',4},{'mcl_stairs:stair_cobble',-1},
+        {'mcl_stairs:slab_cobble_top',0},{'mcl_stairs:stair_cobble_top',0},{'mcl_core:stone',0}}) do
+        local code,writes=seam_road(case[1],case[2])
+        assert(code=='build_failed' and writes==0, case[1]..' '..tostring(case[2]))
+    end
+end
+print('ok - version 3 shaped seam road acceptance and rejection')

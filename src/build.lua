@@ -231,10 +231,15 @@ function build.new(plan,ops,done)
         if not build.validate_surface_steps(route_surfaces) then
             return nil,fail('build_failed','adjacent growth surfaces exceed one node')
         end
+        local preserved_nodes={}
+        for _,q in ipairs(patch.preserved) do preserved_nodes[key(q)]=q end
         for _,p in pairs(route_surfaces) do
             local road,write=state(p,p.y)
+            -- An exact preserved seam node may be an allowlisted shaped road; it is never written.
+            local q=preserved_nodes[key(p)]
+            local shaped_seam=q~=nil and write_shape_ok({kind='road',name=q.name,param2=q.param2})
             if not road or not ((road.kind=='natural' and road.material=='mcl_core:cobble' and not write)
-                or (write and write.kind=='road')) then
+                or (write and write.kind=='road') or shaped_seam) then
                 return nil,fail('build_failed','missing road expectation or required write')
             end
             for y=p.y+1,p.y+3 do
@@ -299,7 +304,8 @@ function build.new(plan,ops,done)
             local function at(y) return nodes[p.x..':'..y..':'..p.z] end
             local road,support=at(p.y),at(p.y-1)
             local classified=support and ops.classify({name=support.name,param2=support.param2},false)
-            if not road or road.name~='mcl_core:cobble' or not classified or classified.kind~='natural' then
+            if not road or (road.name~='mcl_core:cobble' and not write_shape_ok({kind='road',name=road.name,param2=road.param2}))
+                or not classified or classified.kind~='natural' then
                 return nil,fail('build_failed','seam road or support requires construction')
             end
             for y=p.y+1,p.y+3 do
