@@ -413,3 +413,29 @@ local grass_timer,_,grass_none=grass_scenario('seasons:dirt_with_grass_winter','
     function(_,ops) ops.has_timer=function(p) return p.y==0 end end)
 assert(grass_timer.code=='stale_plan' and #grass_none==0)
 print('ok - seasons and sweet berry plants build, swap and stay guarded')
+
+-- Seasons leaf swaps keep param2 (seasons leaf_update.lua swap_node), so a swap
+-- with the same param2 is not stale. A different param2 is still stale.
+local function leaf_param2_scenario(planned,planned_p2,world,world_p2)
+    local entry=surface.classify({name=planned,param2=planned_p2},false)
+    return scenario(function(plan,ops)
+        plan.expectations[3]={x=0,y=1,z=0,kind='replaceable',material=entry.material,
+            node_param2=entry.node_param2,protected=false}
+        local base=ops.access.get_node
+        ops.access.get_node=function(p)
+            if p.y==1 then return {name=world,param2=world_p2} end
+            return base(p)
+        end
+    end)
+end
+for _,pair in ipairs({
+    {'mcl_core:leaves','seasons:oak_leaves_winter'},
+    {'seasons:oak_leaves_fall_red','mcl_core:leaves'},
+    {'mcl_core:birchleaves_orphan','seasons:birch_leaves_winter_orphan'},
+}) do
+    local result,_,performed=leaf_param2_scenario(pair[1],5,pair[2],5)
+    assert(result=='success' and #performed==2,pair[1]..' to '..pair[2])
+    local stale,_,none=leaf_param2_scenario(pair[1],5,pair[2],6)
+    assert(stale.code=='stale_plan' and #none==0,pair[1]..' with changed param2')
+end
+print('ok - seasons leaf swaps keep param2 and stay guarded')

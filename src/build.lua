@@ -401,8 +401,10 @@ function build.new(plan,ops,done)
             end
             local protected=ops.access.is_protected(p,plan.owner)
             if p.name ~= nil then
+                local same_name=node and (node.name==p.name
+                    or seam~=nil and seam.canonical(node.name)==seam.canonical(p.name))
                 if (plan.version~=2 and plan.version~=3) or not node
-                    or (not (node.name==p.name and node.param2==p.param2)
+                    or (not (same_name and node.param2==p.param2)
                         and not (seam_index and seam_index[p.x..':'..p.y..':'..p.z]
                             and seam.matches_node(p,node,seam_index))) or meta~=p.has_metadata
                     or protected~=p.protected then

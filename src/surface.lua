@@ -112,6 +112,9 @@ function surface.classify(node, metadata)
         node_param2=tree_nodes[node.name] and (node.param2 or 0) or nil}
 end
 
+-- Name used to compare a world node with a surveyed or planned material.
+function surface.canonical(name) return same_as[name] or name end
+
 -- Metadata is rejected even on otherwise recognized natural materials.
 function surface.engine_access(engine)
     return {

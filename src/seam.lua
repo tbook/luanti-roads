@@ -36,11 +36,16 @@ function seam.preserved_index(preserved)
     end
     return index
 end
+-- Seasons swaps compare equal to the node they replace. init.lua supplies
+-- surface.canonical; without it names compare exactly.
+local canonical_name=function(name) return name end
+function seam.set_canonical_name(f) canonical_name=f end
+function seam.canonical(name) return canonical_name(name) end
 function seam.matches_node(p, node, index)
     if type(node)~='table' then return false end
-    if node.name==p.name and node.param2==p.param2 then return true end
+    if seam.canonical(node.name)==seam.canonical(p.name) and node.param2==p.param2 then return true end
     local above=index and index[p.x..':'..(p.y+1)..':'..p.z]
-    return p.name=='mcl_core:dirt_with_grass' and node.name=='mcl_core:dirt'
+    return seam.canonical(p.name)=='mcl_core:dirt_with_grass' and seam.canonical(node.name)=='mcl_core:dirt'
         and node.param2==0 and above~=nil and above.name=='mcl_core:cobble' and above.param2==0
 end
 
@@ -361,7 +366,7 @@ function seam.check_request(raster, request, terrain, access, has_timer)
             local node=exact[surface.x..':'..y..':'..surface.z]
             if not entry or not node or entry.protected~=false
                 or (node.name=='air' and entry.kind~='air')
-                or (node.name~='air' and entry.material~=node.name
+                or (node.name~='air' and entry.material~=seam.canonical(node.name)
                     and not (entry.kind=='natural' and seam.matches_node(node,
                         {name=entry.material,param2=entry.node_param2 or 0},exact))) then
                 return changed('surveyed seam band differs from exact world',surface)
