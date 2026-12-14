@@ -291,14 +291,9 @@ test('shaped roads change only road names and param2, never the write set', func
         end
     end
 end)
-test('shaping keeps the growth tail as full cobble and disabling shapes stamps nothing', function()
+test('disabling shapes or using a non-cobble road stamps nothing', function()
     local t = two_steps()
     local r = cobble_route(t,{x=0,y=0,z=0},{x=24,y=2,z=0})
-    local tailx = r.centerline[#r.centerline-2].x
-    local p = assert(plans.compose(t,r,{road_material='mcl_core:cobble'}))
-    for _,w in ipairs(p.writes) do
-        if w.x >= tailx then assert(w.name == nil and w.param2 == nil) end
-    end
     local off = assert(plans.compose(t,r,{road_material='mcl_core:cobble',shapes=false}))
     for _,w in ipairs(off.writes) do assert(w.name == nil and w.param2 == nil) end
     -- Shaping applies to cobble roads only.
@@ -319,20 +314,19 @@ test('layout failure or error falls back to all full blocks without failing the 
     end
     plans.set_shapes_dependency(shapes)
 end)
-test('a locked tail step is accepted while the unlocked part still shapes', function()
+test('the route tail shapes like the rest of the route', function()
     local t = fixture.rectangle(-4,30,-4,4,0)
     for x=0,30 do for z=-4,4 do t:set_column(x,z,math.floor(x/4)) end end
     local r = cobble_route(t,{x=0,y=0,z=0},{x=16,y=4,z=0})
     local p = assert(plans.compose(t,r,{road_material='mcl_core:cobble'}))
-    local tailx = r.centerline[#r.centerline-2].x
-    local named = 0
+    local xs = {}
     for _,w in ipairs(p.writes) do
         if w.name then
-            named = named + 1
-            assert(w.name == 'mcl_stairs:slab_cobble' and w.param2 == 0 and w.x < tailx)
+            assert(w.name == 'mcl_stairs:slab_cobble' and w.param2 == 0)
+            xs[w.x] = true
         end
     end
-    assert(named == 6, 'both unlocked steps must be slabs, got '..named)
+    assert(xs[10] and xs[14], 'tail steps at x=10 and x=14 must be slabs')
 end)
 test('stair stamping writes each orientation onto unlocked road writes only', function()
     -- Stub layout: every unlocked column becomes a stair facing `facing`; locked

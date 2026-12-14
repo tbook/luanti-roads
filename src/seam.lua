@@ -11,6 +11,16 @@ local function changed(reason, position)
     return nil, {code='seam_changed', reason=reason, position=position}
 end
 
+-- Road nodes a seam may preserve; same allowlist as build.lua's write_shape_ok.
+local shaped_road={['mcl_core:cobble']={[0]=true},['mcl_stairs:slab_cobble']={[0]=true},
+    ['mcl_stairs:stair_cobble']={[0]=true,[1]=true,[2]=true,[3]=true}}
+local function road_node_ok(name,param2)
+    local allowed=type(name)=='string' and shaped_road[name]
+    return allowed and allowed[param2]==true or false
+end
+local classify_node
+function seam.set_classify(f) classify_node=f end
+
 local function key2(p) return p.x..':'..p.z end
 local function key3(p) return p.x..':'..p.y..':'..p.z end
 local function point(p)
@@ -46,7 +56,7 @@ function seam.matches_node(p, node, index)
     if seam.canonical(node.name)==seam.canonical(p.name) and node.param2==p.param2 then return true end
     local above=index and index[p.x..':'..(p.y+1)..':'..p.z]
     return seam.canonical(p.name)=='mcl_core:dirt_with_grass' and seam.canonical(node.name)=='mcl_core:dirt'
-        and node.param2==0 and above~=nil and above.name=='mcl_core:cobble' and above.param2==0
+        and node.param2==0 and above~=nil and road_node_ok(above.name,above.param2)
 end
 
 -- Derive an intended patch from an already validated source plan and a bounded
@@ -184,13 +194,16 @@ function seam.derive(raster, plan, source_surfaces, snapshot, classify)
                     name,param2=expectation.name,expectation.param2
                 end
                 if write then
-                    -- Seam patches record only the ordinary cobble road.
-                    if write.kind=='road' and ((write.name~=nil and write.name~='mcl_core:cobble')
-                        or (write.param2 or 0)~=0) then
-                        return changed('shaped road write inside seam tail',pos)
+                    -- A road write is recorded as written; only allowlisted shapes are accepted.
+                    if write.kind=='road' then
+                        name,param2=write.name or 'mcl_core:cobble',write.param2 or 0
+                        if not road_node_ok(name,param2) then
+                            return changed('unsupported road shape inside seam tail',pos)
+                        end
+                    else
+                        name=write.kind=='air' and 'air' or write.material
+                        param2=0
                     end
-                    name=write.kind=='road' and 'mcl_core:cobble' or write.kind=='air' and 'air' or write.material
-                    param2=0
                 end
                 result.preserved[#result.preserved+1]={x=p.x,y=y,z=p.z,name=name,param2=param2,
                     has_metadata=false,protected=false}
@@ -271,6 +284,9 @@ function seam.validate(raster, patch)
         local min,y=bands[key2(p)],surfaces[key2(p)]
         if not min or p.y<min or p.y>y+3 then return changed('preserved node outside seam band',p) end
         nodes[key3(p)]=true
+        if p.y==y and not road_node_ok(p.name,p.param2) then
+            return changed('seam surface node is not an allowed road node',p)
+        end
     end
     for id,y in pairs(surfaces) do
         local min=bands[id]
@@ -332,6 +348,32 @@ function seam.check_patch(preserved, access, owner, has_timer)
     return true
 end
 
+-- Overlay column for a surface whose exact preserved node is an allowlisted
+-- shaped road: the survey sees such a node as structure, so build the column
+-- from the exact nodes (re-read live by check_patch) instead.
+local function shaped_overlay(start_seam, exact, surface, top_node)
+    if type(classify_node)~='function' then return nil,'seam classification is unavailable' end
+    local band={[0]={kind='natural',material=top_node.name,node_param2=top_node.param2,protected=false}}
+    local min
+    for _,b in ipairs(start_seam.bands) do
+        if b.x==surface.x and b.z==surface.z then min=b.min_y end
+    end
+    for y=surface.y+1,surface.y+3 do
+        if exact[surface.x..':'..y..':'..surface.z].name~='air' then return nil,'seam clearance is not air' end
+        band[y-surface.y]={kind='air',protected=false}
+    end
+    for y=surface.y-1,min,-1 do
+        local node=exact[surface.x..':'..y..':'..surface.z]
+        local ok,entry=pcall(classify_node,{name=node.name,param2=node.param2},false)
+        if not ok or type(entry)~='table' then return nil,'seam node cannot be classified' end
+        local copy={}
+        for k,v in pairs(entry) do copy[k]=v end
+        copy.protected=false
+        band[y-surface.y]=copy
+    end
+    return {status='ok',ground_y=surface.y,material=top_node.name,band=band}
+end
+
 -- Verify the world and surveyed seam columns before allowing v3 geometry.
 -- Durable source authentication is a separate service responsibility.
 function seam.check_request(raster, request, terrain, access, has_timer)
@@ -359,6 +401,12 @@ function seam.check_request(raster, request, terrain, access, has_timer)
             or type(col.band)~='table' then
             return changed('seam surface differs from survey',surface)
         end
+        local top_node=exact[key3(surface)]
+        if top_node and top_node.name~='mcl_core:cobble' and road_node_ok(top_node.name,top_node.param2) then
+            local overlay,why=shaped_overlay(request.start_seam,exact,surface,top_node)
+            if not overlay then return changed(why,surface) end
+            overlays[key2(surface)]=overlay
+        else
         local band={}
         for offset=-3,5 do band[offset]=col.band[surface.y+offset-col.ground_y] end
         for y=surface.y-1,surface.y+3 do
@@ -375,6 +423,7 @@ function seam.check_request(raster, request, terrain, access, has_timer)
         local top=band[0]
         if top.kind~='natural' then return changed('seam road is not natural solid',surface) end
         overlays[key2(surface)]={status='ok',ground_y=surface.y,material=top.material,band=band}
+        end
     end
     local result={}
     for k,v in pairs(terrain) do result[k]=v end

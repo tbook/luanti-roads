@@ -19,30 +19,38 @@ case). Full-block road writes carry no explicit `name` or `param2`, as before.
   `plans.set_shapes_dependency`; `init.lua` sets `shapes=true`). Tests can pass
   `shapes=false` to compare.
 - Only applies when `road_material` is `mcl_core:cobble`.
-- Locked (always full cobble) columns: the raster columns of the last two
-  centerline edges (the growth tail that `seam.derive` reads); every growth
-  seam surface column; every connector transition surface column (start and
-  goal); and any column whose surveyed road-height node is already natural
-  `mcl_core:cobble`.
+- Locked (always full cobble) columns: every connector transition surface
+  column (start and goal) and any column whose surveyed road-height node is
+  already natural `mcl_core:cobble`. The route tail is not locked: it shapes
+  like the rest of the route, and `seam.derive` records the shaped nodes.
+- Growth seam surface columns are locked to their recorded node. A plain
+  cobble seam column is a full block; a slab or stair seam column is passed to
+  the layout as a fixed shape `{locked=true, name=..., param2=...}`, so new
+  columns beside it shape to fit. Seam columns are never written: an exact seam
+  road whose surveyed material equals the exact allowlisted name and param2 is
+  a no-op.
+- A growth seam with a fixed slab or stair also fails composition when shaping
+  is unavailable (`shapes=false`, non-cobble road, or no layout dependency).
 - If the layout returns nil, errors, or fails, every road write is a full
-  block. A failed layout never fails the plan.
+  block and the plan still composes. The exception is a growth seam with a
+  fixed slab or stair: full blocks beside it could leave a step above half a
+  node, so composition fails with `composition_failed` ("no road shape fits the
+  fixed growth seam shapes").
 
 `src/build.lua` accepts allowlisted shaped road writes in plan versions 1 and
 3, and in version 2 (connector routes) outside connector transition columns.
-Version 3 already rejects shaped writes in arrival transition columns, and
-`seam.derive` rejects shaped writes in the growth tail.
+Version 3 rejects shaped writes in arrival transition columns, and
+`seam.derive` records allowlisted shaped nodes in the growth tail.
 
 ## Remaining limits
 
 - **Locked steps.** Two locked columns may differ by one node; they keep full
-  blocks, which is today's behavior. A locked column next to an unlocked one
-  stays constrained by the half-node rule. A locked step can therefore leave
-  the unlocked neighbors with no valid layout (the layout then returns nil and
-  the route falls back to full blocks), but a step between locked columns no
-  longer blocks shaping elsewhere on the route.
-- The growth tail (about eight nodes, the last two edges) is always full
-  cobble.
-- Growth seam overlap columns are always full cobble.
+  blocks. A locked column next to an unlocked one stays constrained by the
+  half-node rule, and a fixed seam slab or stair is a single-candidate column.
+  A route that rises right beside a fixed seam slab (a column at y+1 next to a
+  slab at y) has no compatible shape and fails composition for that route; the
+  greedy layout can also fail a rise one or two columns further away. The
+  planner does not yet avoid such routes during search.
 - Connector transition columns are always full cobble.
 - Only `mcl_core:cobble` roads are shaped.
 - Stairs are not produced by any plan-level fixture: the planner's grade limit

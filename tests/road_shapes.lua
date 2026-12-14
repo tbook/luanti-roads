@@ -68,4 +68,46 @@ for i,p in ipairs(grade) do
     assert(p.x==reordered[i].x and p.y==reordered[i].y and p.z==reordered[i].z
         and p.name==reordered[i].name and p.param2==reordered[i].param2)
 end
+-- A fixed slab (locked with name and param2) yields exactly that shape, and
+-- its unlocked neighbours are shaped to fit it.
+local fixed_slab=layout({{x=0,y=0,z=0},
+    {x=1,y=1,z=0,locked=true,name='mcl_stairs:slab_cobble',param2=0},
+    {x=2,y=1,z=0}})
+assert(at(fixed_slab,1,0).name=='mcl_stairs:slab_cobble' and at(fixed_slab,1,0).param2==0)
+assert(at(fixed_slab,0,0).name=='mcl_core:cobble')
+assert(at(fixed_slab,2,0).name=='mcl_core:cobble')
+
+-- A fixed stair keeps its facing; the neighbour on its high side is forced to
+-- a slab, as in the unlocked ramp above.
+for _,d in ipairs({{1,0,1},{0,1,0},{-1,0,3},{0,-1,2}}) do
+    local fixed_ramp=layout({{x=0,y=0,z=0},
+        {x=d[1],y=1,z=d[2],locked=true,name='mcl_stairs:stair_cobble',param2=d[3]},
+        {x=2*d[1],y=2,z=2*d[2]}})
+    local middle=at(fixed_ramp,d[1],d[2])
+    assert(middle.name=='mcl_stairs:stair_cobble' and middle.param2==d[3])
+    assert(at(fixed_ramp,2*d[1],2*d[2]).name=='mcl_stairs:slab_cobble')
+    assert(at(fixed_ramp,0,0).name=='mcl_core:cobble')
+end
+
+-- A fixed stair whose neighbour cannot fit the half-node rule is rejected.
+local fixed_bad_neighbour,fixed_bad_why=shapes.layout({{x=0,y=0,z=0},
+    {x=1,y=1,z=0,locked=true,name='mcl_stairs:stair_cobble',param2=1},
+    {x=2,y=0,z=0}})
+assert(fixed_bad_neighbour==nil and fixed_bad_why=='no compatible layout found')
+
+-- Fixed shapes that match no candidate are rejected.
+local _,unknown_why=shapes.layout({{x=0,y=0,z=0,locked=true,name='mcl_stairs:stair_cobble',param2=4}})
+assert(unknown_why=='no candidate for fixed shape')
+_,unknown_why=shapes.layout({{x=0,y=0,z=0,locked=true,name='mcl_stairs:slab_cobble',param2=1}})
+assert(unknown_why=='no candidate for fixed shape')
+_,unknown_why=shapes.layout({{x=0,y=0,z=0,locked=true,name='mcl_core:stone',param2=0}})
+assert(unknown_why=='no candidate for fixed shape')
+-- A fixed shape must be locked and carry a string name and integer param2.
+assert(select(2,shapes.layout({{x=0,y=0,z=0,name='mcl_stairs:slab_cobble',param2=0}}))=='invalid surface column')
+assert(select(2,shapes.layout({{x=0,y=0,z=0,locked=true,name='mcl_stairs:slab_cobble'}}))=='invalid surface column')
+
+-- Two adjacent fixed columns are accepted, as two locked full blocks are today.
+local fixed_pair=layout({{x=0,y=0,z=0,locked=true,name='mcl_core:cobble',param2=0},
+    {x=1,y=1,z=0,locked=true,name='mcl_stairs:slab_cobble',param2=0}})
+assert(at(fixed_pair,0,0).name=='mcl_core:cobble' and at(fixed_pair,1,0).name=='mcl_stairs:slab_cobble')
 print('ok - bounded road shape layout')
