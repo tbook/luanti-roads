@@ -2,7 +2,10 @@
 -- Pure composition of a route against the same immutable terrain snapshot.
 local plans = {}
 local raster, edges, seam, shapes
-local dirs = {{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}}
+-- Two-node plants cleared as a pair. Keys are canonical materials (surface.lua).
+local TALL_TOP = {['mcl_flowers:double_fern']='mcl_flowers:double_fern_top',
+    ['mcl_flowers:double_grass']='mcl_flowers:double_grass_top'}
+local dirs ={{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}}
 local function copy(v)
     if type(v) ~= 'table' then return v end
     local result = {}
@@ -257,8 +260,8 @@ function plans.compose(terrain, route, config)
         local last = r+3
         local edge=col.band[r+3-g]
         local beyond=col.band[r+4-g]
-        if edge and edge.kind=='replaceable' and edge.material=='mcl_flowers:double_fern'
-            and beyond and beyond.kind=='replaceable' and beyond.material=='mcl_flowers:double_fern_top' then
+        if edge and edge.kind=='replaceable' and TALL_TOP[edge.material]
+            and beyond and beyond.kind=='replaceable' and beyond.material==TALL_TOP[edge.material] then
             last=r+4
         end
         for y=first,last do
@@ -269,7 +272,7 @@ function plans.compose(terrain, route, config)
             end
             local exact=preserved[p.x..':'..y..':'..p.z]
             if exact and not (entry.kind=='air' and exact.name=='air'
-                or entry.kind=='natural' and (entry.material==exact.name or seam.matches_node(exact,
+                or entry.kind=='natural' and (entry.material==seam.canonical(exact.name) or seam.matches_node(exact,
                     {name=entry.material,param2=entry.node_param2 or 0},preserved))) then
                 return fail('seam_changed','survey and exact seam node differ',{x=p.x,y=y,z=p.z})
             end
@@ -280,7 +283,7 @@ function plans.compose(terrain, route, config)
             elseif r>g and y>g then kind='fill'; material=col.fill_material or col.material end
             local noop=kind=='air' and entry.kind=='air'
                 or kind=='road' and entry.kind=='natural' and entry.material==config.road_material
-                or kind=='road' and exact and entry.kind=='natural' and entry.material==exact.name
+                or kind=='road' and exact and entry.kind=='natural' and entry.material==seam.canonical(exact.name)
                     and (entry.node_param2 or 0)==exact.param2
                 or kind=='fill' and entry.kind=='natural' and entry.material==material
             if exact and kind and not noop then

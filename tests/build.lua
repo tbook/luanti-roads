@@ -347,3 +347,155 @@ do
     assert(r2=='success' and w2[1].node.name=='mcl_stairs:slab_cobble')
 end
 print('ok - shaped road write acceptance and rejection')
+
+-- Replaceable plants: the planned material comes from classify, as the planner
+-- stores it. The world node at y=1 is the raw name read at build time.
+local function plant_scenario(planned,world,change)
+    return scenario(function(plan,ops,w)
+        plan.expectations[3]={x=0,y=1,z=0,kind='replaceable',
+            material=surface.classify({name=planned},false).material,protected=false}
+        local base=ops.access.get_node
+        ops.access.get_node=function(p) if p.y==1 then return {name=world} end return base(p) end
+        if change then change(plan,ops,w) end
+    end)
+end
+for _,name in ipairs({'seasons:tallgrass_spring','seasons:tallgrass_winter','seasons:oak_leaves_spring',
+    'seasons:oak_leaves_fall_red','seasons:oak_leaves_fall_yellow','seasons:oak_leaves_winter',
+    'seasons:oak_leaves_winter_orphan','seasons:dark_oak_leaves_winter','seasons:birch_leaves_fall',
+    'seasons:spruce_leaves_winter','seasons:mcl_flowers_poppy_dormant','seasons:mcl_flowers_fern_dormant',
+    'mcl_flowers:tallgrass','mcl_core:leaves','mcl_farming:sweet_berry_bush_0',
+    'mcl_farming:sweet_berry_bush_3'}) do
+    local result,_,performed=plant_scenario(name,name)
+    assert(result=='success' and #performed==2 and performed[2].node.name=='air',name)
+    for _,change in ipairs({
+        function(_,ops) ops.access.has_metadata=function(p) return p.y==1 end end,
+        function(_,ops) ops.access.is_protected=function(p) return p.y==1 end end,
+        function(_,ops) ops.has_timer=function(p) return p.y==1 end end,
+    }) do
+        local stale,_,none=plant_scenario(name,name,change)
+        assert(stale.code=='stale_plan' and #none==0,name)
+    end
+end
+-- Season swaps and berry growth of the same plant between planning and
+-- construction are not stale; a different plant still is.
+for _,pair in ipairs({
+    {'seasons:tallgrass_winter','mcl_flowers:tallgrass'},
+    {'mcl_flowers:tallgrass','seasons:tallgrass_spring'},
+    {'seasons:oak_leaves_winter','mcl_core:leaves'},
+    {'mcl_core:leaves','seasons:oak_leaves_fall_red'},
+    {'mcl_farming:sweet_berry_bush_0','mcl_farming:sweet_berry_bush_2'},
+    {'seasons:mcl_flowers_poppy_dormant','mcl_flowers:poppy'},
+}) do
+    local result,_,performed=plant_scenario(pair[1],pair[2])
+    assert(result=='success' and #performed==2,pair[1]..' to '..pair[2])
+end
+local other,_,none=plant_scenario('seasons:tallgrass_winter','mcl_flowers:poppy')
+assert(other.code=='stale_plan' and #none==0)
+-- Seasonal grass under the road: a season change is accepted in either direction,
+-- while a timer on the same ground is still stale.
+local function grass_scenario(planned,world,change)
+    return scenario(function(plan,ops,w)
+        plan.expectations[2].material=surface.classify({name=planned},false).material
+        ops.access.get_node=function(p)
+            return {name=p.y==-1 and 'mcl_core:stone' or p.y==0 and world or 'air'}
+        end
+        if change then change(plan,ops,w) end
+    end)
+end
+for _,pair in ipairs({
+    {'seasons:dirt_with_grass_winter','mcl_core:dirt_with_grass'},
+    {'mcl_core:dirt_with_grass','seasons:dirt_with_grass_spring'},
+}) do
+    local result,_,performed=grass_scenario(pair[1],pair[2])
+    assert(result=='success' and #performed==2,pair[1]..' to '..pair[2])
+end
+local grass_timer,_,grass_none=grass_scenario('seasons:dirt_with_grass_winter','seasons:dirt_with_grass_winter',
+    function(_,ops) ops.has_timer=function(p) return p.y==0 end end)
+assert(grass_timer.code=='stale_plan' and #grass_none==0)
+print('ok - seasons and sweet berry plants build, swap and stay guarded')
+
+-- Seasons leaf swaps keep param2 (seasons leaf_update.lua swap_node), so a swap
+-- with the same param2 is not stale. A different param2 is still stale.
+local function leaf_param2_scenario(planned,planned_p2,world,world_p2)
+    local entry=surface.classify({name=planned,param2=planned_p2},false)
+    return scenario(function(plan,ops)
+        plan.expectations[3]={x=0,y=1,z=0,kind='replaceable',material=entry.material,
+            node_param2=entry.node_param2,protected=false}
+        local base=ops.access.get_node
+        ops.access.get_node=function(p)
+            if p.y==1 then return {name=world,param2=world_p2} end
+            return base(p)
+        end
+    end)
+end
+for _,pair in ipairs({
+    {'mcl_core:leaves','seasons:oak_leaves_winter'},
+    {'seasons:oak_leaves_fall_red','mcl_core:leaves'},
+    {'mcl_core:birchleaves_orphan','seasons:birch_leaves_winter_orphan'},
+}) do
+    local result,_,performed=leaf_param2_scenario(pair[1],5,pair[2],5)
+    assert(result=='success' and #performed==2,pair[1]..' to '..pair[2])
+    local stale,_,none=leaf_param2_scenario(pair[1],5,pair[2],6)
+    assert(stale.code=='stale_plan' and #none==0,pair[1]..' with changed param2')
+end
+print('ok - seasons leaf swaps keep param2 and stay guarded')
+
+-- Double plants: each half is a separate expectation. The planned material is
+-- classify's canonical name; the world holds the raw names read at build time.
+local function tall_scenario(planned_bottom,planned_top,world_bottom,world_top,change)
+    local queue,writes={},{}
+    local nodes={['0:0:0']='mcl_core:dirt',['0:1:0']=world_bottom,['0:2:0']=world_top}
+    local plan={version=1,owner='alice',expectations={
+        {x=0,y=0,z=0,kind='natural',material='mcl_core:dirt',protected=false},
+        {x=0,y=1,z=0,kind='replaceable',material=surface.classify({name=planned_bottom},false).material,protected=false},
+        {x=0,y=2,z=0,kind='replaceable',material=surface.classify({name=planned_top},false).material,protected=false}},
+        writes={{x=0,y=0,z=0,kind='road'},{x=0,y=1,z=0,kind='air'},{x=0,y=2,z=0,kind='air'}}}
+    local ops={now=function() return 0 end,after=function(_,fn) queue[#queue+1]=fn end,
+        load=function() end,classify=surface.classify,has_timer=function() return false end,
+        access={get_node=function(p) local name=nodes[p.x..':'..p.y..':'..p.z]; return name and {name=name} end,
+            has_metadata=function() return false end,
+            is_protected=function() return false end},
+        write=function(p,node) writes[#writes+1]={p=p,node=node} end}
+    if change then change(plan,ops,nodes) end
+    local result
+    local job,err=build.new(plan,ops,function(e) result=e or 'success' end)
+    while #queue>0 do table.remove(queue,1)() end
+    return result,writes,job,err
+end
+for _,pair in ipairs({
+    {'mcl_flowers:double_fern','mcl_flowers:double_fern_top'},
+    {'mcl_flowers:double_grass','mcl_flowers:double_grass_top'},
+    {'seasons:double_grass_winter','seasons:double_grass_top_winter'},
+    {'seasons:double_grass_spring','seasons:double_grass_top_spring'},
+}) do
+    local result,writes=tall_scenario(pair[1],pair[2],pair[1],pair[2])
+    assert(result=='success' and #writes==3 and writes[2].node.name=='air' and writes[3].node.name=='air',pair[1])
+    for _,change in ipairs({
+        function(_,ops) ops.access.has_metadata=function(p) return p.y==1 end end,
+        function(_,ops) ops.access.has_metadata=function(p) return p.y==2 end end,
+        function(_,ops) ops.access.is_protected=function(p) return p.y==1 end end,
+        function(_,ops) ops.access.is_protected=function(p) return p.y==2 end end,
+        function(_,ops) ops.has_timer=function(p) return p.y==1 end end,
+        function(_,ops) ops.has_timer=function(p) return p.y==2 end end,
+        function(_,ops,nodes) nodes['0:2:0']=nil end, -- top half missing
+        function(_,_,nodes) nodes['0:2:0']='mcl_flowers:tallgrass' end, -- top half mismatched
+    }) do
+        local stale,performed=tall_scenario(pair[1],pair[2],pair[1],pair[2],change)
+        assert(stale.code=='stale_plan' and #performed==0,pair[1])
+    end
+end
+-- A season change between planning and construction swaps both halves; a
+-- half-changed plant (one swapped, one not) is still the same plant.
+for _,swap in ipairs({
+    {'mcl_flowers:double_grass','mcl_flowers:double_grass_top','seasons:double_grass_winter','seasons:double_grass_top_winter'},
+    {'seasons:double_grass_winter','seasons:double_grass_top_winter','mcl_flowers:double_grass','mcl_flowers:double_grass_top'},
+    {'mcl_flowers:double_grass','mcl_flowers:double_grass_top','seasons:double_grass_winter','mcl_flowers:double_grass_top'},
+}) do
+    local result,writes=tall_scenario(swap[1],swap[2],swap[3],swap[4])
+    assert(result=='success' and #writes==3,swap[3]..' with '..swap[4])
+end
+-- A different double plant in the top half is still stale.
+local other,_,none=tall_scenario('mcl_flowers:double_grass','mcl_flowers:double_grass_top',
+    'mcl_flowers:double_grass','mcl_flowers:double_fern_top')
+assert(other.code=='stale_plan' and #none==0)
+print('ok - double grass and seasonal double plants build, swap and stay guarded')

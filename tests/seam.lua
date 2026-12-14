@@ -103,6 +103,31 @@ local first_node=table.remove(snapshot,1); assert(not seam.derive(raster,plan,co
 table.insert(snapshot,1,first_node)
 print('ok - derive exact source seam')
 
+-- Seasons swaps of a preserved seam node compare equal in both directions;
+-- a different node still fails, and the grass decay tolerance still applies.
+seam.set_canonical_name(dofile('src/surface.lua').canonical)
+local winter={name='seasons:dirt_with_grass_winter',param2=0}
+local summer={name='mcl_core:dirt_with_grass',param2=0}
+assert(seam.matches_node(winter,summer) and seam.matches_node(summer,winter))
+assert(seam.matches_node(winter,{name='seasons:dirt_with_grass_spring',param2=0}))
+assert(not seam.matches_node(winter,{name='mcl_core:stone',param2=0}))
+assert(not seam.matches_node(winter,{name='mcl_core:dirt_with_grass',param2=1}))
+local seasonal_p={x=1,y=2,z=3,name='seasons:oak_leaves_winter',param2=0,has_metadata=false,protected=false}
+local function seasonal_patch(world)
+    local access={get_node=function() return world end,has_metadata=function() return false end,
+        is_protected=function() return false end}
+    return seam.check_patch({seasonal_p},access,'alice',function() return false end)
+end
+assert(seasonal_patch({name='mcl_core:leaves',param2=0}))
+assert(seasonal_patch({name='seasons:oak_leaves_fall_red',param2=0}))
+local rejected,why=seasonal_patch({name='mcl_core:birchleaves',param2=0})
+assert(not rejected and why.code=='seam_changed')
+-- Dirt decay under a seasonal grass seam node keeps its cobble-cap tolerance.
+local decay_p={x=1,y=2,z=3,name='seasons:dirt_with_grass_winter',param2=0}
+local index={['1:3:3']={name='mcl_core:cobble',param2=0}}
+assert(seam.matches_node(decay_p,{name='mcl_core:dirt',param2=0},index))
+assert(not seam.matches_node(decay_p,{name='mcl_core:dirt',param2=0},nil))
+print('ok - seasonal names compare as their base nodes on the seam')
 -- check_request: an exact slab surface over a survey "structure" column.
 do
     seam.set_classify(source_classify)

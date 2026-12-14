@@ -3,6 +3,10 @@
 local surface = {}
 local classes = {}
 local walkable_leaves = {}
+-- Seasons variants and sweet berry growth stages classify as the node they
+-- replace. classify reports the base name as the material, so a season change
+-- or growth between planning and construction does not look like a new node.
+local same_as = {}
 local function allow(kind, names)
     for _, name in ipairs(names) do classes[name] = kind end
 end
@@ -37,6 +41,24 @@ for _, name in ipairs(leaves) do
     trees[#trees+1] = name
     trees[#trees+1] = name .. "_orphan"
 end
+-- Seasons leaf variants (and their _orphan forms) stand in for the base leaves.
+for _, group in ipairs({
+    {base="mcl_core:leaves", names={"oak_leaves_spring", "oak_leaves_fall_red",
+        "oak_leaves_fall_yellow", "oak_leaves_winter"}},
+    {base="mcl_core:darkleaves", names={"dark_oak_leaves_spring", "dark_oak_leaves_fall_red",
+        "dark_oak_leaves_fall_yellow", "dark_oak_leaves_winter"}},
+    {base="mcl_core:birchleaves", names={"birch_leaves_spring", "birch_leaves_fall",
+        "birch_leaves_winter"}},
+    {base="mcl_core:spruceleaves", names={"spruce_leaves_winter"}},
+}) do
+    for _, name in ipairs(group.names) do
+        local variant = "seasons:" .. name
+        same_as[variant] = group.base
+        same_as[variant .. "_orphan"] = group.base .. "_orphan"
+        trees[#trees+1] = variant
+        trees[#trees+1] = variant .. "_orphan"
+    end
+end
 allow("replaceable", trees)
 allow("replaceable", leaves)
 for _, name in ipairs(trees) do walkable_leaves[name] = true end
@@ -50,6 +72,46 @@ allow("replaceable", {"mcl_flowers:tallgrass", "mcl_flowers:fern",
     "mcl_flowers:tulip_white", "mcl_flowers:allium", "mcl_flowers:azure_bluet",
     "mcl_flowers:blue_orchid", "mcl_flowers:lily_of_the_valley", "mcl_flowers:cornflower",
     "mcl_core:vine", "mcl_core:snow", "mcl_mushrooms:mushroom_brown", "mcl_mushrooms:mushroom_red"})
+-- Seasons grass blocks, tall grass, and dormant flower stumps (seasons mod).
+allow("natural", {"seasons:dirt_with_grass_spring", "seasons:dirt_with_grass_winter"})
+same_as["seasons:dirt_with_grass_spring"] = "mcl_core:dirt_with_grass"
+same_as["seasons:dirt_with_grass_winter"] = "mcl_core:dirt_with_grass"
+allow("replaceable", {"seasons:tallgrass_spring", "seasons:tallgrass_winter"})
+same_as["seasons:tallgrass_spring"] = "mcl_flowers:tallgrass"
+same_as["seasons:tallgrass_winter"] = "mcl_flowers:tallgrass"
+-- Dormant stumps exist for each replaceable small flower above. Wither rose is
+-- not replaceable and has no stump here.
+for _, base in ipairs({"mcl_flowers:fern", "mcl_flowers:dandelion", "mcl_flowers:poppy",
+    "mcl_flowers:oxeye_daisy", "mcl_flowers:tulip_orange", "mcl_flowers:tulip_pink",
+    "mcl_flowers:tulip_red", "mcl_flowers:tulip_white", "mcl_flowers:allium",
+    "mcl_flowers:azure_bluet", "mcl_flowers:blue_orchid", "mcl_flowers:lily_of_the_valley",
+    "mcl_flowers:cornflower"}) do
+    local stump = "seasons:" .. (base:gsub(":", "_")) .. "_dormant"
+    allow("replaceable", {stump})
+    same_as[stump] = base
+end
+-- Double grass is a two-node plant cleared like double fern: the bottom and
+-- top halves must both match (see TALL_TOP in planner, edges and builder).
+-- Seasons' double grass variants stand in for the base names.
+allow("replaceable", {"mcl_flowers:double_grass", "mcl_flowers:double_grass_top"})
+for _, name in ipairs({"seasons:double_grass_spring", "seasons:double_grass_winter"}) do
+    allow("replaceable", {name})
+    same_as[name] = "mcl_flowers:double_grass"
+end
+for _, name in ipairs({"seasons:double_grass_top_spring", "seasons:double_grass_top_winter"}) do
+    allow("replaceable", {name})
+    same_as[name] = "mcl_flowers:double_grass_top"
+end
+-- Sweet berry bushes (stages 0-3) are small single-node plants that roads may
+-- clear; growth swaps the stage name, so every stage reports stage 0.
+-- Deliberately not replaceable: saplings (planted by players to grow trees),
+-- other double-tall flowers such as sunflower and lilac (multi-node; only
+-- double fern and double grass have paired handling), waterlily (water
+-- surface), wither rose (harmful), sugar cane and cactus (stacked columns),
+-- and crops.
+local berry = "mcl_farming:sweet_berry_bush_"
+allow("replaceable", {berry .. "0", berry .. "1", berry .. "2", berry .. "3"})
+for stage = 1, 3 do same_as[berry .. stage] = berry .. "0" end
 allow("water", {"mcl_core:water_source", "mcl_core:water_flowing"})
 classes.air = "air"
 
@@ -59,9 +121,12 @@ function surface.classify(node, metadata)
     end
     if metadata then return {kind="obstacle", material=node.name} end
     local kind = classes[node.name] or "obstacle"
-    return {kind=kind, material=kind ~= "air" and node.name or nil,
+    return {kind=kind, material=kind ~= "air" and (same_as[node.name] or node.name) or nil,
         node_param2=tree_nodes[node.name] and (node.param2 or 0) or nil}
 end
+
+-- Name used to compare a world node with a surveyed or planned material.
+function surface.canonical(name) return same_as[name] or name end
 
 -- Metadata is rejected even on otherwise recognized natural materials.
 function surface.engine_access(engine)
