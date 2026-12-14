@@ -2,7 +2,10 @@
 -- Pure composition of a route against the same immutable terrain snapshot.
 local plans = {}
 local raster, edges, seam, shapes
-local dirs = {{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}}
+-- Two-node plants cleared as a pair. Keys are canonical materials (surface.lua).
+local TALL_TOP = {['mcl_flowers:double_fern']='mcl_flowers:double_fern_top',
+    ['mcl_flowers:double_grass']='mcl_flowers:double_grass_top'}
+local dirs ={{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}}
 local function copy(v)
     if type(v) ~= 'table' then return v end
     local result = {}
@@ -244,8 +247,8 @@ function plans.compose(terrain, route, config)
         local last = r+3
         local edge=col.band[r+3-g]
         local beyond=col.band[r+4-g]
-        if edge and edge.kind=='replaceable' and edge.material=='mcl_flowers:double_fern'
-            and beyond and beyond.kind=='replaceable' and beyond.material=='mcl_flowers:double_fern_top' then
+        if edge and edge.kind=='replaceable' and TALL_TOP[edge.material]
+            and beyond and beyond.kind=='replaceable' and beyond.material==TALL_TOP[edge.material] then
             last=r+4
         end
         for y=first,last do

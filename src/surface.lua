@@ -90,12 +90,25 @@ for _, base in ipairs({"mcl_flowers:fern", "mcl_flowers:dandelion", "mcl_flowers
     allow("replaceable", {stump})
     same_as[stump] = base
 end
+-- Double grass is a two-node plant cleared like double fern: the bottom and
+-- top halves must both match (see TALL_TOP in planner, edges and builder).
+-- Seasons' double grass variants stand in for the base names.
+allow("replaceable", {"mcl_flowers:double_grass", "mcl_flowers:double_grass_top"})
+for _, name in ipairs({"seasons:double_grass_spring", "seasons:double_grass_winter"}) do
+    allow("replaceable", {name})
+    same_as[name] = "mcl_flowers:double_grass"
+end
+for _, name in ipairs({"seasons:double_grass_top_spring", "seasons:double_grass_top_winter"}) do
+    allow("replaceable", {name})
+    same_as[name] = "mcl_flowers:double_grass_top"
+end
 -- Sweet berry bushes (stages 0-3) are small single-node plants that roads may
 -- clear; growth swaps the stage name, so every stage reports stage 0.
 -- Deliberately not replaceable: saplings (planted by players to grow trees),
--- double-tall plants such as double grass and tall flowers (multi-node, which
--- needs the paired handling that double fern has), waterlily (water surface),
--- wither rose (harmful), sugar cane and cactus (stacked columns), and crops.
+-- other double-tall flowers such as sunflower and lilac (multi-node; only
+-- double fern and double grass have paired handling), waterlily (water
+-- surface), wither rose (harmful), sugar cane and cactus (stacked columns),
+-- and crops.
 local berry = "mcl_farming:sweet_berry_bush_"
 allow("replaceable", {berry .. "0", berry .. "1", berry .. "2", berry .. "3"})
 for stage = 1, 3 do same_as[berry .. stage] = berry .. "0" end

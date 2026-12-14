@@ -3,6 +3,9 @@
 local edges = {}
 local raster
 
+-- Two-node plants cleared as a pair. Keys are canonical materials (surface.lua).
+local TALL_TOP = {["mcl_flowers:double_fern"] = "mcl_flowers:double_fern_top",
+    ["mcl_flowers:double_grass"] = "mcl_flowers:double_grass_top"}
 local DEFAULTS = {slope = 4, turn = 2, cut = 1, fill = 1}
 local MAX_GRADE = 1 / 4
 local DIRECTIONS = {
@@ -270,7 +273,7 @@ local function check_constraints(terrain, columns, constraints, material)
         local first=r<=g and r-1 or g
         local last=r+3
         local edge=node(col,last)
-        if edge and edge.kind=='replaceable' and edge.material=='mcl_flowers:double_fern' then
+        if edge and edge.kind=='replaceable' and TALL_TOP[edge.material] then
             last=last+1
         end
         for y=first,last do
@@ -402,18 +405,17 @@ local function check_column(column, p, counts, road_material)
         end
         if entry.kind == "natural" then count_cut(counts, p, y) end
     end
-    -- A cut of two nodes can put the bottom half of a double fern at the
+    -- A cut of two nodes can put the bottom half of a double plant at the
     -- far edge of the ordinary three-node headroom. Its top half sits one
     -- node beyond that range, so validate it as part of the same write.
-    local fern_bottom = node(column, r + 3)
-    if fern_bottom and fern_bottom.kind == "replaceable"
-        and fern_bottom.material == "mcl_flowers:double_fern" then
-        local fern_top = node(column, r + 4)
-        if not fern_top then return "unknown", "double fern top sample is missing", p end
-        if fern_top.kind ~= "replaceable" or fern_top.material ~= "mcl_flowers:double_fern_top" then
-            return "clearance", "double fern has no matching top half", p
+    local tall_bottom = node(column, r + 3)
+    if tall_bottom and tall_bottom.kind == "replaceable" and TALL_TOP[tall_bottom.material] then
+        local tall_top = node(column, r + 4)
+        if not tall_top then return "unknown", "double plant top sample is missing", p end
+        if tall_top.kind ~= "replaceable" or tall_top.material ~= TALL_TOP[tall_bottom.material] then
+            return "clearance", "double plant has no matching top half", p
         end
-        local code, reason, pos = check_write(fern_top, {x=p.x,y=r+4,z=p.z})
+        local code, reason, pos = check_write(tall_top, {x=p.x,y=r+4,z=p.z})
         if code then return code, reason, pos end
     end
     return nil

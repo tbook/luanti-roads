@@ -439,3 +439,63 @@ for _,pair in ipairs({
     assert(stale.code=='stale_plan' and #none==0,pair[1]..' with changed param2')
 end
 print('ok - seasons leaf swaps keep param2 and stay guarded')
+
+-- Double plants: each half is a separate expectation. The planned material is
+-- classify's canonical name; the world holds the raw names read at build time.
+local function tall_scenario(planned_bottom,planned_top,world_bottom,world_top,change)
+    local queue,writes={},{}
+    local nodes={['0:0:0']='mcl_core:dirt',['0:1:0']=world_bottom,['0:2:0']=world_top}
+    local plan={version=1,owner='alice',expectations={
+        {x=0,y=0,z=0,kind='natural',material='mcl_core:dirt',protected=false},
+        {x=0,y=1,z=0,kind='replaceable',material=surface.classify({name=planned_bottom},false).material,protected=false},
+        {x=0,y=2,z=0,kind='replaceable',material=surface.classify({name=planned_top},false).material,protected=false}},
+        writes={{x=0,y=0,z=0,kind='road'},{x=0,y=1,z=0,kind='air'},{x=0,y=2,z=0,kind='air'}}}
+    local ops={now=function() return 0 end,after=function(_,fn) queue[#queue+1]=fn end,
+        load=function() end,classify=surface.classify,has_timer=function() return false end,
+        access={get_node=function(p) local name=nodes[p.x..':'..p.y..':'..p.z]; return name and {name=name} end,
+            has_metadata=function() return false end,
+            is_protected=function() return false end},
+        write=function(p,node) writes[#writes+1]={p=p,node=node} end}
+    if change then change(plan,ops,nodes) end
+    local result
+    local job,err=build.new(plan,ops,function(e) result=e or 'success' end)
+    while #queue>0 do table.remove(queue,1)() end
+    return result,writes,job,err
+end
+for _,pair in ipairs({
+    {'mcl_flowers:double_fern','mcl_flowers:double_fern_top'},
+    {'mcl_flowers:double_grass','mcl_flowers:double_grass_top'},
+    {'seasons:double_grass_winter','seasons:double_grass_top_winter'},
+    {'seasons:double_grass_spring','seasons:double_grass_top_spring'},
+}) do
+    local result,writes=tall_scenario(pair[1],pair[2],pair[1],pair[2])
+    assert(result=='success' and #writes==3 and writes[2].node.name=='air' and writes[3].node.name=='air',pair[1])
+    for _,change in ipairs({
+        function(_,ops) ops.access.has_metadata=function(p) return p.y==1 end end,
+        function(_,ops) ops.access.has_metadata=function(p) return p.y==2 end end,
+        function(_,ops) ops.access.is_protected=function(p) return p.y==1 end end,
+        function(_,ops) ops.access.is_protected=function(p) return p.y==2 end end,
+        function(_,ops) ops.has_timer=function(p) return p.y==1 end end,
+        function(_,ops) ops.has_timer=function(p) return p.y==2 end end,
+        function(_,ops,nodes) nodes['0:2:0']=nil end, -- top half missing
+        function(_,_,nodes) nodes['0:2:0']='mcl_flowers:tallgrass' end, -- top half mismatched
+    }) do
+        local stale,performed=tall_scenario(pair[1],pair[2],pair[1],pair[2],change)
+        assert(stale.code=='stale_plan' and #performed==0,pair[1])
+    end
+end
+-- A season change between planning and construction swaps both halves; a
+-- half-changed plant (one swapped, one not) is still the same plant.
+for _,swap in ipairs({
+    {'mcl_flowers:double_grass','mcl_flowers:double_grass_top','seasons:double_grass_winter','seasons:double_grass_top_winter'},
+    {'seasons:double_grass_winter','seasons:double_grass_top_winter','mcl_flowers:double_grass','mcl_flowers:double_grass_top'},
+    {'mcl_flowers:double_grass','mcl_flowers:double_grass_top','seasons:double_grass_winter','mcl_flowers:double_grass_top'},
+}) do
+    local result,writes=tall_scenario(swap[1],swap[2],swap[3],swap[4])
+    assert(result=='success' and #writes==3,swap[3]..' with '..swap[4])
+end
+-- A different double plant in the top half is still stale.
+local other,_,none=tall_scenario('mcl_flowers:double_grass','mcl_flowers:double_grass_top',
+    'mcl_flowers:double_grass','mcl_flowers:double_fern_top')
+assert(other.code=='stale_plan' and #none==0)
+print('ok - double grass and seasonal double plants build, swap and stay guarded')

@@ -207,9 +207,8 @@ test("sweet berry stages classify as one replaceable plant", function()
     assert(surface.classify({name="mcl_farming:sweet_berry_bush_4"}, false).kind == "obstacle")
 end)
 test("unlisted seasonal and excluded plants stay obstacles", function()
-    for _, name in ipairs({"seasons:double_grass_winter", "seasons:double_grass_top_winter",
-        "seasons:dirt_with_grass_summer", "seasons:mcl_flowers_wither_rose_dormant",
-        "mcl_flowers:double_grass", "mcl_flowers:waterlily", "mcl_core:birchsapling"}) do
+    for _, name in ipairs({"seasons:dirt_with_grass_summer", "seasons:mcl_flowers_wither_rose_dormant",
+        "mcl_flowers:sunflower", "mcl_flowers:waterlily", "mcl_core:birchsapling"}) do
         assert(surface.classify({name=name}, false).kind == "obstacle", name)
     end
 end)
@@ -229,5 +228,28 @@ test("seasonal and berry variants plan like their base nodes and keep metadata a
     local guarded = s.get_column(4,0)
     assert(guarded.status == "ok" and guarded.band[1].kind == "replaceable" and guarded.band[1].protected)
     assert(surface.endpoints(s, {x=0,y=.5,z=0}, {x=5,y=.5,z=0}))
+end)
+test("double grass and Seasons variants classify as the paired plant", function()
+    local same = {
+        {"mcl_flowers:double_grass", "mcl_flowers:double_grass"},
+        {"mcl_flowers:double_grass_top", "mcl_flowers:double_grass_top"},
+        {"seasons:double_grass_spring", "mcl_flowers:double_grass"},
+        {"seasons:double_grass_winter", "mcl_flowers:double_grass"},
+        {"seasons:double_grass_top_spring", "mcl_flowers:double_grass_top"},
+        {"seasons:double_grass_top_winter", "mcl_flowers:double_grass_top"},
+    }
+    for _, c in ipairs(same) do
+        local entry = surface.classify({name=c[1]}, false)
+        assert(entry.kind == "replaceable" and entry.material == c[2], c[1])
+        assert(surface.classify({name=c[1]}, true).kind == "obstacle", c[1] .. " with metadata")
+    end
+    reset(); set(0,1,"seasons:double_grass_winter"); set(0,2,"seasons:double_grass_top_winter")
+    protection["0:1:0"] = true
+    local col = snap().get_column(0,0)
+    assert(col.status == "ok" and col.band[1].material == "mcl_flowers:double_grass")
+    assert(col.band[2].material == "mcl_flowers:double_grass_top" and col.band[1].protected)
+    reset(); set(0,1,"mcl_flowers:double_grass"); metadata["0:2:0"] = true
+    set(0,2,"mcl_flowers:double_grass_top")
+    assert(snap().get_column(0,0).status == "structure")
 end)
 print("ok - " .. count .. " surface inspection tests")

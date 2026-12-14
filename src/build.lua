@@ -2,6 +2,9 @@
 -- Load existing mapblocks in small batches, then validate and write without yielding.
 local build={}
 local seam,raster
+-- Two-node plants cleared as a pair. Keys are canonical materials (surface.lua).
+local TALL_TOP={['mcl_flowers:double_fern']='mcl_flowers:double_fern_top',
+    ['mcl_flowers:double_grass']='mcl_flowers:double_grass_top'}
 function build.set_seam_dependencies(s,r) seam,raster=s,r end
 local function fail(code,reason) return {code=code,reason=reason} end
 local function diagnostic_value(value)
@@ -244,11 +247,11 @@ function build.new(plan,ops,done)
                 end
             end
             local bottom=state(p,p.y+3)
-            if bottom and bottom.kind=='replaceable' and bottom.material=='mcl_flowers:double_fern' then
+            if bottom and bottom.kind=='replaceable' and TALL_TOP[bottom.material] then
                 local top,top_write=state(p,p.y+4)
-                if not top or top.kind~='replaceable' or top.material~='mcl_flowers:double_fern_top'
+                if not top or top.kind~='replaceable' or top.material~=TALL_TOP[bottom.material]
                     or not top_write or top_write.kind~='air' then
-                    return nil,fail('build_failed','missing double fern top clearance')
+                    return nil,fail('build_failed','missing double plant top clearance')
                 end
             end
             local supported=false
@@ -278,8 +281,8 @@ function build.new(plan,ops,done)
             local entry=observed[key(p)]
             local bottom=surface and state(p,surface.y+3)
             local fern_top=surface and p.y==surface.y+4 and bottom
-                and bottom.kind=='replaceable' and bottom.material=='mcl_flowers:double_fern'
-                and entry.kind=='replaceable' and entry.material=='mcl_flowers:double_fern_top'
+                and bottom.kind=='replaceable' and TALL_TOP[bottom.material]
+                and entry.kind=='replaceable' and entry.material==TALL_TOP[bottom.material]
             if not surface or p.y<surface.y-1 or (p.y>surface.y+3 and not fern_top)
                 or (p.y==surface.y and p.kind~='road')
                 or (p.y<surface.y and p.kind~='fill')

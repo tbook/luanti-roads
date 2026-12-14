@@ -366,4 +366,63 @@ test('stair stamping writes each orientation onto unlocked road writes only', fu
     plans.set_shapes_dependency(shapes)
 end)
 plans.set_shapes_dependency(nil)
+
+-- Double grass and its Seasons variants are cleared as a pair, like double fern.
+-- Materials come from classify, as a real snapshot would provide them.
+local classify = dofile('src/surface.lua').classify
+local tall_pairs = {
+    {'mcl_flowers:double_fern', 'mcl_flowers:double_fern_top'},
+    {'mcl_flowers:double_grass', 'mcl_flowers:double_grass_top'},
+    {'seasons:double_grass_winter', 'seasons:double_grass_top_winter'},
+    {'seasons:double_grass_spring', 'seasons:double_grass_top_spring'},
+}
+local function tall_entry(name, extra)
+    local entry = {kind='replaceable', material=classify({name=name}, false).material, protected=false}
+    for k, v in pairs(extra or {}) do entry[k] = v end
+    return entry
+end
+test('double grass and Seasons variants are cleared across the planned footprint', function()
+    for _, pair in ipairs(tall_pairs) do
+        local t = fixture.rectangle(-2, 6, -2, 2, 0)
+        t:set_column(2, 1, 2)
+        t:set_node(2, 1, 3, tall_entry(pair[1]))
+        t:set_node(2, 1, 4, tall_entry(pair[2]))
+        t:set_node(2, 0, 1, tall_entry(pair[1]))
+        t:set_node(2, 0, 2, tall_entry(pair[2]))
+        local a, b = {x=0, y=0, z=0}, {x=4, y=0, z=0}
+        local r = route(t, a, b)
+        local p = assert(plans.compose(t, r, {road_material='cobble'}), pair[1])
+        for _, pos in ipairs({{2,1,3},{2,1,4},{2,0,1},{2,0,2}}) do
+            local x, z, y = pos[1], pos[2], pos[3]
+            assert(lookup(p.writes, x, y, z).kind == 'air', pair[1])
+        end
+        local top = t.get_column(2, 1).band[2]
+        top.protected = true
+        local _, err = plans.compose(t, r, {road_material='cobble'})
+        assert(err and err.code == 'composition_failed', pair[1] .. ' protected top')
+        top.protected = false; top.kind = 'obstacle'
+        _, err = plans.compose(t, r, {road_material='cobble'})
+        assert(err and err.code == 'composition_failed', pair[1] .. ' obstacle top')
+    end
+end)
+
+test('double plant edges require a matching, guarded top half', function()
+    for _, pair in ipairs(tall_pairs) do
+        local function evaluate(top)
+            local t = fixture.rectangle(-5, 10, -5, 8, 0)
+            t:set_node(2, 0, 3, tall_entry(pair[1]))
+            t:set_node(2, 0, 4, top)
+            return edges.evaluate(t, {x=0, z=0}, {i=0, j=0}, 0)
+        end
+        assert(evaluate(tall_entry(pair[2])).ok, pair[1])
+        local mismatched = evaluate(tall_entry('mcl_flowers:tallgrass'))
+        assert(not mismatched.ok and mismatched.code == 'clearance', pair[1] .. ' mismatched top')
+        local obstacle = evaluate({kind='obstacle', protected=false})
+        assert(not obstacle.ok and obstacle.code == 'clearance', pair[1] .. ' obstacle top')
+        local protected = evaluate(tall_entry(pair[2], {protected=true}))
+        assert(not protected.ok and protected.code == 'protected', pair[1] .. ' protected top')
+        local unknown = evaluate(tall_entry(pair[2], {protected='unknown'}))
+        assert(not unknown.ok and unknown.code == 'unknown', pair[1] .. ' unknown protection')
+    end
+end)
 print('ok - '..count..' complete-plan tests')
