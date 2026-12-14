@@ -443,8 +443,9 @@ function seam.check_goal_attachment(request)
         if connector~=nil then return changed('a growth goal connector needs a goal attachment') end
         return true,nil,nil
     end
+    local village=a and a.kind=='village' and connector==nil
     if type(a)~='table' or a.version~=1 or not array(a.headings,3) or #a.headings==0
-        or type(connector)~='table' or connector.origin~='published_exit' then
+        or (not village and (type(connector)~='table' or connector.origin~='published_exit')) then
         return changed('invalid goal attachment')
     end
     local set={}

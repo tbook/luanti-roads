@@ -37,6 +37,7 @@ local commands = load('commands')
 local growth_policy = load('growth_policy')
 local connectors, towns_adapter, towns_destinations = load('connectors'), load('towns_adapter'), load('towns_destinations')
 local road_destinations = load('road_destinations')
+local village_adapter, village_destinations = load('village_adapter'), load('village_destinations')
 local growth_scheduler = load('growth_scheduler')
 local growth_registration = load('growth_registration')
 local access = surface.engine_access(core)
@@ -198,6 +199,11 @@ local function services(trap, counters, opts)
     local function compose(terrain, route, config) return plans.compose(terrain, route, config) end
     local function start_build(plan, finished, guard)
         counters.builds = counters.builds + 1
+        if trap.block_village then
+            trap.block_village = false
+            local prior = guard
+            guard = function(p) trap.village.revision=trap.village.revision+1; return prior(p) end
+        end
         local callback = finished
         if trap.build then
             -- The real builder writes the segment, but its completion never reaches the
@@ -270,6 +276,13 @@ local function services(trap, counters, opts)
             load = function(minp, maxp) return core.load_area(minp, maxp) end, has_timer = timer, owner = growth.OWNER})
         providers, attachments, unavailable = joins.providers, joins.attachments, joins.unavailable
         joins_service = joins
+    end
+    if opts.village then
+        local api={version=1,get=function(id) if trap.village and trap.village.id==id then return trap.village end end,
+            nearby=function() return {records=trap.village and {trap.village} or {},truncated=false} end}
+        local villages=village_destinations.new({villages=village_adapter.new(function() return {villages=api} end),
+            access=access,surface=surface,owner=growth.OWNER,load=core.load_area})
+        providers,attachments,unavailable=villages.providers,villages.attachments,villages.unavailable
     end
     local service = check(growth.new({policy = growth_policy, providers = providers, attachments = attachments,
         destination_unavailable = unavailable, towns = adapter, wrap_terrain = towns_adapter.wrap_terrain,
@@ -1099,17 +1112,74 @@ local function walking_one(done, mod_storage)
     end)
 end
 
+local function village_one(done,mod_storage)
+    fill_junction_area()
+    local trap={mod_storage=mod_storage}
+    local s=services(trap,{surveys=0,builds=0},{village=true})
+    local function record(z)
+        return {id='v1:320,0,'..z,revision=1,bell={x=324,y=8,z=z+4},
+            extent={minp={x=305,y=-20,z=z-10},maxp={x=340,y=30,z=z+20}},
+            buildings={{name='belltower',bounds={minp={x=320,y=-20,z=z},maxp={x=328,y=30,z=z+8}}}}}
+    end
+    build_road(s,J.A,function(id)
+        trap.village=record(0)
+        local before=signature(320,328,0,8)
+        cycle(s,id,function()
+            local state=check(s.service:status(id))
+            assert(state.state=='connected' and state.connected.kind=='village',core.serialize(state))
+            assert(signature(320,328,0,8)==before,'village building bounds changed')
+            local claims=s.gstore:claims_of(id,64)
+            assert(#claims>0 and claims[1].state=='held','arrival claim missing')
+            core.log('action','GROWTH_TRIAL_VILLAGE_ARRIVAL '..core.serialize(state.endpoint))
+            local spec={sid='village:blocked',exit='+x:200:60',anchor={x=200,y=0,z=60},direction={x=1,z=0},target={x=248,z=60}}
+            trap.village=nil
+            build_road(s,spec,function(other)
+                trap.village=record(60)
+                local prior=signature(250,340,45,80)
+                trap.block_village=true
+                cycle(s,other,function()
+                    local stopped=check(s.service:status(other))
+                    assert(stopped.state=='stopped' and stopped.stop.code=='stale_destination',core.serialize(stopped))
+                    assert(signature(250,340,45,80)==prior,'blocked arrival wrote nodes')
+                    assert(#s.gstore:claims_of(other,64)==0,'blocked arrival retained a claim')
+                    core.log('action','GROWTH_TRIAL_VILLAGE_BLOCKED zero writes')
+                    trap.village=nil
+                    local blocked_spec={sid='village:obstacle',exit='+x:200:-60',anchor={x=200,y=0,z=-60},direction={x=1,z=0},target={x=248,z=-60}}
+                    build_road(s,blocked_spec,function(obstructed)
+                        trap.village=record(-60)
+                        for x=300,340 do for z=-80,-40 do core.set_node({x=x,y=1,z=z},{name=layout.WALL_NODE}) end end
+                        local building_before=signature(320,328,-60,-52)
+                        cycle(s,obstructed,function()
+                            local road=check(s.gstore:road(obstructed))
+                            local attempt=road.attempts[#road.attempts]
+                            local target=attempt.targets[1]
+                            assert(road.state~='connected' and target and target.outcome and target.reason,core.serialize(road))
+                            assert(signature(320,328,-60,-52)==building_before,'obstructed village building changed')
+                            assert(#s.gstore:claims_of(obstructed,64)==0,'obstructed arrival retained a claim')
+                            core.log('action','GROWTH_TRIAL_VILLAGE_OBSTRUCTED '..target.outcome..' '..target.reason)
+                            done()
+                        end)
+                    end)
+                end)
+            end)
+        end)
+    end)
+end
+
 return function(phase, done, mod_storage)
     local scenario = core.settings:get('roads_trial_scenario')
     local junction = scenario == 'junction'
     local walking = scenario == 'walking'
     local scheduler = scenario == 'scheduler' or walking
-    if junction then a, b = J.a, J.b end
+    local village = scenario == 'village'
+    if junction or village then a, b = J.a, J.b end
     if scheduler then b = {x = 800, y = 31, z = 70}; sched_towns() end
     core.emerge_area(a, b, function(_, _, left)
         if left ~= 0 then return end
         core.after(0, guarded(function()
-            if walking then
+            if village then
+                village_one(done,mod_storage)
+            elseif walking then
                 walking_one(done, mod_storage)
             elseif scheduler then
                 if phase == 1 then sched_one(done, mod_storage) else sched_two(done, mod_storage) end

@@ -28,7 +28,7 @@ local OWNER = "roads:growth"
 -- Errors that prove a builder made no writes. A generic build_failed from the
 -- builder callback is deliberately absent: it can follow the first write.
 local ZERO_WRITE = {stale_plan = true, towns_busy = true, towns_conflict = true, write_budget = true,
-    seam_changed = true}
+    seam_changed = true, village_conflict = true, stale_destination = true}
 local BUDGET = {survey_budget = true, expansion_budget = true}
 
 local function copy(value)
@@ -764,9 +764,15 @@ function growth.new(ops)
         local token = act.token
         act.builder_entered = true
         set_stage(act, "building")
+        local town_guard = ops.towns and ops.towns:new_guard() or nil
+        local function guard(plan)
+            if town_guard then local verdict, why = town_guard(plan); if verdict ~= "ok" then return verdict, why end end
+            if act.attachment and type(act.attachment.guard) == "function" then return act.attachment:guard(plan) end
+            return "ok"
+        end
         local started, builder, build_err = pcall(ops.start_build, act.plan, function(err, metrics)
             builder_done(act, token, err, metrics)
-        end, ops.towns and ops.towns:new_guard() or nil)
+        end, guard)
         if not started then build_err = error_result("build_failed", "construction startup failed: " .. tostring(builder)); builder = nil end
         if not builder then
             act.builder_entered = false
@@ -942,6 +948,9 @@ function growth.new(ops)
                 wrapped = ops.wrap_terrain(terrain, rects)
             end
             wrapped = mask_terrain(wrapped, act.mask)
+            if act.attachment and type(act.attachment.wrap_terrain) == "function" then
+                wrapped = act.attachment:wrap_terrain(wrapped)
+            end
             act.terrain = wrapped
             set_stage(act, "resolving")
             local start = act.patch.endpoint
@@ -977,7 +986,8 @@ function growth.new(ops)
                 end
                 local goal = copy(arrival.goal.resolved)
                 request = {start = copy(start), goal = goal, start_heading = act.patch.heading, start_seam = copy(act.patch),
-                    goal_attachment = {version = 1, headings = copy(arrival.headings)},
+                    goal_attachment = {version = 1, headings = copy(arrival.headings),
+                        kind = act.attempt.descriptor.kind == "village" and "village" or nil},
                     provenance = {start = {origin = "growth_seam", requested = {x = start.x, y = start.y + 0.5, z = start.z},
                             ground = copy(start), resolved = copy(start)},
                         goal = copy(arrival.goal)}}
