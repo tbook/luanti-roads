@@ -31,6 +31,7 @@ local layout = dofile(root .. '/layout.lua')
 local surface, raster, edges, planner, plans, builder, seam =
     load('surface'), load('raster'), load('edges'), load('planner'), load('plans'), load('build'), load('seam')
 edges.set_raster(raster); planner.set_edges(edges); plans.set_dependencies(raster, edges)
+seam.set_classify(surface.classify)
 planner.set_seam_dependencies(seam, raster); plans.set_seam_dependency(seam); builder.set_seam_dependencies(seam, raster)
 local outward, outward_store, growth, growth_store = load('outward'), load('outward_store'), load('growth'), load('growth_store')
 local commands = load('commands')

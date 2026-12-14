@@ -397,12 +397,35 @@ function seam.check_request(raster, request, terrain, access, has_timer)
     local overlays={}
     for _,surface in ipairs(request.start_seam.surfaces) do
         local ok,col=pcall(terrain.get_column,surface.x,surface.z)
-        if not ok or type(col)~='table' or col.status~='ok' or not integer(col.ground_y)
-            or type(col.band)~='table' then
+        local top_node=exact[key3(surface)]
+        local shaped=top_node and top_node.name~='mcl_core:cobble'
+            and road_node_ok(top_node.name,top_node.param2)
+        if not ok or type(col)~='table'
+            or (col.status~='ok' and not (col.status=='structure' and shaped))
+            or not integer(col.ground_y) or type(col.band)~='table' then
             return changed('seam surface differs from survey',surface)
         end
-        local top_node=exact[key3(surface)]
-        if top_node and top_node.name~='mcl_core:cobble' and road_node_ok(top_node.name,top_node.param2) then
+        if shaped then
+            if col.status=='structure' then
+                local blockers=col.blockers
+                local blocker=type(blockers)=='table' and #blockers==1 and blockers[1] or nil
+                if col.ground_y~=surface.y-1 or not blocker or blocker.y~=surface.y
+                    or blocker.kind~='obstacle' or blocker.material~=top_node.name
+                    or blocker.param2~=top_node.param2 then
+                    return changed('shaped seam is not the only surveyed obstruction',surface)
+                end
+                for y=surface.y-1,surface.y+3 do
+                    local entry=col.band[y-col.ground_y]
+                    local node=exact[surface.x..':'..y..':'..surface.z]
+                    if not entry or not node or entry.protected~=false
+                        or (node.name=='air' and entry.kind~='air')
+                        or (node.name~='air' and entry.material~=seam.canonical(node.name)
+                            and not (entry.kind=='natural' and seam.matches_node(node,
+                                {name=entry.material,param2=entry.node_param2 or 0},exact))) then
+                        return changed('surveyed shaped seam band differs from exact world',surface)
+                    end
+                end
+            end
             local overlay,why=shaped_overlay(request.start_seam,exact,surface,top_node)
             if not overlay then return changed(why,surface) end
             overlays[key2(surface)]=overlay

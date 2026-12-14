@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 local seam=dofile('src/seam.lua')
-local source_classify=dofile('src/surface.lua').classify
+local surface=dofile('src/surface.lua')
+local source_classify=surface.classify
 local p={x=1,y=2,z=3,name='mcl_core:cobble',param2=7,has_metadata=false,protected=false}
 local node={name=p.name,param2=p.param2}
 local metadata,protection,timer=false,false,false
@@ -128,40 +129,70 @@ local index={['1:3:3']={name='mcl_core:cobble',param2=0}}
 assert(seam.matches_node(decay_p,{name='mcl_core:dirt',param2=0},index))
 assert(not seam.matches_node(decay_p,{name='mcl_core:dirt',param2=0},nil))
 print('ok - seasonal names compare as their base nodes on the seam')
--- check_request: an exact slab surface over a survey "structure" column.
+-- check_request: surface.inspect reports a real shaped road over natural ground
+-- as structure. Only the exact, sole road blocker may be continued.
 do
     seam.set_classify(source_classify)
     local function request(patch)
         return {provenance={start={origin='growth_seam'}},start_seam=patch,start_heading=patch.heading,
             start=patch.endpoint}
     end
-    local function setup(name,param2)
+    local function setup(name,param2,extra_obstruction,options)
         local patch=assert(seam.derive(raster,plan,columns,snapshot,source_classify))
         local nodes={}
         for _,v in ipairs(patch.preserved) do
             if v.y==0 then v.name=name; v.param2=param2 end
-            nodes[v.x..':'..v.y..':'..v.z]=v
+            local actual_name=v.name
+            if options and options.grass_decay and v.y==-1 then
+                v.name='mcl_core:dirt_with_grass'; v.param2=0; actual_name='mcl_core:dirt'
+            end
+            nodes[v.x..':'..v.y..':'..v.z]={name=actual_name,param2=v.param2}
         end
-        local acc={get_node=function(p) local v=nodes[p.x..':'..p.y..':'..p.z]; return {name=v.name,param2=v.param2} end,
-            has_metadata=function() return false end,is_protected=function() return false end}
-        local terrain={owner='alice',get_column=function()
-            return {status='ok',ground_y=0,band={[-1]={kind='natural',material='mcl_core:stone',protected=false},
-                [0]={kind='obstacle',material=name,protected=false},
-                [1]={kind='air',protected=false},[2]={kind='air',protected=false},[3]={kind='air',protected=false}}}
-        end}
+        for _,p in ipairs(patch.surfaces) do
+            if extra_obstruction then nodes[p.x..':4:'..p.z]={name='mcl_core:glass',param2=0} end
+            if options and options.unknown then nodes[p.x..':-8:'..p.z]={name='ignore',param2=0} end
+        end
+        local acc={get_node=function(p) return nodes[p.x..':'..p.y..':'..p.z]
+                or {name='air',param2=0} end,
+            has_metadata=function() return false end,is_protected=function() return false end,
+            get_natural_light=function() return options and options.light or 15 end}
+        local terrain=assert(surface.inspect({min_x=-2,max_x=12,min_y=options and options.min_y or -10,max_y=10,
+            min_z=-2,max_z=2},'alice',acc))
+        terrain.owner='alice'
         return patch,acc,terrain
     end
     local patch,acc,terrain=setup('mcl_stairs:slab_cobble',0)
+    assert(terrain.get_column(patch.surfaces[1].x,patch.surfaces[1].z).status=='structure')
     local ok,err,overlay=seam.check_request(raster,request(patch),terrain,acc,function() return false end)
     assert(ok,err and err.reason)
     local col=overlay.get_column(patch.surfaces[1].x,patch.surfaces[1].z)
     assert(col.status=='ok' and col.ground_y==0 and col.material=='mcl_stairs:slab_cobble')
     assert(col.band[0].kind=='natural' and col.band[0].material=='mcl_stairs:slab_cobble' and col.band[0].protected==false)
     assert(col.band[1].kind=='air' and col.band[3].kind=='air' and col.band[-1].material=='mcl_core:stone')
+    patch,acc,terrain=setup('mcl_stairs:stair_cobble',3)
+    ok,err,overlay=seam.check_request(raster,request(patch),terrain,acc,function() return false end)
+    assert(ok,err and err.reason)
+    col=overlay.get_column(patch.surfaces[1].x,patch.surfaces[1].z)
+    assert(col.material=='mcl_stairs:stair_cobble')
+    patch,acc,terrain=setup('mcl_stairs:slab_cobble',0,false,{grass_decay=true})
+    ok,err,overlay=seam.check_request(raster,request(patch),terrain,acc,function() return false end)
+    assert(ok,err and err.reason)
     patch,acc,terrain=setup('mcl_core:stone',0)
     ok,err=seam.check_request(raster,request(patch),terrain,acc,function() return false end)
     assert(not ok and err.code=='seam_changed')
     patch,acc,terrain=setup('mcl_stairs:slab_cobble_top',0)
+    ok,err=seam.check_request(raster,request(patch),terrain,acc,function() return false end)
+    assert(not ok and err.code=='seam_changed')
+    patch,acc,terrain=setup('mcl_core:cobble',0,true)
+    ok,err=seam.check_request(raster,request(patch),terrain,acc,function() return false end)
+    assert(not ok and err.code=='seam_changed')
+    patch,acc,terrain=setup('mcl_stairs:slab_cobble',0,true)
+    ok,err=seam.check_request(raster,request(patch),terrain,acc,function() return false end)
+    assert(not ok and err.code=='seam_changed')
+    patch,acc,terrain=setup('mcl_stairs:slab_cobble',0,false,{light=14})
+    ok,err=seam.check_request(raster,request(patch),terrain,acc,function() return false end)
+    assert(not ok and err.code=='seam_changed')
+    patch,acc,terrain=setup('mcl_stairs:slab_cobble',0,false,{unknown=true})
     ok,err=seam.check_request(raster,request(patch),terrain,acc,function() return false end)
     assert(not ok and err.code=='seam_changed')
 end

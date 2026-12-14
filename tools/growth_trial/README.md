@@ -7,10 +7,18 @@ python3 tools/growth_trial/run.py --luanti /path/to/luanti
 ```
 
 The runner creates a temporary world, copies the checked-out source modules into
-a trial mod, and uses the real engine to build a source road and a continuation.
-It derives the exact seam before the source write, checks it after both writes,
-and verifies that editing a preserved node prevents another search. The temporary
+a trial mod, and uses the real engine to build a source road over a one-node rise
+and a continuation. It requires the source's preserved seam to contain a real
+bottom cobblestone slab and the real terrain survey to classify its column as
+`structure`. It derives the exact seam before the source write, checks it after
+both writes, and verifies that editing a preserved node prevents another search. The temporary
 world and output log are retained at the printed path. UDP port 30126 is used.
+The separate lifecycle scenario below verifies retry of a stopped road after a
+restart, but its retried seam is flat; it does not demonstrate retry of a road
+previously stopped specifically at a shaped seam. The retry operation only
+accepts a stopped road with no pending segment, rechecks its saved seam before
+reopening it, and runs the normal survey and build guards again. A road in an
+uncertain state cannot be retried this way.
 
 ## Growth lifecycle phases (two launches of one world)
 

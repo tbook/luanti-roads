@@ -5,6 +5,8 @@ local mod_storage=core.get_mod_storage() -- only available while mods load
 local function load(n) return dofile(root..'/src/'..n..'.lua') end
 local surface,raster,edges,planner,plans,builder,seam=load('surface'),load('raster'),load('edges'),load('planner'),load('plans'),load('build'),load('seam')
 edges.set_raster(raster); planner.set_edges(edges); plans.set_dependencies(raster,edges)
+plans.set_shapes_dependency(load('road_shapes'))
+seam.set_classify(surface.classify)
 planner.set_seam_dependencies(seam,raster); plans.set_seam_dependency(seam); builder.set_seam_dependencies(seam,raster)
 local bounds={min_x=-16,max_x=63,min_z=-16,max_z=31,min_y=-32,max_y=31}
 local access=surface.engine_access(core)
@@ -27,10 +29,10 @@ local function trial()
  local emin,emax=vm:read_from_map({x=-16,y=-32,z=-16},{x=63,y=31,z=31})
  local area=VoxelArea:new({MinEdge=emin,MaxEdge=emax}); local data=vm:get_data()
  local stone,air=core.get_content_id('mcl_core:stone'),core.get_content_id('air')
- for z=-16,31 do for y=-32,31 do for x=-16,63 do data[area:index(x,y,z)]=y<=0 and stone or air end end end
+ for z=-16,31 do for y=-32,31 do for x=-16,63 do data[area:index(x,y,z)]=y<=(x>=6 and 1 or 0) and stone or air end end end
  vm:set_data(data); vm:write_to_map(); vm:update_map()
  local terrain=check(surface.inspect(bounds,'roads_trial',access))
- local endpoints=check(surface.endpoints(terrain,{x=0,y=.5,z=0},{x=8,y=.5,z=0}))
+ local endpoints=check(surface.endpoints(terrain,{x=0,y=.5,z=0},{x=8,y=1.5,z=0}))
  local request={start=endpoints.start.resolved,goal=endpoints.goal.resolved,provenance=endpoints}
  local source=check(plans.compose(terrain,search(terrain,request,{road_material='mcl_core:cobble'}),{road_material='mcl_core:cobble'}))
  local footprint={}
@@ -44,10 +46,15 @@ local function trial()
    has_metadata=access.has_metadata(p),protected=access.is_protected(p,'roads_trial'),has_timer=timer(p)}
  end
  local patch=check(seam.derive(raster,source,footprint.columns,snapshot,surface.classify))
+ local shaped
+ for _,p in ipairs(patch.preserved) do if p.name=='mcl_stairs:slab_cobble' then shaped=p; break end end
+ assert(shaped, 'source road did not produce a slab in its preserved seam')
  build(source,function()
   check(seam.check_patch(patch.preserved,access,'roads_trial',timer))
   local fresh=check(surface.inspect(bounds,'roads_trial',access))
-  local start=patch.endpoint; local goal={x=16,y=0,z=0}
+  local col=fresh.get_column(shaped.x,shaped.z)
+  assert(col.status=='structure', 'real survey did not classify slab as structure: '..core.serialize(col))
+  local start=patch.endpoint; local goal={x=16,y=1,z=0}
   local req={start=start,goal=goal,start_heading=patch.heading,start_seam=patch,provenance={
    start={origin='growth_seam',requested={x=start.x,y=start.y+.5,z=start.z},ground=start,resolved=start},
    goal={requested={x=goal.x,y=goal.y+.5,z=goal.z},ground=goal,resolved=goal}}}
@@ -58,7 +65,7 @@ local function trial()
    local p=patch.preserved[1]; core.swap_node(p,{name='mcl_core:dirt'})
    local rejected,err=planner.new(fresh,req,config)
    assert(not rejected and err.code=='seam_changed')
-   core.log('action','GROWTH_TRIAL_SEAM '..core.serialize({writes=metrics.writes,preserved=#patch.preserved}))
+   core.log('action','GROWTH_TRIAL_SEAM '..core.serialize({writes=metrics.writes,preserved=#patch.preserved,slab=shaped,survey_status=col.status}))
    dofile(root..'/service.lua')(1,function()
     core.log('action','GROWTH_TRIAL_PHASE1_PASS')
     core.request_shutdown('growth trial phase 1 complete',false,0)
