@@ -49,6 +49,12 @@ retrying may generate terrain and builds one segment; these commands are always 
 When the optional Towns mod publishes completed settlements, a cycle steers toward
 a compatible published exit and, once it is in range, can build a verified arrival
 onto it; the road is only reported connected after its walking path is re-checked.
+When Living Villages publishes a bell, growth can also approach its village and
+finish beside a clear walking surface. The selected village's published building
+bounds are excluded from its arrival. Other construction relies on the normal
+terrain, protection and pre-write checks; village discovery is not a global
+reservation of every building. Bell-published villages can still have buildings
+whose placement never completes.
 
 ### Automatic outward roads for new towns (disabled by default)
 

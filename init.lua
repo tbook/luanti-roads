@@ -20,6 +20,8 @@ local seam=load("src/seam.lua")
 local towns_adapter=load("src/towns_adapter.lua")
 local towns_destinations=load("src/towns_destinations.lua")
 local road_destinations=load("src/road_destinations.lua")
+local village_adapter=load("src/village_adapter.lua")
+local village_destinations=load("src/village_destinations.lua")
 local outward_store=load("src/outward_store.lua")
 local outward=load("src/outward.lua")
 local growth_store=load("src/growth_store.lua")
@@ -133,15 +135,21 @@ do
         edges=edges,raster=raster,surface=surface,access=access,
         load=function(minp,maxp) return core.load_area(minp,maxp) end,
         has_timer=function(pos) return core.get_node_timer(pos):is_started() end,owner=growth.OWNER})
+    local villages=village_adapter.new(function() return rawget(_G,"living_villages") end)
+    local village_arrivals=village_destinations.new({villages=villages,access=access,surface=surface,owner=growth.OWNER,
+        load=function(minp,maxp) return core.load_area(minp,maxp) end,
+        present=function() local lv=rawget(_G,"living_villages"); return type(lv)=="table" and lv.villages~=nil end})
     local growth_providers=setmetatable({},{__index=function(_,kind)
         if kind=="road" then return road_joins.providers.road end
+        if kind=="village" then return village_arrivals.providers.village end
         return town_destinations.providers[kind]
     end})
     local growth_service,growth_error=growth.new({policy=growth_policy,store=growth_db,jobs=controller,now=now,after=ops.after,
         providers=growth_providers,
-        attachments={town=town_destinations.attachments.town,road=road_joins.attachments.road},
+        attachments={town=town_destinations.attachments.town,road=road_joins.attachments.road,village=village_arrivals.attachments.village},
         destination_unavailable=function(d)
             if d.kind=="road" then return road_joins.unavailable(d) end
+            if d.kind=="village" then return village_arrivals.unavailable(d) end
             return town_destinations.unavailable(d)
         end,
         raster=raster,seam=seam,access=access,has_timer=function(pos) return core.get_node_timer(pos):is_started() end,
