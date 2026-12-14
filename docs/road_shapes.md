@@ -29,6 +29,8 @@ case). Full-block road writes carry no explicit `name` or `param2`, as before.
   columns beside it shape to fit. Seam columns are never written: an exact seam
   road whose surveyed material equals the exact allowlisted name and param2 is
   a no-op.
+- A growth seam with a fixed slab or stair also fails composition when shaping
+  is unavailable (`shapes=false`, non-cobble road, or no layout dependency).
 - If the layout returns nil, errors, or fails, every road write is a full
   block and the plan still composes. The exception is a growth seam with a
   fixed slab or stair: full blocks beside it could leave a step above half a

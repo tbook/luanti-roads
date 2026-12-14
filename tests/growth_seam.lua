@@ -369,5 +369,18 @@ do
         if w.name then named=named+1 end
     end
     assert(named>0,'columns beside the fixed seam must shape')
+    -- Without usable shaping, full blocks could sit beside the slab seam: refuse.
+    for _,cfg in ipairs({{shapes=false},{road_material='mcl_core:stone'}}) do
+        local req=request(0); req.goal={x=16,y=1,z=0}
+        req.provenance.goal={requested={x=16,y=1.5,z=0},ground=req.goal,resolved=req.goal}
+        local c={seam_access=access,seam_has_timer=timer,road_material=cfg.road_material or 'mcl_core:cobble',shapes=cfg.shapes}
+        local s=assert(planner.new(terrain,req,c))
+        local r=s:step({max_expansions=1000})
+        while r.status=='running' do r=s:step({max_expansions=1000}) end
+        assert(r.status=='succeeded')
+        local bad,berr=plans.compose(terrain,r.route,c)
+        assert(not bad and berr.code=='composition_failed' and berr.reason:find('shaping is unavailable',1,true),
+            berr and berr.reason)
+    end
     print('ok - growth seam with fixed slab surfaces composes and builds')
 end

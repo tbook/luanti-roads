@@ -179,18 +179,23 @@ function plans.compose(terrain, route, config)
     -- surfaces and surveyed cobble that needs no write stay full blocks. Any
     -- layout failure means all full.
     local shaped = {}
-    if config.shapes ~= false and config.road_material == 'mcl_core:cobble'
-        and type(shapes) == 'table' and type(shapes.layout) == 'function' then
-        local locked, fixed = {}, {}
-        if growth then
-            local exact = {}
-            for _,n in ipairs(request.start_seam.preserved) do exact[n.x..':'..n.y..':'..n.z] = n end
-            for _,p in ipairs(request.start_seam.surfaces) do
-                locked[key(p.x,p.z)] = true
-                local n = exact[p.x..':'..p.y..':'..p.z]
-                if n and n.name ~= 'mcl_core:cobble' then fixed[key(p.x,p.z)] = n end
-            end
+    local locked, fixed = {}, {}
+    if growth then
+        local exact = {}
+        for _,n in ipairs(request.start_seam.preserved) do exact[n.x..':'..n.y..':'..n.z] = n end
+        for _,p in ipairs(request.start_seam.surfaces) do
+            locked[key(p.x,p.z)] = true
+            local n = exact[p.x..':'..p.y..':'..p.z]
+            if n and n.name ~= 'mcl_core:cobble' then fixed[key(p.x,p.z)] = n end
         end
+    end
+    local shaping = config.shapes ~= false and config.road_material == 'mcl_core:cobble'
+        and type(shapes) == 'table' and type(shapes.layout) == 'function'
+    if not shaping and next(fixed) then
+        -- Full blocks beside a fixed slab or stair could leave a step above half a node.
+        return fail('composition_failed', 'growth seam has shaped nodes but road shaping is unavailable')
+    end
+    if shaping then
         for _,endpoint in ipairs({pa,pb}) do
             if endpoint.connector then
                 for _,p in ipairs(endpoint.connector.transition.surfaces) do locked[key(p.x,p.z)] = true end
