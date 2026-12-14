@@ -250,3 +250,137 @@ job,e=build.new(lastplan,{classify=classify,after=function() end},function() end
 assert(not job and e.code=='build_failed')
 road.name=nil; road.param2=nil
 print('ok - growth seam planner, composition, and builder')
+
+-- Version 3 seam roads: an exact preserved seam node may be an allowlisted shaped
+-- road. Other names, and stair param2 above 3, are rejected before any write.
+do
+    local function clone(t)
+        if type(t)~='table' then return t end
+        local r={}
+        for k,v in pairs(t) do r[k]=clone(v) end
+        return r
+    end
+    local function seam_road(name,param2)
+        local plan=clone(lastplan)
+        local node
+        for _,q in ipairs(plan.request.start_seam.preserved) do
+            if q.x==8 and q.y==0 and q.z==0 then node=q end
+        end
+        assert(node and node.name=='mcl_core:cobble')
+        local expectation
+        for _,x in ipairs(plan.expectations) do
+            if x.x==8 and x.y==0 and x.z==0 then expectation=x end
+        end
+        assert(expectation and expectation.name=='mcl_core:cobble')
+        node.name=name; node.param2=param2
+        expectation.name=name; expectation.param2=param2
+        local queue,writes={},0
+        local ops={after=function(_,f) queue[#queue+1]=f end,load=function() end,now=function() return 0 end,
+            access={get_node=function(pos)
+                if pos.x==8 and pos.y==0 and pos.z==0 then return {name=name,param2=param2} end
+                return access.get_node(pos)
+            end,has_metadata=access.has_metadata,is_protected=access.is_protected},
+            has_timer=timer,classify=classify,write=function() writes=writes+1 end}
+        local outcome
+        local job,err=build.new(plan,ops,function(e) outcome=e or 'ok' end)
+        if not job then return err.code,writes end
+        while #queue>0 do table.remove(queue,1)() end
+        return outcome,writes
+    end
+    for _,case in ipairs({{'mcl_core:cobble',0},{'mcl_stairs:slab_cobble',0},
+        {'mcl_stairs:stair_cobble',0},{'mcl_stairs:stair_cobble',3}}) do
+        local outcome,writes=seam_road(case[1],case[2])
+        assert(outcome=='ok' and writes>0, case[1]..' '..tostring(outcome))
+    end
+    for _,case in ipairs({{'mcl_stairs:stair_cobble',4},{'mcl_stairs:stair_cobble',-1},
+        {'mcl_stairs:slab_cobble_top',0},{'mcl_stairs:stair_cobble_top',0},{'mcl_core:stone',0}}) do
+        local code,writes=seam_road(case[1],case[2])
+        assert(code=='build_failed' and writes==0, case[1]..' '..tostring(case[2]))
+    end
+end
+print('ok - version 3 shaped seam road acceptance and rejection')
+
+-- T5: a growth seam whose surface nodes are exact slabs is fixed in the layout.
+-- The seam columns are never rewritten and the new columns shape to fit them.
+do
+    local seam_xz={}
+    for _,p in ipairs(patch.surfaces) do seam_xz[p.x..':'..p.z]=true end
+    for _,p in ipairs(patch.preserved) do
+        if p.y==0 and seam_xz[p.x..':'..p.z] then
+            p.name='mcl_stairs:slab_cobble'; p.param2=0
+            raw[key(p)]={name=p.name,param2=p.param2}
+        end
+    end
+    for _,p in ipairs(patch.surfaces) do
+        terrain:set_node(p.x,p.z,p.y,{kind='obstacle',material='mcl_stairs:slab_cobble',protected=false})
+    end
+    seam.set_classify(classify)
+    local road_shapes=dofile('src/road_shapes.lua')
+    plans.set_shapes_dependency(road_shapes)
+    local plan_config={road_material='mcl_core:cobble',seam_access=access,seam_has_timer=timer}
+    local function grow(goal_y)
+        local req=request(0); req.goal={x=16,y=goal_y,z=0}
+        req.provenance.goal={requested={x=16,y=goal_y+0.5,z=0},ground=req.goal,resolved=req.goal}
+        local s,e=planner.new(terrain,req,plan_config)
+        assert(s,e and e.reason)
+        local r=s:step({max_expansions=1000})
+        while r.status=='running' do r=s:step({max_expansions=1000}) end
+        assert(r.status=='succeeded',r.error and r.error.reason)
+        return plans.compose(terrain,r.route,plan_config)
+    end
+    local plan,err=grow(0)
+    assert(plan,err and err.reason)
+    local shaped=0
+    for _,w in ipairs(plan.writes) do
+        assert(not seam_xz[w.x..':'..w.z],'seam column must not be written')
+        if w.name then
+            assert(w.name=='mcl_stairs:slab_cobble' or w.name=='mcl_stairs:stair_cobble')
+            shaped=shaped+1
+        end
+    end
+    -- The plan builds: the exact slab seam is accepted as already in place.
+    local q,outcome={},nil
+    local ops={after=function(_,f) q[#q+1]=f end,load=function() end,now=function() return 0 end,
+        access=access,has_timer=timer,classify=classify,write=function() end}
+    assert(build.new(plan,ops,function(e) outcome=e or 'ok' end))
+    while #q>0 do table.remove(q,1)() end
+    assert(outcome=='ok',type(outcome)=='table' and outcome.reason or tostring(outcome))
+    for x=9,20 do for z=-5,8 do
+        local c=terrain:set_column(x,z,math.floor((x-8)/4))
+        c.material='mcl_core:stone'
+        for _,e in pairs(c.band) do if e.kind=='natural' then e.material='mcl_core:stone' end end
+    end end
+    -- Shaped writes beside the seam: a flat extension leaves the seam alone.
+    -- A rise right beside a fixed slab has no compatible shape; composing then
+    -- fails rather than falling back to full blocks (a 1.5 node step).
+    local rise,rerr=grow(2)
+    assert(not rise and rerr.code=='composition_failed' and rerr.reason:find('fixed growth seam',1,true),
+        rerr and rerr.reason)
+    for x=9,20 do for z=-5,8 do
+        local c=terrain:set_column(x,z,x>=13 and 1 or 0)
+        c.material='mcl_core:stone'
+        for _,e in pairs(c.band) do if e.kind=='natural' then e.material='mcl_core:stone' end end
+    end end
+    local far,ferr=grow(1)
+    assert(far,ferr and ferr.reason)
+    local named=0
+    for _,w in ipairs(far.writes) do
+        assert(not seam_xz[w.x..':'..w.z],'seam column must not be written')
+        if w.name then named=named+1 end
+    end
+    assert(named>0,'columns beside the fixed seam must shape')
+    -- Without usable shaping, full blocks could sit beside the slab seam: refuse.
+    for _,cfg in ipairs({{shapes=false},{road_material='mcl_core:stone'}}) do
+        local req=request(0); req.goal={x=16,y=1,z=0}
+        req.provenance.goal={requested={x=16,y=1.5,z=0},ground=req.goal,resolved=req.goal}
+        local c={seam_access=access,seam_has_timer=timer,road_material=cfg.road_material or 'mcl_core:cobble',shapes=cfg.shapes}
+        local s=assert(planner.new(terrain,req,c))
+        local r=s:step({max_expansions=1000})
+        while r.status=='running' do r=s:step({max_expansions=1000}) end
+        assert(r.status=='succeeded')
+        local bad,berr=plans.compose(terrain,r.route,c)
+        assert(not bad and berr.code=='composition_failed' and berr.reason:find('shaping is unavailable',1,true),
+            berr and berr.reason)
+    end
+    print('ok - growth seam with fixed slab surfaces composes and builds')
+end
