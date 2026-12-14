@@ -115,7 +115,6 @@ function plans.compose(terrain, route, config)
         return fail('composition_failed','the final heading does not satisfy the goal attachment',copy(route.centerline[#route.centerline]))
     end
     local surfaces, surface_list = {}, {}
-    local edge_columns = {}
     local anchor = route.centerline[1]
     for i=1,#route.headings do
         local a,b,h = route.centerline[i],route.centerline[i+1],route.headings[i]
@@ -138,7 +137,6 @@ function plans.compose(terrain, route, config)
         end
         local segment, err = raster.segment(a,b)
         if not segment then return fail('composition_failed', err.reason, err.position) end
-        edge_columns[i] = segment.columns
         for _,p in ipairs(segment.columns) do
             local id = key(p.x,p.z)
             local old = surfaces[id]
@@ -176,19 +174,22 @@ function plans.compose(terrain, route, config)
         end
     end
     -- Shaped road nodes (src/road_shapes.lua). Shapes only rename road writes,
-    -- so positions and kinds match the full-block composition exactly. These
-    -- columns stay full blocks: the last two centerline edges (the growth tail
-    -- read by seam.derive), growth seam surfaces, connector transition surfaces,
-    -- and surveyed cobble that needs no write. Any layout failure means all full.
+    -- so positions and kinds match the full-block composition exactly. Growth
+    -- seam surfaces are fixed to their recorded shape; connector transition
+    -- surfaces and surveyed cobble that needs no write stay full blocks. Any
+    -- layout failure means all full.
     local shaped = {}
     if config.shapes ~= false and config.road_material == 'mcl_core:cobble'
         and type(shapes) == 'table' and type(shapes.layout) == 'function' then
-        local locked = {}
-        for i = math.max(1, #route.headings-1), #route.headings do
-            for _,p in ipairs(edge_columns[i]) do locked[key(p.x,p.z)] = true end
-        end
+        local locked, fixed = {}, {}
         if growth then
-            for _,p in ipairs(request.start_seam.surfaces) do locked[key(p.x,p.z)] = true end
+            local exact = {}
+            for _,n in ipairs(request.start_seam.preserved) do exact[n.x..':'..n.y..':'..n.z] = n end
+            for _,p in ipairs(request.start_seam.surfaces) do
+                locked[key(p.x,p.z)] = true
+                local n = exact[p.x..':'..p.y..':'..p.z]
+                if n and n.name ~= 'mcl_core:cobble' then fixed[key(p.x,p.z)] = n end
+            end
         end
         for _,endpoint in ipairs({pa,pb}) do
             if endpoint.connector then
@@ -203,9 +204,16 @@ function plans.compose(terrain, route, config)
             if type(entry) ~= 'table' or entry.kind == 'natural' and entry.material == 'mcl_core:cobble' then
                 locked[key(p.x,p.z)] = true
             end
+            local f = fixed[key(p.x,p.z)]
             input[i] = {x=p.x,y=p.y,z=p.z,locked=locked[key(p.x,p.z)] == true}
+            if f then input[i].name = f.name; input[i].param2 = f.param2 end
         end
         local ok, layout = pcall(shapes.layout, input)
+        if not (ok and type(layout) == 'table') and next(fixed) then
+            -- Full blocks beside a fixed slab or stair could leave a step above
+            -- half a node, so a failed layout cannot fall back here.
+            return fail('composition_failed', 'no road shape fits the fixed growth seam shapes')
+        end
         if ok and type(layout) == 'table' then
             for _,q in ipairs(layout) do
                 if q.name ~= 'mcl_core:cobble' then shaped[key(q.x,q.z)] = {name=q.name, param2=q.param2} end
@@ -267,6 +275,8 @@ function plans.compose(terrain, route, config)
             elseif r>g and y>g then kind='fill'; material=col.fill_material or col.material end
             local noop=kind=='air' and entry.kind=='air'
                 or kind=='road' and entry.kind=='natural' and entry.material==config.road_material
+                or kind=='road' and exact and entry.kind=='natural' and entry.material==exact.name
+                    and (entry.node_param2 or 0)==exact.param2
                 or kind=='fill' and entry.kind=='natural' and entry.material==material
             if exact and kind and not noop then
                 return fail('composition_failed','required operation intersects preserved seam',{x=p.x,y=y,z=p.z})
