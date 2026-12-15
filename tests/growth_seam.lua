@@ -23,7 +23,7 @@ for _,p in ipairs(surfaces) do
     end
 end
 local patch=assert(seam.derive(raster,source,surfaces,snapshot,source_classify))
-local terrain=fixture.rectangle(-4,20,-5,8,0); terrain.owner='alice'
+local terrain=fixture.rectangle(-4,30,-5,8,0); terrain.owner='alice'
 for _,col in pairs(terrain.columns) do
     col.material='mcl_core:stone'
     for _,entry in pairs(col.band) do if entry.kind=='natural' then entry.material='mcl_core:stone' end end
@@ -61,6 +61,97 @@ local function request(old_ground)
         goal={requested={x=16,y=0.5,z=0},ground=goal,resolved=goal}}}
 end
 local config={road_material='mcl_core:cobble',seam_access=access,seam_has_timer=timer}
+-- The terminal goal is a special growth endpoint: the deck may stand one
+-- node above natural ground and its final road cap ends at the landing.
+do
+    local req=request(0)
+    req.goal={x=16,y=1,z=0}
+    req.provenance.goal={requested={x=16,y=0.5,z=0},ground={x=16,y=0,z=0},resolved=req.goal}
+    req.terminal_dock={version=1,landing=req.goal,direction={x=1,z=0},arrival_heading=0,deck_y=1,water_y=0,
+        width=3,length=11,first_water_row=1,material='mcl_core:wood',observations={}}
+    for row=0,14 do for side=-4,4 do
+        if row>0 or math.abs(side)<=1 then for y=-1,4 do
+            local name=y<0 and 'mcl_core:stone' or y==0 and (row==0 and 'mcl_core:stone' or 'mcl_core:water_source') or 'air'
+            local c=classify({name=name,param2=0},false)
+            req.terminal_dock.observations[#req.terminal_dock.observations+1]={x=16+row,y=y,z=side,
+                name=name,param2=0,kind=c.kind,material=c.material,protected=false,has_metadata=false,has_timer=false}
+        end end
+    end end
+    terrain.bounds.min_y=-1; terrain.bounds.max_y=4
+    local terminal_config={road_material=config.road_material,seam_access=access,seam_has_timer=timer,
+        dock_geometry=dofile('src/dock_geometry.lua'),dock_classify=classify}
+    for z=-1,1 do terrain.columns['17:'..z].status='water' end
+    local search,err=planner.new(terrain,req,terminal_config)
+    assert(search,err and err.reason)
+    local result=search:step({max_expansions=1000})
+    while result.status=='running' do result=search:step({max_expansions=1000}) end
+    assert(result.status=='succeeded',result.error and result.error.reason)
+    assert(result.route.centerline[#result.route.centerline].y==1)
+    assert(result.route.headings[#result.route.headings]==0)
+    local plan,why=plans.compose(terrain,result.route,terminal_config)
+    assert(plan,why and why.reason)
+    assert(plan.version==4 and plan.dock.geometry.material=='mcl_core:wood')
+    build.set_dock_dependency(terminal_config.dock_geometry)
+    local observed={}
+    for _,p in ipairs(req.terminal_dock.observations) do observed[key(p)]={name=p.name,param2=p.param2} end
+    local queue,writes,outcome={},0,nil
+    local ops={after=function(_,f) queue[#queue+1]=f end,load=function() end,now=function() return 0 end,
+        access={get_node=function(p) return observed[key(p)] or access.get_node(p) end,
+            has_metadata=function() return false end,is_protected=function() return false end,
+            get_natural_light=function() return 15 end},
+        has_timer=timer,classify=classify,write=function() writes=writes+1 end}
+    local job,build_error=build.new(plan,ops,function(err) outcome=err or 'ok' end)
+    assert(job,build_error and build_error.reason)
+    while #queue>0 do table.remove(queue,1)() end
+    assert(outcome=='ok' and writes>0,type(outcome)=='table' and outcome.reason or tostring(outcome))
+    local function clone(t)
+        if type(t)~='table' then return t end
+        local c={}; for k,v in pairs(t) do c[k]=clone(v) end; return c
+    end
+    for _,mutate in ipairs({
+        function(p) p.dock.geometry.material='default:wood' end,
+        function(p) p.request.terminal_dock.direction={x=0,z=1} end,
+        function(p) p.headings[#p.headings]=2 end,
+        function(p) for _,w in ipairs(p.writes) do if w.kind=='dock' then w.material='mcl_core:stone'; break end end end,
+        function(p) for i,w in ipairs(p.writes) do if w.kind=='dock' then table.remove(p.writes,i); break end end end,
+        function(p) local e=p.expectations[#p.expectations]; table.remove(p.expectations); assert(e) end,
+        function(p) p.writes[#p.writes+1]={x=3,y=1,z=3,kind='dock',material='mcl_core:wood'} end,
+    }) do
+        local bad=clone(plan); mutate(bad)
+        local invalid=build.new(bad,ops,function() end)
+        assert(not invalid,'altered dock plan must fail before preflight')
+    end
+    local function stale(change)
+        local q,n,finished={},0,nil
+        local a={get_node=ops.access.get_node,has_metadata=ops.access.has_metadata,
+            is_protected=ops.access.is_protected,get_natural_light=ops.access.get_natural_light}
+        local test={after=function(_,f) q[#q+1]=f end,load=ops.load,now=ops.now,access=a,
+            has_timer=timer,classify=classify,write=function() n=n+1 end}
+        change(test)
+        local start,err=build.new(plan,test,function(e) finished=e or 'ok' end)
+        assert(start,err and err.reason)
+        while #q>0 do table.remove(q,1)() end
+        assert(type(finished)=='table' and n==0,'stale dock must fail before every write')
+    end
+    for _,change in ipairs({
+        function(o) local get=o.access.get_node; o.access.get_node=function(p)
+            if p.x==18 and p.y==0 and p.z==0 then return {name='mcl_core:water_flowing',param2=0} end
+            return get(p) end end,
+        function(o) local get=o.access.get_node; o.access.get_node=function(p)
+            if p.x==16 and p.y==0 and p.z==0 then return {name='mcl_core:gravel',param2=0} end
+            return get(p) end end,
+        function(o) local get=o.access.get_node; o.access.get_node=function(p)
+            if p.x==18 and p.y==2 and p.z==0 then return {name='mcl_core:stone',param2=0} end
+            return get(p) end end,
+        function(o) o.access.is_protected=function(p) return p.x==18 and p.y==0 and p.z==0 end end,
+        function(o) o.access.has_metadata=function(p) return p.x==18 and p.y==0 and p.z==0 end end,
+        function(o) o.has_timer=function(p) return p.x==18 and p.y==0 and p.z==0 end end,
+        function(o) o.access.get_natural_light=function() return 0 end end,
+    }) do stale(change) end
+    req.terminal_dock.observations[1].has_timer=true
+    assert(not planner.new(terrain,req,terminal_config))
+    for z=-1,1 do terrain.columns['17:'..z].status='ok' end
+end
 local lastplan
 for _,old_y in ipairs({-2,2}) do
     local search=assert(planner.new(terrain,request(old_y),config))

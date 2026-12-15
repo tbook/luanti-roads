@@ -954,6 +954,229 @@ test('a zero-write release whose save fails keeps the segment record readable an
     assert(h.growth_store:entry(seed_id) == nil, 'recover re-voids the seed')
 end)
 
+local function terminal_cycle(h)
+    h.compose_override = function(plan)
+        local landing = plan.centerline[#plan.centerline]
+        local dock = {version = 1, material = 'mcl_core:wood', width = 3, water_y = landing.y - 1,
+            deck_y = landing.y, first_water_row = 1, length = 11, landing = copy(landing),
+            direction = {x = 1, z = 0}, arrival_heading = 0}
+        plan.version = 4; plan.dock = {geometry = dock}
+        local seen = {}
+        for _, p in ipairs(plan.expectations) do seen[p.x..':'..p.y..':'..p.z] = true end
+        local writes = {}
+        for _, p in ipairs(plan.writes) do
+            if not (p.y == landing.y and p.x >= landing.x and p.x <= landing.x + 10 and math.abs(p.z - landing.z) <= 1) then
+                writes[#writes + 1] = p
+            end
+        end
+        plan.writes = writes
+        for row = 0, 10 do for side = -1, 1 do
+            local p = {x = landing.x + row, y = landing.y, z = landing.z + side}
+            local k = p.x..':'..p.y..':'..p.z
+            if not seen[k] then plan.expectations[#plan.expectations + 1] = p end
+            plan.writes[#plan.writes + 1] = {x = p.x, y = p.y, z = p.z, kind = 'dock', material = dock.material}
+        end end
+        return plan
+    end
+    h.build_script = function(plan, done)
+        local job = {cancel = function() end}
+        h.after(0, function()
+            for _, w in ipairs(plan.writes) do
+                local name = w.kind == 'road' and (w.name or COBBLE) or w.kind == 'air' and 'air' or w.material
+                h.set(w.x, w.y, w.z, {name = name, param2 = w.param2 or 0})
+            end
+            done(nil, {writes = #plan.writes})
+        end)
+        return job
+    end
+end
+
+test('real terminal composition and builder publish through the growth store', function()
+    local h=harness({aligned_bounds=true})
+    local road_id=h.adopted()
+    local geometry=dofile('src/dock_geometry.lua')
+    local final_plan
+    h.compose_script=function(terrain,route,cfg)
+        local ground=copy(route.request.goal)
+        local landing={x=ground.x,y=ground.y+1,z=ground.z}
+        local candidate={version=1,material='mcl_core:wood',width=3,water_y=ground.y,deck_y=landing.y,
+            first_water_row=1,length=11,landing=landing,direction={x=1,z=0},arrival_heading=0,observations={}}
+        for row=1,14 do for side=-4,4 do
+            h.set(landing.x+row,ground.y,landing.z+side,{name='mcl_core:water_source',param2=0})
+        end end
+        for row=0,14 do for side=-4,4 do if row>0 or math.abs(side)<=1 then
+            for y=terrain.bounds.min_y,terrain.bounds.max_y do
+                local p={x=landing.x+row,y=y,z=landing.z+side}
+                local n=h.access.get_node(p); local cls=surface.classify(n,false)
+                p.name,p.param2,p.kind,p.material=n.name,n.param2,cls.kind,cls.material
+                p.has_metadata,p.has_timer,p.protected=false,false,false
+                candidate.observations[#candidate.observations+1]=p
+            end
+        end end end
+        local request=copy(route.request)
+        request.goal=landing; request.provenance.goal.resolved=copy(landing)
+        request.terminal_dock=candidate
+        local config=copy(cfg)
+        config.seam_access=cfg.seam_access; config.seam_has_timer=cfg.seam_has_timer
+        config.dock_geometry=geometry; config.dock_classify=surface.classify
+        local search,err=planner.new(terrain,request,config)
+        assert(search,err and err.reason)
+        local result=search:step({max_expansions=1000})
+        while result.status=='running' do result=search:step({max_expansions=1000}) end
+        assert(result.status=='succeeded',result.error and result.error.reason)
+        local plan,why=plans.compose(terrain,result.route,config)
+        assert(plan,why and why.reason)
+        final_plan=plan
+        return plan
+    end
+    assert(h.run_cycle(road_id))
+    local road=h.road(road_id)
+    assert(road.state=='terminal',road.state..' '..tostring(road.stop and road.stop.reason))
+    assert(final_plan and final_plan.version==4 and h.builds==1)
+    local record=assert(h.growth_store:load_record(road.last_segment_id))
+    assert(record.dock.observations==nil and record.next_seam==nil and #record.verification>0)
+    assert(h.growth_store:entry(road.last_segment_id).bytes<growth_store.LIMITS.segment_bytes)
+    for row=0,10 do for side=-1,1 do
+        local p=final_plan.dock.geometry.landing
+        assert(h.nodes[(p.x+row)..':'..p.y..':'..(p.z+side)].name=='mcl_core:wood')
+    end end
+    h.restart()
+    assert(h.road(road_id).state=='terminal')
+    local id,err=h.growth:extend(road_id,'admin')
+    assert(not id and err.code=='not_extendable' and h.builds==1)
+end)
+
+test('terminal ports publish and stay terminal after restart', function()
+    local h = harness()
+    local road_id = h.adopted()
+    terminal_cycle(h)
+    assert(h.run_cycle(road_id))
+    local road = h.road(road_id)
+    assert(road.state == 'terminal' and road.completion.kind == 'port', road.state..' '..tostring(road.stop and road.stop.reason))
+    local record = assert(h.growth_store:load_record(road.last_segment_id))
+    assert(record.next_seam == nil and record.dock.version == 1 and #record.verification > 0)
+    assert(#assert(h.growth_store:collect({x1 = road.endpoint.x, x2 = road.endpoint.x,
+        z1 = road.endpoint.z, z2 = road.endpoint.z})) > 0)
+    h.restart()
+    local status = assert(h.growth:status(road_id))
+    assert(status.state == 'terminal' and status.completion.kind == 'port')
+    local id, err = h.growth:extend(road_id, 'admin')
+    assert(not id and err.code == 'not_extendable')
+    id, err = h.growth:retry(road_id, 'admin')
+    assert(not id and err.code == 'not_retryable')
+    assert(h.builds == 1)
+end)
+
+test('terminal record omits full-height preflight observations but retains the live plan', function()
+    local h = harness()
+    local road_id = h.adopted()
+    terminal_cycle(h)
+    local compose = h.compose_override
+    h.compose_override = function(plan)
+        plan = compose(plan)
+        local d = plan.dock.geometry
+        d.observations = {}
+        local seen = {}
+        for _, p in ipairs(plan.expectations) do seen[p.x..':'..p.y..':'..p.z] = true end
+        -- Fourteen nine-wide water rows, with a 64-node vertical observation
+        -- span, as in a chunk-aligned survey. The real store's 128 KiB cap
+        -- cannot hold this evidence as part of each segment record.
+        for row = 1, 14 do for side = -4, 4 do for y = d.water_y, d.water_y + 63 do
+            local p = {x = d.landing.x + row, y = y, z = d.landing.z + side,
+                name = y <= 0 and STONE or 'air', param2 = 0,
+                has_metadata = false, has_timer = false, protected = false}
+            d.observations[#d.observations + 1] = p
+            local key = p.x..':'..p.y..':'..p.z
+            if not seen[key] then plan.expectations[#plan.expectations + 1] = p; seen[key] = true end
+        end end end
+        assert(#fx.serialize(d.observations) > growth_store.LIMITS.segment_bytes)
+        return plan
+    end
+    local builder = h.build_script
+    h.build_script = function(plan, done, guard)
+        assert(#plan.dock.geometry.observations == 14 * 9 * 64)
+        return builder(plan, done, guard)
+    end
+    assert(h.run_cycle(road_id))
+    local road = h.road(road_id)
+    assert(road.state == 'terminal', road.state..' '..tostring(road.stop and road.stop.reason))
+    local record = assert(h.growth_store:load_record(road.last_segment_id))
+    assert(record.dock.observations == nil and record.dock.length == 11 and #record.verification > 0)
+    assert(h.growth_store:entry(road.last_segment_id).bytes < growth_store.LIMITS.segment_bytes)
+    h.restart()
+    assert(h.road(road_id).state == 'terminal')
+end)
+
+test('terminal reservations survive interrupted and partial construction', function()
+    local h = harness()
+    local road_id = h.adopted()
+    terminal_cycle(h)
+    assert(h.growth:extend(road_id, 'admin'))
+    assert(h.run_until(function() return h.road(road_id).state == 'building' end))
+    local sid = h.road(road_id).pending.segment_id
+    local record = assert(h.growth_store:load_record(sid))
+    assert(record.completion.kind == 'port' and record.next_seam == nil)
+    h.restart()
+    assert(h.road(road_id).state == 'uncertain' and h.growth_store:entry(sid).state == 'uncertain')
+    local p = record.completion.location
+    assert(#assert(h.growth_store:collect({x1=p.x, x2=p.x, z1=p.z, z2=p.z})) > 0)
+
+    h = harness(); road_id = h.adopted(); terminal_cycle(h)
+    h.build_script = function(_, done)
+        h.after(0, function() done({code = 'partial_build', reason = 'scripted partial write'}) end)
+        return {cancel = function() end}
+    end
+    assert(h.run_cycle(road_id))
+    local road = h.road(road_id)
+    assert(road.state == 'uncertain' and road.pending.writes == 'some' and road.completion == nil)
+    assert(h.growth_store:entry(road.pending.segment_id).state == 'uncertain')
+end)
+
+test('terminal publication failure stays uncertain and reserves the footprint', function()
+    local h = harness()
+    local road_id = h.adopted()
+    terminal_cycle(h)
+    local set = h.storage.set
+    h.storage.set = function(k, value)
+        if k:find('registry$') then
+            local registry = fx.deserialize(value)
+            if registry.roads[road_id].state == 'terminal' then error('scripted publication failure') end
+        end
+        return set(k, value)
+    end
+    assert(h.run_cycle(road_id))
+    local road = h.road(road_id)
+    assert(road.state == 'uncertain' and road.pending.writes == 'all' and road.completion == nil)
+    local sid = road.pending.segment_id
+    local record = assert(h.growth_store:load_record(sid))
+    local p = record.completion.location
+    assert(h.growth_store:entry(sid).state == 'uncertain')
+    assert(#assert(h.growth_store:collect({x1=p.x, x2=p.x, z1=p.z, z2=p.z})) > 0)
+    h.restart()
+    assert(h.road(road_id).state == 'uncertain')
+    local id, err = h.growth:extend(road_id, 'admin')
+    assert(not id and err.code == 'not_extendable' and h.builds == 1)
+end)
+
+test('terminal record storage failure prevents construction', function()
+    local h = harness()
+    local road_id = h.adopted()
+    terminal_cycle(h)
+    local set = h.storage.set
+    h.storage.set = function(k, value)
+        if k:find('segment/') and value ~= '' then
+            local record = fx.deserialize(value)
+            if record and record.completion and record.completion.kind == 'port' then
+                error('scripted terminal record failure')
+            end
+        end
+        return set(k, value)
+    end
+    assert(h.run_cycle(road_id))
+    local road = h.road(road_id)
+    assert(road.state == 'stopped' and road.stop.code == 'storage_failed' and h.builds == 0)
+end)
+
 test('growth failures never break the outward road and dependencies are required', function()
     local h = harness()
     h.growth.hooks.prepare = function() error('boom') end

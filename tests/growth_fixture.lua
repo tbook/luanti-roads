@@ -10,6 +10,7 @@ local planner = dofile('src/planner.lua')
 local plans = dofile('src/plans.lua')
 local build = dofile('src/build.lua')
 local surface = dofile('src/surface.lua')
+local dock_geometry = dofile('src/dock_geometry.lua')
 local outward = dofile('src/outward.lua')
 local outward_store = dofile('src/outward_store.lua')
 local growth = dofile('src/growth.lua')
@@ -18,6 +19,7 @@ local growth_policy = dofile('src/growth_policy.lua')
 local fx = dofile('tests/outward_fixture.lua')
 assert(edges.set_raster(raster)); assert(planner.set_edges(edges)); assert(plans.set_dependencies(raster, edges))
 planner.set_seam_dependencies(seam, raster); plans.set_seam_dependency(seam); build.set_seam_dependencies(seam, raster)
+build.set_dock_dependency(dock_geometry)
 local SID, EAST = 'auto:3:-2', '+x:0:0'
 local STONE, COBBLE = 'mcl_core:stone', 'mcl_core:cobble'
 local function copy(v)
@@ -43,7 +45,7 @@ local function harness(options)
     end
     h.access = {get_node = function(p) local n = node_at(p.x, p.y, p.z); return {name = n.name, param2 = n.param2} end,
         has_metadata = function(p) return h.meta[key(p)] or false end,
-        is_protected = function() return false end}
+        is_protected = function() return false end, get_natural_light = function() return 15 end}
     local function has_timer() return false end
     function h.set(x, y, z, node) h.nodes[x..':'..y..':'..z] = node end
 
@@ -171,7 +173,12 @@ local function harness(options)
         if job and h.planner_wrap then return h.planner_wrap(job, c, request) end
         return job, err
     end
-    local function compose(terrain, route, c) return plans.compose(terrain, route, c) end
+    local function compose(terrain, route, c)
+        if h.compose_script then return h.compose_script(terrain,route,c) end
+        local plan, err = plans.compose(terrain, route, c)
+        if plan and h.compose_override then return h.compose_override(plan) end
+        return plan, err
+    end
 
     local function wire()
         h.growth_store = growth_store.new({storage = h.storage, serialize = fx.serialize, deserialize = fx.deserialize,

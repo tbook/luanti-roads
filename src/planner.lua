@@ -115,6 +115,24 @@ function planner.new(terrain, request, config)
     local ground_b = request.provenance.goal.ground
     local pa,pb=request.provenance.start,request.provenance.goal
     local growth=request.start_seam~=nil
+    local terminal=request.terminal_dock
+    if terminal~=nil then
+        local d=type(terminal)=='table' and terminal.direction
+        local h=type(terminal)=='table' and terminal.arrival_heading
+        if type(terminal)~='table' or not growth or pb.connector or request.goal_attachment~=nil or terminal.version~=1
+            or not point(terminal.landing,true) or not same(terminal.landing,b)
+            or type(d)~='table' or not integer(h) or h<0 or h>7 or h%2~=0
+            or d.x~=HEADINGS[h+1][1] or d.z~=HEADINGS[h+1][2]
+            or terminal.deck_y~=b.y or terminal.water_y~=b.y-1 then
+            return nil,failure('invalid_endpoint','invalid terminal dock goal')
+        end
+        if type(config.dock_geometry)~='table' or type(config.dock_geometry.evidence)~='function'
+            or type(config.dock_classify)~='function' then
+            return nil,failure('invalid_config','terminal dock evidence dependencies are required')
+        end
+        local evidence,why=config.dock_geometry.evidence(terminal,terrain.bounds,config.dock_classify)
+        if not evidence then return nil,failure('invalid_endpoint','invalid terminal dock evidence: '..tostring(why)) end
+    end
     local final_headings
     if growth then
         if not seam or not raster or pa.connector then
@@ -125,6 +143,7 @@ function planner.new(terrain, request, config)
         terrain=overlay
         valid,err,final_headings=seam.check_goal_attachment(request)
         if not valid then return nil,err end
+        if terminal then final_headings={[terminal.arrival_heading]=true} end
     elseif request.start_heading~=nil or pa.origin=='growth_seam' or request.goal_attachment~=nil then
         return nil,failure('invalid_endpoint','growth provenance requires a seam')
     end
@@ -143,7 +162,7 @@ function planner.new(terrain, request, config)
         or math.abs(ground_b.y-b.y) > 2)) then
         return nil, failure('invalid_endpoint', 'endpoints must be distinct, aligned, and within range')
     end
-    local checked={a,b}
+    local checked=terminal and {a} or {a,b}
     if not pa.connector and not growth then checked[#checked+1]=pa.ground end
     if not pb.connector then checked[#checked+1]=pb.ground end
     for _,p in ipairs(checked) do
@@ -152,7 +171,14 @@ function planner.new(terrain, request, config)
             return nil, failure('invalid_endpoint', 'endpoint does not match surveyed ground', {position=copy(p)})
         end
     end
-    if type(edges.check_goal_cap) == 'function' then
+    if terminal then
+        local ok,c=pcall(terrain.get_column,b.x,b.z)
+        if not ok or type(c)~='table' or c.status~='ok'
+            or (b.y~=c.ground_y and b.y~=c.ground_y+1) then
+            return nil,failure('invalid_endpoint','terminal landing is not supported natural ground')
+        end
+    end
+    if not terminal and type(edges.check_goal_cap) == 'function' then
         local feasible, cap_error = edges.check_goal_cap(terrain, b, {road_material=road_material})
         if not feasible then return nil, cap_error end
     end
@@ -176,7 +202,8 @@ function planner.new(terrain, request, config)
         while rec do
             local x,z = a.x+4*rec.i,a.z+4*rec.j
             local col = terrain.get_column(x,z)
-            reversed[#reversed+1] = {x=x,y=rec.parent and col.ground_y or a.y,z=z}
+            reversed[#reversed+1] = {x=x,y=terminal and rec.i==goal_i and rec.j==goal_j and b.y
+                or rec.parent and col.ground_y or a.y,z=z}
             if rec.parent then headings[#headings+1] = rec.heading end
             rec = rec.parent
         end
@@ -245,7 +272,8 @@ function planner.new(terrain, request, config)
                 else headings = {rec.heading,(rec.heading+1)%8,(rec.heading+7)%8} end
                 for _,h in ipairs(headings) do
                     local edge = edges.evaluate(terrain,a,rec,h,{weights=weights, road_material=road_material, constraints=constraints,
-                        start_seam=growth and self.request.start_seam or nil, initial=rec.parent==nil})
+                        start_seam=growth and self.request.start_seam or nil, initial=rec.parent==nil,
+                        terminal_goal=terminal and {x=b.x,y=b.y,z=b.z,heading=terminal.arrival_heading} or nil})
                     if not edge.ok then
                         if not local_errors[edge.code] then return finish('failed',failure(edge.code,edge.reason,{position=edge.position})) end
                         self.metrics.rejections[edge.code] = (self.metrics.rejections[edge.code] or 0) + 1

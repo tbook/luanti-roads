@@ -33,6 +33,7 @@ local outward_policy=load("src/outward_policy.lua")
 local outward_auto=load("src/outward_auto.lua")
 local outward_cardinal=load("src/outward_cardinal.lua")
 local road_shapes=load("src/road_shapes.lua")
+local dock_geometry=load("src/dock_geometry.lua")
 
 assert(edges.set_raster(raster))
 assert(planner.set_edges(edges))
@@ -43,6 +44,7 @@ plans.set_seam_dependency(seam)
 seam.set_classify(surface.classify)
 plans.set_shapes_dependency(road_shapes)
 build.set_seam_dependencies(seam,raster)
+build.set_dock_dependency(dock_geometry)
 
 local function world_config()
     local vars=rawget(_G,"mcl_vars")
@@ -77,10 +79,15 @@ local ops={now=now,after=function(delay,fn) core.after(delay,fn) end,
     new_planner=function(terrain,request,config)
         local planner_config={weights=config.weights,road_material=config.road_material,
             max_expansions=config.max_expansions,seam_access=config.seam_access,
-            seam_has_timer=config.seam_has_timer}
+            seam_has_timer=config.seam_has_timer,dock_geometry=dock_geometry,dock_classify=surface.classify}
         return planner.new(terrain,request,planner_config)
     end,
-    compose=function(terrain,route,config) return plans.compose(terrain,route,config) end,
+    compose=function(terrain,route,config)
+        local options={}
+        for k,v in pairs(config) do options[k]=v end
+        options.dock_geometry=dock_geometry; options.dock_classify=surface.classify
+        return plans.compose(terrain,route,options)
+    end,
     start_build=function(plan,done,guard)
         return build.new(plan,{now=now,guard=guard,after=function(delay,fn) core.after(delay,fn) end,
             load=function(minp,maxp) return core.load_area(minp,maxp) end,

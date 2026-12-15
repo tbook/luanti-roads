@@ -33,6 +33,19 @@ construction safeguards. Candidate qualification does not prove the planner can
 route to the landing, and the existing planner does not yet accept these as a
 special goal. No discovery result authorizes construction.
 
+`src/dock_geometry.lua` supplies a separate pure `footprints(candidate)` helper
+for version 1 geometry. It checks fixed dimensions, material, elevation,
+direction, arrival heading and coordinate limits, then derives deck positions
+and broad-water positions. It does not validate observations, terrain,
+protection, joins or construction, and is not wired into the builder.
+The separate `evidence(candidate, bounds, classify)` helper independently
+checks the candidate's required land, transition, water and open-air nodes and
+returns a bounded subset of exact expectations and top-of-window light check
+positions. It rejects missing or unsafe observations and a falsely reported
+first water row. It is groundwork only: a construction preflight must recheck
+the returned expectations and natural light, and independently validate the
+approach, join, writes, and total resource limits.
+
 Candidates use the source endpoint's four-node lattice. Direction chooses the
 largest component of the preferred outward vector, breaking equal magnitudes
 in favor of X. Sites sort by squared distance, absolute lateral offset, signed

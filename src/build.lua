@@ -1,11 +1,12 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Load existing mapblocks in small batches, then validate and write without yielding.
 local build={}
-local seam,raster
+local seam,raster,dock_geometry
 -- Two-node plants cleared as a pair. Keys are canonical materials (surface.lua).
 local TALL_TOP={['mcl_flowers:double_fern']='mcl_flowers:double_fern_top',
     ['mcl_flowers:double_grass']='mcl_flowers:double_grass_top'}
 function build.set_seam_dependencies(s,r) seam,raster=s,r end
+function build.set_dock_dependency(d) dock_geometry=d end
 local function fail(code,reason) return {code=code,reason=reason} end
 local function diagnostic_value(value)
     if value==nil then return 'unknown' end
@@ -83,15 +84,33 @@ function build.new(plan,ops,done)
             return nil,fail('build_failed','invalid road shape or write')
         end
     end
+    local terminal=plan.version==4
+    local dock_evidence,dock_exact
+    if terminal then
+        local g=type(plan.dock)=='table' and plan.dock.geometry
+        if not dock_geometry or type(dock_geometry.evidence)~='function' or type(ops)~='table'
+            or type(ops.classify)~='function' or type(plan.request)~='table'
+            or not equal(g,plan.request.terminal_dock) then
+            return nil,fail('build_failed','invalid terminal dock dependencies or geometry')
+        end
+        local why
+        dock_evidence,why=dock_geometry.evidence(g,plan.survey_bounds,ops.classify)
+        if not dock_evidence then return nil,fail('build_failed','invalid dock evidence: '..tostring(why)) end
+        dock_exact={}
+        for _,p in ipairs(dock_evidence.expectations) do dock_exact[p.x..':'..p.y..':'..p.z]=true end
+    elseif plan.dock~=nil or (plan.request and plan.request.terminal_dock~=nil) then
+        return nil,fail('build_failed','terminal dock requires version 4')
+    end
     local e=plan.endpoints or {}
     local provenance=plan.request and plan.request.provenance or {}
     local has_connector=(e.start and e.start.connector) or (e.goal and e.goal.connector)
-    if (plan.version~=1 and plan.version~=2 and plan.version~=3)
+    if (plan.version~=1 and plan.version~=2 and plan.version~=3 and plan.version~=4)
         or (plan.version==1 and (plan.connector_version~=nil or has_connector))
         or (plan.version==2 and (plan.connector_version~=1 or not has_connector))
         or (plan.version==3 and (plan.seam_version~=1 or (e.start and e.start.connector)
             or plan.connector_version~=((e.goal and e.goal.connector) and 1 or nil)))
-        or (plan.version~=3 and plan.seam_version~=nil)
+        or (plan.version==4 and (plan.seam_version~=1 or has_connector or plan.connector_version~=nil))
+        or (plan.version~=3 and plan.version~=4 and plan.seam_version~=nil)
         or plan.connector or plan.connectors or e.connector or e.connectors
         or provenance.connector or provenance.connectors
         or (e.start and e.start.connectors) or (e.goal and e.goal.connectors)
@@ -119,7 +138,7 @@ function build.new(plan,ops,done)
             end
         end
     end
-    if plan.version==3 then
+    if plan.version==3 or terminal then
         local request=plan.request
         local patch=request and request.start_seam
         local ok=seam and raster and seam.validate(raster,patch)
@@ -145,11 +164,31 @@ function build.new(plan,ops,done)
         end
         for _,p in ipairs(plan.writes) do
             if not valid_position(p) or written[key(p)] or not observed[key(p)]
-                or (p.kind~='road' and p.kind~='air' and p.kind~='fill')
+                or (p.kind~='road' and p.kind~='air' and p.kind~='fill' and not (terminal and p.kind=='dock'))
                 or (p.kind=='fill' and (type(p.material)~='string' or p.material=='')) then
                 return nil,fail('build_failed','invalid or uninspected growth write')
             end
             written[key(p)]=p
+        end
+        local deck={}
+        if terminal then
+            local g=plan.dock.geometry
+            if not equal(request.goal,g.landing) or request.goal_attachment~=nil
+                or plan.headings[#plan.headings]~=g.arrival_heading then
+                return nil,fail('build_failed','invalid dock approach heading or landing')
+            end
+            for _,p in ipairs(dock_evidence.expectations) do
+                local q=exact[key(p)]
+                if not q or not equal(q,p) then return nil,fail('build_failed','missing exact dock evidence') end
+                exact[key(p)]=nil
+            end
+            for _,p in ipairs(dock_evidence.deck) do
+                local k=key(p); deck[k]=true
+                local w=written[k]
+                if not w or w.kind~='dock' or w.material~='mcl_core:wood' or w.name~=nil or w.param2~=nil then
+                    return nil,fail('build_failed','missing or invalid dock deck write')
+                end
+            end
         end
         for _,p in ipairs(patch.preserved) do
             local q=exact[key(p)]
@@ -202,7 +241,9 @@ function build.new(plan,ops,done)
                 or math.min(math.abs(h-heading),8-math.abs(h-heading))>1 then
                 return nil,fail('build_failed','invalid growth route heading')
             end
-            local edge=raster.segment(a,b)
+            local edge
+            if terminal and i==#plan.headings then edge=raster.terminal_segment(a,b)
+            else edge=raster.segment(a,b) end
             if not edge or edge.grade>0.25 or not raster.join(prior,edge)
                 or not raster.join({columns=patch.surfaces},edge) then
                 return nil,fail('build_failed','invalid growth route geometry')
@@ -223,6 +264,24 @@ function build.new(plan,ops,done)
             end
             route_surfaces[k]=route_surfaces[k] or {x=p.x,y=p.y,z=p.z}
         end
+        if terminal then
+            local landing={}
+            for i=1,3 do local p=dock_evidence.deck[i]; landing[p.x..':'..p.z]=true end
+            for i,p in ipairs(dock_evidence.deck) do
+                local q=route_surfaces[p.x..':'..p.z]
+                if (i<=3 and (not q or q.y~=p.y)) or (i>3 and q) then
+                    return nil,fail('build_failed','invalid dock and approach join')
+                end
+                if i>3 then
+                    for _,d in ipairs({{1,0},{-1,0},{0,1},{0,-1}}) do
+                        local k=(p.x+d[1])..':'..(p.z+d[2])
+                        if route_surfaces[k] and not landing[k] then
+                            return nil,fail('build_failed','approach touches dock beyond landing')
+                        end
+                    end
+                end
+            end
+        end
         local function state(p,y)
             local id=p.x..':'..y..':'..p.z
             local entry=observed[id]
@@ -242,7 +301,7 @@ function build.new(plan,ops,done)
             local q=preserved_nodes[key(p)]
             local shaped_seam=q~=nil and write_shape_ok({kind='road',name=q.name,param2=q.param2})
             if not road or not ((road.kind=='natural' and road.material=='mcl_core:cobble' and not write)
-                or (write and write.kind=='road') or shaped_seam) then
+                or (write and (write.kind=='road' or terminal and deck[key(p)] and write.kind=='dock')) or shaped_seam) then
                 return nil,fail('build_failed','missing road expectation or required write')
             end
             for y=p.y+1,p.y+3 do
@@ -284,17 +343,20 @@ function build.new(plan,ops,done)
         for _,p in ipairs(plan.writes) do
             local surface=route_surfaces[p.x..':'..p.z]
             local entry=observed[key(p)]
+            if entry and entry.name then entry=ops.classify({name=entry.name,param2=entry.param2},entry.has_metadata) end
             local bottom=surface and state(p,surface.y+3)
             local fern_top=surface and p.y==surface.y+4 and bottom
                 and bottom.kind=='replaceable' and TALL_TOP[bottom.material]
                 and entry.kind=='replaceable' and entry.material==TALL_TOP[bottom.material]
-            if not surface or p.y<surface.y-1 or (p.y>surface.y+3 and not fern_top)
-                or (p.y==surface.y and p.kind~='road')
-                or (p.y<surface.y and p.kind~='fill')
-                or (p.y>surface.y and p.kind~='air')
+            local deck_write=terminal and p.kind=='dock' and deck[key(p)]
+            if (not surface and not deck_write) or (surface and p.y<surface.y-1) or (surface and p.y>surface.y+3 and not fern_top)
+                or (surface and p.y==surface.y and p.kind~='road' and not deck_write)
+                or (surface and p.y<surface.y and p.kind~='fill')
+                or (surface and p.y>surface.y and p.kind~='air')
+                or (p.kind=='dock' and not deck_write)
                 or (transition_columns[p.x..':'..p.z] and (p.name~=nil or p.param2~=nil))
-                or entry.protected~=false
-                or (entry.kind~='natural' and entry.kind~='air' and entry.kind~='replaceable') then
+                or observed[key(p)].protected~=false
+                or (not deck_write and entry.kind~='natural' and entry.kind~='air' and entry.kind~='replaceable') then
                 return nil,fail('build_failed','write outside growth geometry')
             end
         end
@@ -392,27 +454,38 @@ function build.new(plan,ops,done)
                 return finish(type(why)=='table' and why or fail('build_failed','construction guard rejected the plan'))
             end
         end
+        if terminal then
+            if type(ops.access.get_natural_light)~='function' then
+                return finish(fail('build_failed','dock daylight check unavailable'))
+            end
+            for _,p in ipairs(dock_evidence.light_checks) do
+                if ops.access.get_natural_light(p,0.5)~=15 then
+                    return finish(fail('stale_plan','dock daylight changed or is unknown'))
+                end
+            end
+        end
         -- Snow can melt while a long search runs. A planned clear already
         -- removes the snow, so its disappearance has the same outcome.
         local clears={}
         for _,p in ipairs(plan.writes) do
             if p.kind=='air' then clears[p.x..':'..p.y..':'..p.z]=true end
         end
-        local seam_index=plan.version==3 and seam.preserved_index(plan.request.start_seam.preserved) or nil
+        local seam_index=(plan.version==3 or terminal) and seam.preserved_index(plan.request.start_seam.preserved) or nil
         for _,p in ipairs(plan.expectations) do
             local node=ops.access.get_node(p)
             local meta=node and ops.access.has_metadata(p)
             local entry=ops.classify(node,meta)
             local timer=ops.has_timer(p)
-            if timer or (plan.version==3 and p.name~=nil and timer~=false) then
+            if timer or (terminal and timer~=false) or (plan.version==3 and p.name~=nil and timer~=false) then
                 return finish(fail(plan.version==3 and p.name~=nil and 'seam_changed' or 'stale_plan',
                     'a node timer is active or unknown in the construction footprint'))
             end
             local protected=ops.access.is_protected(p,plan.owner)
             if p.name ~= nil then
+                local is_dock=terminal and dock_exact[p.x..':'..p.y..':'..p.z]
                 local same_name=node and (node.name==p.name
-                    or seam~=nil and seam.canonical(node.name)==seam.canonical(p.name))
-                if (plan.version~=2 and plan.version~=3) or not node
+                    or (not is_dock and seam~=nil and seam.canonical(node.name)==seam.canonical(p.name)))
+                if (plan.version~=2 and plan.version~=3 and not terminal) or not node
                     or (not (same_name and node.param2==p.param2)
                         and not (seam_index and seam_index[p.x..':'..p.y..':'..p.z]
                             and seam.matches_node(p,node,seam_index))) or meta~=p.has_metadata

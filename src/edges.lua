@@ -520,11 +520,24 @@ function edges.evaluate(terrain, anchor, state, next_heading, config)
     local to
     to, code, reason = world_point(terrain, next_x, next_z)
     if not to then return fail(code, reason, {x = next_x, z = next_z}) end
+    local terminal=config and config.terminal_goal
+    local is_terminal=terminal and next_x==terminal.x and next_z==terminal.z
+    if is_terminal then
+        if next_heading~=terminal.heading or type(raster.terminal_segment)~='function' then
+            return fail('connector','terminal landing requires its cardinal arrival heading',to)
+        end
+        if terminal.y~=to.y and terminal.y~=to.y+1 then
+            return fail('connector','terminal landing differs from natural ground',to)
+        end
+        to.y=terminal.y
+    end
     local horizontal = math.sqrt((next_x - current_x)^2 + (next_z - current_z)^2)
     local grade = math.abs(to.y - from.y) / horizontal
     if grade > MAX_GRADE then return fail("grade", "edge grade exceeds 1:4", to) end
 
-    local segment, err = raster.segment(from, to)
+    local segment, err
+    if is_terminal then segment,err=raster.terminal_segment(from,to)
+    else segment,err=raster.segment(from,to) end
     if not segment then return fail(err.code, err.reason, err.position) end
     if config and config.start_seam then
         local joined

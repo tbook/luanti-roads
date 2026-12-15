@@ -302,6 +302,8 @@ dofile("tests/planner.lua")
 dofile("tests/plans.lua")
 dofile("tests/surface.lua")
 dofile("tests/dock_candidates.lua")
+dofile("tests/dock_geometry.lua")
+dofile("tests/dock_construction.lua")
 
 dofile("tests/forest.lua")
 dofile("tests/connectors.lua")
