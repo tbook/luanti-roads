@@ -70,6 +70,24 @@ function raster.segment(a, b)
     return {columns = columns, length = length, grade = math.abs(b.y - a.y) / length}
 end
 
+-- A terminal landing ends at b, rather than retaining the brush cap beyond
+-- the shoreline. Only a cardinal arrival can join the three-wide dock.
+function raster.terminal_segment(a, b)
+    local segment, err = raster.segment(a, b)
+    if not segment then return nil, err end
+    local dx,dz=b.x-a.x,b.z-a.z
+    if dx~=0 and dz~=0 then
+        return failure('invalid_endpoint', 'terminal landing requires a cardinal arrival', b)
+    end
+    local sx,sz=dx/4,dz/4
+    local columns={}
+    for _,p in ipairs(segment.columns) do
+        if (p.x-b.x)*sx+(p.z-b.z)*sz<=0 then columns[#columns+1]=p end
+    end
+    segment.columns=columns
+    return segment
+end
+
 function raster.join(previous, current)
     if type(previous) ~= "table" or type(previous.columns) ~= "table"
         or type(current) ~= "table" or type(current.columns) ~= "table" then

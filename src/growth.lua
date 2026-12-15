@@ -37,6 +37,13 @@ local function copy(value)
     for k, v in pairs(value) do result[k] = copy(v) end
     return result
 end
+local function equal(a, b)
+    if type(a) ~= type(b) then return false end
+    if type(a) ~= "table" then return a == b end
+    for k, v in pairs(a) do if not equal(v, b[k]) then return false end end
+    for k in pairs(b) do if a[k] == nil then return false end end
+    return true
+end
 local function error_result(code, reason, extra)
     local result = extra or {}
     result.code = code; result.reason = reason
@@ -219,6 +226,36 @@ function growth.new(ops)
                 end
             end
         end
+        if plan.version == 4 then
+            local d = type(plan.dock) == "table" and plan.dock.geometry
+            if type(d) ~= "table" or d.version ~= 1 or d.material ~= "mcl_core:wood" or d.width ~= 3
+                or not point(d.landing) or not cardinal(d.direction) or not integer(d.water_y)
+                or d.deck_y ~= d.water_y + 1 or d.landing.y ~= d.deck_y
+                or not integer(d.first_water_row) or d.first_water_row < 1 or d.first_water_row > 4
+                or d.length ~= d.first_water_row + 10 then
+                return nil, error_result("invalid_geometry", "invalid terminal dock geometry")
+            end
+            local dx, dz = d.direction.x, d.direction.z
+            local heading = dx == 1 and 0 or dz == 1 and 2 or dx == -1 and 4 or 6
+            if d.arrival_heading ~= heading then
+                return nil, error_result("invalid_geometry", "invalid terminal dock heading")
+            end
+            for row = 0, d.length - 1 do
+                for side = -1, 1 do
+                    local p = {x = d.landing.x + row * dx - side * dz, y = d.deck_y,
+                        z = d.landing.z + row * dz + side * dx}
+                    if not point(p) then return nil, error_result("invalid_geometry", "dock exceeds coordinate limits") end
+                    local key = key2(p)
+                    if map[key] ~= nil and map[key] ~= p.y then
+                        return nil, error_result("invalid_geometry", "dock conflicts with approach height", {position = p})
+                    end
+                    if map[key] == nil then
+                        map[key] = p.y; list[#list + 1] = p; extra[#extra + 1] = p
+                        if #list > MAX_COLUMNS then return nil, error_result("storage_budget", "dock footprint exceeds limit") end
+                    end
+                end
+            end
+        end
         return list, extra
     end
 
@@ -259,6 +296,66 @@ function growth.new(ops)
                 has_metadata = meta, protected = protected, has_timer = timer}
         end
         return snapshot
+    end
+
+    -- Save a bounded post-build check: all writes and every deck surface,
+    -- including any no-op deck writes. The builder separately preflights the
+    -- full plan's observations, including the broad-water evidence.
+    local function terminal_verification(plan, snapshot)
+        local expected, final = {}, {}
+        local function key(p) return p.x .. ":" .. p.y .. ":" .. p.z end
+        for _, p in ipairs(snapshot) do expected[key(p)] = p end
+        local function add(p, name, param2)
+            local id = key(p)
+            if not expected[id] or type(name) ~= "string" or name == "" then return false end
+            final[id] = {x = p.x, y = p.y, z = p.z, name = name, param2 = param2 or 0,
+                has_metadata = false, protected = false}
+            return true
+        end
+        local d = plan.dock.geometry
+        local deck = {}
+        for row = 0, d.length - 1 do for side = -1, 1 do
+            local p = {x = d.landing.x + row * d.direction.x - side * d.direction.z, y = d.deck_y,
+                z = d.landing.z + row * d.direction.z + side * d.direction.x}
+            deck[key(p)] = true
+            if not add(p, d.material, 0) then return nil, error_result("invalid_geometry", "missing dock surface observation", {position = p}) end
+        end end
+        local seen = {}
+        for _, w in ipairs(plan.writes) do
+            local id = key(w)
+            if seen[id] then return nil, error_result("invalid_geometry", "duplicate terminal write", {position = w}) end
+            seen[id] = true
+            local name = w.kind == "road" and (w.name or "mcl_core:cobble")
+                or w.kind == "air" and "air" or (w.kind == "fill" or w.kind == "dock") and w.material
+            if deck[id] and (w.kind ~= "dock" or name ~= d.material or (w.param2 or 0) ~= 0) then
+                return nil, error_result("invalid_geometry", "dock surface write conflicts with geometry", {position = w})
+            end
+            if not add(w, name, w.param2) then return nil, error_result("invalid_geometry", "invalid or unobserved terminal write", {position = w}) end
+        end
+        local result = {}
+        for _, p in pairs(final) do result[#result + 1] = p end
+        table.sort(result, function(a, b)
+            if a.x ~= b.x then return a.x < b.x end
+            if a.y ~= b.y then return a.y < b.y end
+            return a.z < b.z
+        end)
+        return result
+    end
+
+    local function verify_terminal(nodes, owner)
+        local unavailable = load_expectation_blocks({expectations = nodes})
+        if unavailable then return nil, unavailable end
+        for _, p in ipairs(nodes) do
+            local ok, node = pcall(access.get_node, p)
+            local mok, meta = pcall(access.has_metadata, p)
+            local pok, protected = pcall(access.is_protected, p, owner)
+            local tok, timer = pcall(ops.has_timer, p)
+            if not ok or not seam.matches_node(p, node) or not mok or meta ~= false
+                or not pok or protected ~= false or not tok or timer ~= false then
+                return nil, error_result("terminal_unverified", "terminal node differs from its intended state", {position = p})
+            end
+        end
+        return true
     end
 
     -- The exact intended final nodes of a final attachment, saved with the
@@ -485,7 +582,7 @@ function growth.new(ops)
             retired = copy(road.retired), attempts = trimmed(road), next_seq = road.next_seq,
             stage = act and act.stage or nil, timings = timings, active = act ~= nil, explanation = CONSERVATIVE[road.state],
             scan = copy(view.scan), candidates = copy(view.candidates), rejected = copy(view.rejected),
-            result = latest and latest.result or nil, connected = copy(road.connected),
+            result = latest and latest.result or nil, connected = copy(road.connected), completion = copy(road.completion),
             budgets = {chunks = MAX_CHUNKS, expansions = MAX_EXPANSIONS, destination_chunks = DEST_CHUNKS,
                 reserved_chunks = MAX_CHUNKS - DEST_CHUNKS, destination_expansions = DEST_EXPANSIONS,
                 reserved_expansions = RESERVED_EXPANSIONS, attempts = MAX_ATTEMPTS,
@@ -653,7 +750,14 @@ function growth.new(ops)
         local sid = act.segment_id
         local record = act.record
         -- Exact readback of the new seam, then the saved result, then the registry.
-        local good, rerr = check_seam(record.next_seam, act.owner)
+        local terminal = record.completion and record.completion.kind == "port"
+        local good, rerr
+        if terminal then
+            good, rerr = check_seam(record.start_seam, act.start_owner)
+            if good then good, rerr = verify_terminal(record.verification, act.owner) end
+        else
+            good, rerr = check_seam(record.next_seam, act.owner)
+        end
         record.build = {writes = metrics and metrics.writes, pause_seconds = metrics and metrics.pause_seconds}
         if not good then
             record.state = "built"; record.seam_status = "mismatch"
@@ -670,7 +774,7 @@ function growth.new(ops)
         -- Only a verified final attachment is "connected"; a waypoint or a
         -- directional segment is never reported as arrival.
         local attempt = act.attempt or {}
-        local result = attempt.kind ~= "destination" and "directional"
+        local result = terminal and "port" or attempt.kind ~= "destination" and "directional"
             or (attempt.mode == "final" and "connected" or "partial_progress")
         if result == "connected" then
             local att = act.attachment
@@ -696,9 +800,14 @@ function growth.new(ops)
                 if claim.segment_id == sid then claim.state = "held" end
             end
             road.revision = road.revision + 1
-            road.endpoint = copy(record.next_seam.endpoint); road.local_heading = record.next_seam.heading
+            road.endpoint = copy(terminal and record.completion.location or record.next_seam.endpoint)
+            road.local_heading = terminal and record.completion.heading or record.next_seam.heading
             road.last_segment_id = sid; road.state = "open"; road.pending = nil; road.stop = nil
             road.activation = "needs_departure"
+            if terminal then
+                road.state = "terminal"; road.activation = "consumed"
+                road.completion = copy(record.completion)
+            end
             if result == "connected" then
                 local dest = attempt.descriptor
                 road.state = "connected"
@@ -790,8 +899,14 @@ function growth.new(ops)
                 "the server map save interval is too long to guarantee durability before construction"))
         end
         -- Footprint of what is about to be built, and complete coverage of it.
-        if type(plan) ~= "table" or plan.version ~= 3 or type(plan.centerline) ~= "table" or #plan.centerline < 3 then
+        local terminal = type(plan) == "table" and plan.version == 4
+        if type(plan) ~= "table" or (plan.version ~= 3 and not terminal) or type(plan.centerline) ~= "table"
+            or type(plan.writes) ~= "table" or type(plan.expectations) ~= "table"
+            or #plan.centerline < (terminal and 2 or 3) then
             return attempt_failed(act, error_result("segment_too_short", "a continuation needs at least two edges to carry a seam"))
+        end
+        if terminal and (type(plan.request) ~= "table" or not equal(plan.request.start_seam, act.patch)) then
+            return attempt_failed(act, error_result("seam_changed", "terminal approach does not preserve the source seam"))
         end
         local list, extra = source_surfaces(plan)
         if not list then return attempt_failed(act, extra) end
@@ -819,14 +934,34 @@ function growth.new(ops)
         -- Intended final seam from exact pre-write states plus the plan's writes.
         local snapshot, serr = capture_snapshot(plan)
         if not snapshot then return attempt_failed(act, serr) end
-        local derived, derr = seam.derive(raster, plan, list, snapshot, ops.classify)
-        if not derived then return attempt_failed(act, derr) end
+        local derived, verification, completion, derr
+        if terminal then
+            verification, derr = terminal_verification(plan, snapshot)
+            if not verification then return attempt_failed(act, derr) end
+            local d = plan.dock.geometry
+            completion = {kind = "port", location = {x = d.landing.x + (d.length - 1) * d.direction.x,
+                y = d.deck_y, z = d.landing.z + (d.length - 1) * d.direction.z},
+                heading = d.arrival_heading, segment_id = sid}
+        else
+            derived, derr = seam.derive(raster, plan, list, snapshot, ops.classify)
+            if not derived then return attempt_failed(act, derr) end
+        end
         record_attempt(act, "composed", nil)
         local record = {schema = 1, kind = "segment", id = sid, road_id = act.road_id,
             origin_op_id = act.origin_op_id, sequence = act.sequence, from_revision = act.from_revision,
             owner = act.owner, geometry_version = 1, policy_version = 1,
             centerline = copy(plan.centerline), headings = copy(plan.headings),
             start_seam = copy(act.patch), next_seam = derived, footprint = summary,
+            -- Construction retains its full evidence in act.plan. Persist only
+            -- the geometry needed to identify the dock; the bounded post-build
+            -- verification below is not a copy of the broad-water preflight.
+            dock = terminal and {version = plan.dock.geometry.version, material = plan.dock.geometry.material,
+                width = plan.dock.geometry.width, water_y = plan.dock.geometry.water_y,
+                deck_y = plan.dock.geometry.deck_y, first_water_row = plan.dock.geometry.first_water_row,
+                length = plan.dock.geometry.length, landing = copy(plan.dock.geometry.landing),
+                direction = copy(plan.dock.geometry.direction), arrival_heading = plan.dock.geometry.arrival_heading} or nil,
+            completion = completion,
+            verification = verification,
             destination = act.attempt.kind == "destination" and {kind = act.attempt.descriptor.kind,
                 id = act.attempt.descriptor.id, approach_id = act.attempt.approach_id, mode = act.attempt.mode,
                 revision = act.attempt.descriptor.revision, position = copy(act.attempt.descriptor.position)} or nil,
@@ -1269,6 +1404,7 @@ function growth.new(ops)
         uncertain = "an earlier segment may have been written; it needs a separately reviewed recovery decision",
         retired = "this road was retired",
         connected = "this road is connected and does not grow",
+        terminal = "this road has reached a terminal port and does not grow",
         stopped = "this road is stopped; use retry after reviewing the reason",
     }
 
@@ -1468,7 +1604,13 @@ function growth.new(ops)
         end
         local patch = record.next_seam
         report.world = {segment_id = target_id, intended = road.pending and "pending segment seam" or "current endpoint seam"}
-        if type(patch) == "table" and seam.validate(raster, patch) then
+        if record.completion and record.completion.kind == "port" and type(record.verification) == "table"
+            and #record.verification > 0 then
+            local cmp = compare_list(record.verification)
+            report.world.intended = "terminal writes and dock surfaces"
+            report.world.comparison = cmp
+            report.world.status = cmp.matches and "matches_intended" or "mismatch"
+        elseif type(patch) == "table" and seam.validate(raster, patch) then
             local cmp = compare_patch(patch)
             report.world.comparison = cmp
             report.world.status = cmp.matches and "matches_intended" or "mismatch"

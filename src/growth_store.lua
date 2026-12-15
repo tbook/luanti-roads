@@ -16,7 +16,7 @@ local LIMITS = {roads = 128, segments = 1024, road_segments = 128, segment_bytes
 store.LIMITS = LIMITS
 
 local ROAD_STATES = {open = true, planning = true, building = true, stopped = true, uncertain = true,
-    retired = true, connected = true}
+    retired = true, connected = true, terminal = true}
 -- Segment/seed entries that reserve space in the index.
 local SEGMENT_STATES = {intended = true, verified = true, unverified = true, building = true,
     built = true, uncertain = true}

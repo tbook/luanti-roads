@@ -57,6 +57,17 @@ function plans.compose(terrain, route, config)
         return fail('invalid_config', 'road material differs from the material used by the planner')
     end
     local request = route.request
+    local terminal=request.terminal_dock
+    local dock_evidence
+    if terminal~=nil then
+        if type(config.dock_geometry)~='table' or type(config.dock_geometry.evidence)~='function'
+            or type(config.dock_classify)~='function' then
+            return fail('invalid_config','terminal dock evidence dependencies are required')
+        end
+        local why
+        dock_evidence,why=config.dock_geometry.evidence(terminal,terrain.bounds,config.dock_classify)
+        if not dock_evidence then return fail('composition_failed','invalid dock evidence: '..tostring(why)) end
+    end
     for _,name in ipairs({'start','goal'}) do
         local p = request.provenance[name]
         if type(p) ~= 'table' or type(p.requested) ~= 'table'
@@ -68,6 +79,10 @@ function plans.compose(terrain, route, config)
     local a,b = request.start,request.goal
     local pa,pb = request.provenance.start,request.provenance.goal
     local growth=request.start_seam~=nil
+    if terminal and (not growth or pb.connector or request.goal_attachment~=nil
+        or not same(terminal.landing,b) or route.headings[#route.headings]~=terminal.arrival_heading) then
+        return fail('composition_failed','invalid terminal approach')
+    end
     local final_headings
     if growth then
         if not seam or pa.connector then return fail('invalid_endpoint','invalid growth seam dependencies') end
@@ -102,13 +117,20 @@ function plans.compose(terrain, route, config)
         or math.abs(pb.ground.y-b.y)>2)) then
         return fail('invalid_endpoint', 'endpoint provenance is inconsistent')
     end
-    local checked={a,b}
+    local checked=terminal and {a} or {a,b}
     if not pa.connector and not growth then checked[#checked+1]=pa.ground end
     if not pb.connector then checked[#checked+1]=pb.ground end
     for _,p in ipairs(checked) do
         local ok,c = pcall(terrain.get_column,p.x,p.z)
         if not ok or type(c)~='table' or c.status~='ok' or c.ground_y~=p.y then
             return fail('invalid_endpoint', 'endpoint does not match surveyed ground', copy(p))
+        end
+    end
+    if terminal then
+        local ok,c=pcall(terrain.get_column,b.x,b.z)
+        if not ok or type(c)~='table' or c.status~='ok'
+            or (b.y~=c.ground_y and b.y~=c.ground_y+1) then
+            return fail('invalid_endpoint','terminal landing is not supported natural ground')
         end
     end
     if not same(route.centerline[1], request.start) or not same(route.centerline[#route.centerline], request.goal) then
@@ -132,13 +154,17 @@ function plans.compose(terrain, route, config)
             heading=route.headings[i-1] or (growth and request.start_heading or nil)}
         local edge = edges.evaluate(terrain, anchor, state, h,
             {weights=route.parameters.weights, road_material=config.road_material, constraints=constraints,
-                start_seam=growth and request.start_seam or nil,initial=i==1})
+                start_seam=growth and request.start_seam or nil,initial=i==1,
+                terminal_goal=terminal and {x=b.x,y=b.y,z=b.z,heading=terminal.arrival_heading} or nil})
         if not edge.ok then return fail('composition_failed', 'edge rejected: '..tostring(edge.code)..': '..tostring(edge.reason), edge.position) end
         local ca, cb = terrain.get_column(a.x,a.z), terrain.get_column(b.x,b.z)
-        if ca.ground_y ~= a.y or cb.ground_y ~= b.y then
+        if ca.ground_y ~= a.y or (cb.ground_y ~= b.y and not (terminal and i==#route.headings
+            and b.y==cb.ground_y+1)) then
             return fail('composition_failed', 'centerline height differs from terrain', a)
         end
-        local segment, err = raster.segment(a,b)
+        local segment, err
+        if terminal and i==#route.headings then segment,err=raster.terminal_segment(a,b)
+        else segment,err=raster.segment(a,b) end
         if not segment then return fail('composition_failed', err.reason, err.position) end
         for _,p in ipairs(segment.columns) do
             local id = key(p.x,p.z)
@@ -183,6 +209,9 @@ function plans.compose(terrain, route, config)
     -- layout failure means all full.
     local shaped = {}
     local locked, fixed = {}, {}
+    if terminal then
+        for i=1,3 do local p=dock_evidence.deck[i]; locked[key(p.x,p.z)]=true end
+    end
     if growth then
         local exact = {}
         for _,n in ipairs(request.start_seam.preserved) do exact[n.x..':'..n.y..':'..n.z] = n end
@@ -339,6 +368,61 @@ function plans.compose(terrain, route, config)
             end
         end
     end
+    if terminal then
+        local function id(p) return p.x..':'..p.y..':'..p.z end
+        local expected,written={},{}
+        for i,p in ipairs(expectations) do
+            if expected[id(p)] then return fail('composition_failed','duplicate approach expectation',p) end
+            expected[id(p)]={index=i,node=p}
+        end
+        for i,p in ipairs(writes) do
+            if written[id(p)] then return fail('composition_failed','duplicate approach write',p) end
+            written[id(p)]={index=i,node=p}
+        end
+        for _,p in ipairs(dock_evidence.expectations) do
+            local old=expected[id(p)]
+            if old then
+                if old.node.name~=nil then return fail('composition_failed','dock evidence overlaps preserved seam',p) end
+                local ok,c=pcall(config.dock_classify,{name=p.name,param2=p.param2},false)
+                if not ok or type(c)~='table' or c.kind~=old.node.kind or c.material~=old.node.material
+                    or (old.node.node_param2~=nil and c.node_param2~=old.node.node_param2)
+                    or old.node.protected~=false then
+                    return fail('composition_failed','dock and approach observations conflict',p)
+                end
+                expectations[old.index]=copy(p)
+            else
+                if #expectations>=50000 then return fail('composition_failed','expectation allocation limit reached',p) end
+                expectations[#expectations+1]=copy(p)
+                expected[id(p)]={index=#expectations,node=p}
+            end
+        end
+        local landing={}
+        for i=1,3 do local p=dock_evidence.deck[i]; landing[key(p.x,p.z)]=true end
+        for i,p in ipairs(dock_evidence.deck) do
+            local existing=surfaces[key(p.x,p.z)]
+            if i<=3 then
+                if not existing or existing.y~=p.y then return fail('composition_failed','incomplete landing join',p) end
+            elseif existing then return fail('composition_failed','approach overlaps dock beyond landing',p) end
+            if i>3 then
+                for _,d in ipairs({{1,0},{-1,0},{0,1},{0,-1}}) do
+                    local k=key(p.x+d[1],p.z+d[2])
+                    if surfaces[k] and not landing[k] then
+                        return fail('composition_failed','approach touches dock beyond landing',p)
+                    end
+                end
+            end
+            local old=written[id(p)]
+            if old then
+                if i>3 or old.node.kind~='road' or old.node.name~=nil or old.node.param2~=nil then
+                    return fail('composition_failed','conflicting dock write',p)
+                end
+                writes[old.index]={x=p.x,y=p.y,z=p.z,kind='dock',material=terminal.material}
+            else
+                if #writes>=cap then return fail('write_budget','deduplicated write limit exceeded',p) end
+                writes[#writes+1]={x=p.x,y=p.y,z=p.z,kind='dock',material=terminal.material}
+            end
+        end
+    end
     if #expectations>50000 then return fail('composition_failed','expectation allocation limit reached',nil,{limit=50000,observed=#expectations}) end
     table.sort(writes,sort_nodes); table.sort(expectations,sort_nodes)
     counts.write_count = #writes
@@ -349,10 +433,28 @@ function plans.compose(terrain, route, config)
         if k ~= "road_material" then parameters[k] = copy(v) end
     end
     parameters.road_material = config.road_material
-    return {version=growth and 3 or has_connector and 2 or 1, seam_version=growth and 1 or nil,
+    -- Store only observations proven necessary for this geometry. Discovery
+    -- includes entire columns, including potentially deep, irrelevant seabed.
+    local saved_request,saved_dock
+    if terminal then
+        saved_dock={}
+        for k,v in pairs(terminal) do if k~='observations' then saved_dock[k]=copy(v) end end
+        saved_dock.observations={}
+        for _,p in ipairs(dock_evidence.expectations) do
+            local q=copy(p)
+            local c=config.dock_classify({name=q.name,param2=q.param2},false)
+            q.kind,q.material=c.kind,c.material
+            saved_dock.observations[#saved_dock.observations+1]=q
+        end
+        saved_request={}
+        for k,v in pairs(request) do if k~='terminal_dock' then saved_request[k]=copy(v) end end
+        saved_request.terminal_dock=copy(saved_dock)
+    else saved_request=copy(request) end
+    return {version=terminal and 4 or growth and 3 or has_connector and 2 or 1, seam_version=growth and 1 or nil,
         connector_version=has_connector and 1 or nil, planner_version=1, raster_version=1, owner=terrain.owner,
-        request=copy(request), endpoints=copy(request.provenance), survey_bounds=copy(terrain.bounds),
+        request=saved_request, endpoints=copy(request.provenance), survey_bounds=copy(terrain.bounds),
         centerline=copy(route.centerline), headings=copy(route.headings), parameters=parameters,
-        cost=route.cost, metrics=metrics, writes=writes, expectations=expectations}
+        cost=route.cost, metrics=metrics, writes=writes, expectations=expectations,
+        dock=terminal and {geometry=saved_dock} or nil}
 end
 return plans
