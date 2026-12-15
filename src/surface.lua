@@ -169,7 +169,7 @@ function surface.inspect(bounds, owner, access, classify)
     local columns = {}
     for x = b.min_x, b.max_x do
         for z = b.min_z, b.max_z do
-            local nodes, ground, blocked, unknown = {}, nil, nil, false
+            local nodes, ground, blocked, blockers, unknown = {}, nil, nil, {}, false
             for y = b.max_y, b.min_y, -1 do
                 local pos = {x=x,y=y,z=z}
                 local node = access.get_node(pos)
@@ -180,8 +180,15 @@ function surface.inspect(bounds, owner, access, classify)
                 if entry.kind == "unknown" then unknown = true end
                 if not ground then
                     if entry.kind == "natural" then ground = y
-                    elseif entry.kind == "water" then blocked = blocked or "water"
-                    elseif entry.kind == "obstacle" then blocked = blocked or "structure" end
+                    elseif entry.kind == "water" then
+                        blocked = blocked or "water"
+                        if #blockers<2 then blockers[#blockers+1] = {y=y, kind=entry.kind, material=entry.material,
+                            param2=node and node.param2 or 0} end
+                    elseif entry.kind == "obstacle" then
+                        blocked = blocked or "structure"
+                        if #blockers<2 then blockers[#blockers+1] = {y=y, kind=entry.kind, material=entry.material,
+                            param2=node and node.param2 or 0} end
+                    end
                 end
             end
             local col
@@ -190,7 +197,6 @@ function surface.inspect(bounds, owner, access, classify)
                 col = {status="unknown", reason="outdoor daylight unavailable"}
             elseif not ground or ground-3 < b.min_y or ground+5 > b.max_y then
                 col = {status="unknown", reason="incomplete or clipped surface window"}
-            elseif blocked then col = {status=blocked, reason="obstruction above ground"}
             else
                 local band = {}
                 for offset = -3, 5 do
@@ -205,7 +211,9 @@ function surface.inspect(bounds, owner, access, classify)
                 -- dirt block when a raised road needs fill, while retaining
                 -- the surveyed path identity for expectations and rechecks.
                 local fill_material=material == "mcl_core:grass_path" and "mcl_core:dirt" or material
-                col = {status="ok", ground_y=ground, material=material, fill_material=fill_material, band=band}
+                col = {status=blocked or "ok", ground_y=ground, material=material,
+                    fill_material=fill_material, band=band, blockers=blockers,
+                    reason=blocked and "obstruction above ground" or nil}
             end
             columns[x .. ":" .. z] = col
         end

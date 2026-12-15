@@ -97,7 +97,8 @@ function service.new(preflight, inspector, ops, start, goal, owner, config)
             for x=tile.min_x,tile.max_x do for z=tile.min_z,tile.max_z do
                 local col=result.get_column(x,z)
                 if type(col) ~= "table" then error("missing inspected column") end
-                if col.status == "ok" and (type(col.ground_y) ~= "number" or col.ground_y < ground_min or col.ground_y > ground_max) then
+                if (col.status == "ok" or col.status == "structure")
+                    and (type(col.ground_y) ~= "number" or col.ground_y < ground_min or col.ground_y > ground_max) then
                     col={status="unknown",reason="surface outside overworld"}
                 end
                 columns[key(x,z)]=copy(col); state.metrics.columns_completed=state.metrics.columns_completed+1

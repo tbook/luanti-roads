@@ -80,6 +80,11 @@ test("load failure and out of overworld ground fail closed",function()
         return {get_column=function() return {status="ok",ground_y=-2} end}
     end
     complete(f); assert(f.job:status().terrain.get_column(0,0).status=="unknown")
+    f=fixture(); f.inspector.inspect=function()
+        return {get_column=function() return {status="structure",ground_y=-2,
+            blockers={{y=0,kind="obstacle",material="mcl_stairs:slab_cobble",param2=0}}} end}
+    end
+    complete(f); assert(f.job:status().terrain.get_column(0,0).status=="unknown")
 end)
 test("inspection slices yield on time or tile count and cancellation stops remaining tiles",function()
     local f=fixture(); local inspected=0
