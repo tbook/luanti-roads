@@ -3,7 +3,7 @@
 `src/dock_candidates.lua` provides a read-only, resumable first-stage geometry
 search. It does not attach docks to roads, create plans, load mapblocks, or write
 nodes. Create one `cycle = new_cycle()` for each growth cycle, and pass that
-same token to every `new(terrain, endpoint, outward, access, classify, has_timer, cycle)`
+same token to every `new(terrain, endpoint, outward, access, classify, has_timer, cycle, patch)`
 call in that cycle. Discard it when the cycle ends. Call `new` with
 an already completed fallback survey's bounds and owner, the lattice endpoint,
 and read-only access functions as used by `surface.lua`. The caller must load
@@ -22,7 +22,7 @@ remain the same throughout the cycle, and the caller must not mutate the access 
 Job metrics count that job’s observations, excluding cached reads. An exhausted budget
 fails the job rather than presenting a partial result as complete.
 
-Candidates are plain version 1 data. The landing is row zero; direction points
+Ordinary shore candidates are version 1 data. The landing is row zero; direction points
 from land toward water, and `arrival_heading` uses planner heading indices. The
 three-wide deck occupies rows zero through `length - 1` inclusive. All rows from
 `first_water_row` through `first_water_row + 13` and sides -4 through +4 were
@@ -30,21 +30,22 @@ checked for exposed still water. `observations` records exact node identities,
 metadata, timer and protection state for checked columns; later composition
 must independently revalidate them and apply all normal overlap, resource and
 construction safeguards. Candidate qualification does not prove the planner can
-route to the landing, and the existing planner does not yet accept these as a
-special goal. No discovery result authorizes construction.
+route to the landing. Growth routes to candidates in order and constructs only
+after composing a supported approach and dock. No discovery result alone
+authorizes construction.
 
 `src/dock_geometry.lua` supplies a separate pure `footprints(candidate)` helper
-for version 1 geometry. It checks fixed dimensions, material, elevation,
+for version 1 and version 2 geometry. It checks fixed dimensions, material, elevation,
 direction, arrival heading and coordinate limits, then derives deck positions
 and broad-water positions. It does not validate observations, terrain,
-protection, joins or construction, and is not wired into the builder.
+protection, joins or construction.
 The separate `evidence(candidate, bounds, classify)` helper independently
 checks the candidate's required land, transition, water and open-air nodes and
 returns a bounded subset of exact expectations and top-of-window light check
 positions. It rejects missing or unsafe observations and a falsely reported
-first water row. It is groundwork only: a construction preflight must recheck
-the returned expectations and natural light, and independently validate the
-approach, join, writes, and total resource limits.
+first water row. Construction preflight rechecks the returned expectations and
+natural light and independently validates the approach, join, writes, and total
+resource limits.
 
 Candidates use the source endpoint's four-node lattice. Direction chooses the
 largest component of the preferred outward vector, breaking equal magnitudes
@@ -54,3 +55,19 @@ largest possible check rectangle to fit inside the survey bounds. Node reads are
 memoized by column within a cycle; unknown values fail closed. Outdoor exposure
 requires full daylight at the top of the surveyed window. Oak planks use
 `mcl_core:wood`.
+
+A verified cardinal road seam may also offer a version 2 direct candidate before
+ordinary shore candidates. Its direction follows the current seam heading; the
+ordinary search continues to use the preferred outward vector. The road's
+three-wide cap at row 1 must consist of preserved full cobble. The deck starts
+at row 2 and is level with the road or one block higher; it never writes the
+seam. Direct candidates accept a slanted shore: the first three-wide water row
+is 2 through 4, and the nine-wide, fourteen-long open-water rectangle may begin
+up to two rows later. Every intervening column beneath the deck must still be
+exposed source water with clear headroom. The separately validated seam join,
+exact observations, daylight, overlap and write checks apply at construction.
+
+In a disposable Testlandia copy, a retry at road endpoint (347, 1, 181)
+completed a direct port with tip (359, 2, 181) and 33 writes. The shoreline
+needed the broad-water rectangle to begin two rows after the first three-wide
+water row. The live world was not modified.

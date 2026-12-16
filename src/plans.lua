@@ -47,7 +47,7 @@ function plans.compose(terrain, route, config)
     if not integer(cap) or cap < 1 or cap > 10000 then
         return fail('invalid_config', 'max_writes must be an integer between 1 and 10000')
     end
-    if type(route) ~= 'table' or type(route.centerline) ~= 'table' or #route.centerline < 2
+    if type(route) ~= 'table' or type(route.centerline) ~= 'table' or #route.centerline < ((route.request and route.request.terminal_dock and route.request.terminal_dock.version==2) and 1 or 2)
         or type(route.headings) ~= 'table' or #route.headings ~= #route.centerline - 1
         or type(route.request) ~= 'table' or type(route.request.provenance) ~= 'table'
         or type(route.parameters) ~= 'table' or type(route.metrics) ~= 'table' or not finite(route.cost) then
@@ -58,6 +58,7 @@ function plans.compose(terrain, route, config)
     end
     local request = route.request
     local terminal=request.terminal_dock
+    local direct=terminal and terminal.version==2
     local dock_evidence
     if terminal~=nil then
         if type(config.dock_geometry)~='table' or type(config.dock_geometry.evidence)~='function'
@@ -80,7 +81,8 @@ function plans.compose(terrain, route, config)
     local pa,pb = request.provenance.start,request.provenance.goal
     local growth=request.start_seam~=nil
     if terminal and (not growth or pb.connector or request.goal_attachment~=nil
-        or not same(terminal.landing,b) or route.headings[#route.headings]~=terminal.arrival_heading) then
+        or not same(terminal.landing,b) or (not direct and route.headings[#route.headings]~=terminal.arrival_heading)
+        or (direct and (#route.centerline~=1 or #route.headings~=0))) then
         return fail('composition_failed','invalid terminal approach')
     end
     local final_headings
@@ -89,6 +91,10 @@ function plans.compose(terrain, route, config)
         local valid,err,overlay=seam.check_request(raster,request,terrain,config.seam_access,config.seam_has_timer)
         if not valid then return nil,err end
         terrain=overlay
+        if direct and (type(config.dock_geometry.direct_join)~='function'
+            or not config.dock_geometry.direct_join(terminal,request.start_seam)) then
+            return fail('composition_failed','invalid direct dock seam join')
+        end
         valid,err,final_headings=seam.check_goal_attachment(request)
         if not valid then return nil,err end
     elseif request.start_heading~=nil or pa.origin=='growth_seam' or request.goal_attachment~=nil then
@@ -109,7 +115,7 @@ function plans.compose(terrain, route, config)
     local dx,dz = b.x-a.x,b.z-a.z
     local rdx,rdz = pb.requested.x-pa.requested.x,pb.requested.z-pa.requested.z
     if not valid_endpoint(pa) or not valid_endpoint(pb) or (not pa.connector and not growth and not same(pa.ground,a))
-        or (dx==0 and dz==0) or dx%4~=0 or dz%4~=0 or dx*dx+dz*dz>192*192
+        or (not direct and dx==0 and dz==0) or dx%4~=0 or dz%4~=0 or dx*dx+dz*dz>192*192
         or rdx*rdx+rdz*rdz>192*192
         or (not pb.connector and (b.x~=a.x+4*math.floor((pb.requested.x-a.x)/4+0.5)
         or b.z~=a.z+4*math.floor((pb.requested.z-a.z)/4+0.5)
@@ -126,7 +132,7 @@ function plans.compose(terrain, route, config)
             return fail('invalid_endpoint', 'endpoint does not match surveyed ground', copy(p))
         end
     end
-    if terminal then
+    if terminal and not direct then
         local ok,c=pcall(terrain.get_column,b.x,b.z)
         if not ok or type(c)~='table' or c.status~='ok'
             or (b.y~=c.ground_y and b.y~=c.ground_y+1) then
@@ -136,7 +142,7 @@ function plans.compose(terrain, route, config)
     if not same(route.centerline[1], request.start) or not same(route.centerline[#route.centerline], request.goal) then
         return fail('invalid_endpoint', 'route endpoints do not match request')
     end
-    if final_headings and not final_headings[route.headings[#route.headings]] then
+    if final_headings and not direct and not final_headings[route.headings[#route.headings]] then
         return fail('composition_failed','the final heading does not satisfy the goal attachment',copy(route.centerline[#route.centerline]))
     end
     local surfaces, surface_list = {}, {}
@@ -155,7 +161,7 @@ function plans.compose(terrain, route, config)
         local edge = edges.evaluate(terrain, anchor, state, h,
             {weights=route.parameters.weights, road_material=config.road_material, constraints=constraints,
                 start_seam=growth and request.start_seam or nil,initial=i==1,
-                terminal_goal=terminal and {x=b.x,y=b.y,z=b.z,heading=terminal.arrival_heading} or nil})
+                terminal_goal=terminal and i==#route.headings and {x=b.x,y=b.y,z=b.z,heading=terminal.arrival_heading} or nil})
         if not edge.ok then return fail('composition_failed', 'edge rejected: '..tostring(edge.code)..': '..tostring(edge.reason), edge.position) end
         local ca, cb = terrain.get_column(a.x,a.z), terrain.get_column(b.x,b.z)
         if ca.ground_y ~= a.y or (cb.ground_y ~= b.y and not (terminal and i==#route.headings
@@ -175,7 +181,7 @@ function plans.compose(terrain, route, config)
                 -- Every surface requires a road node and at least four expectations.
                 -- This independent bound prevents a no-op route exhausting memory.
                 if #surface_list >= 50000 then
-                    return fail('composition_failed', 'surface allocation limit reached', copy(p), {limit=50000, observed=#surface_list+1})
+                    return fail('composition_budget', 'surface allocation limit reached', copy(p), {limit=50000, observed=#surface_list+1})
                 end
                 local q = copy(p); surfaces[id] = q; surface_list[#surface_list+1] = q
             end
@@ -189,7 +195,7 @@ function plans.compose(terrain, route, config)
                 local id=key(p.x,p.z); local old=surfaces[id]
                 if old and old.y~=p.y then return fail('composition_failed','transition surface conflicts with road',p) end
                 if not old then
-                    if #surface_list>=50000 then return fail('composition_failed','surface allocation limit reached',p) end
+                    if #surface_list>=50000 then return fail('composition_budget','surface allocation limit reached',p) end
                     local q=copy(p); surfaces[id]=q; surface_list[#surface_list+1]=q
                 end
             end
@@ -391,7 +397,7 @@ function plans.compose(terrain, route, config)
                 end
                 expectations[old.index]=copy(p)
             else
-                if #expectations>=50000 then return fail('composition_failed','expectation allocation limit reached',p) end
+                if #expectations>=50000 then return fail('composition_budget','expectation allocation limit reached',p) end
                 expectations[#expectations+1]=copy(p)
                 expected[id(p)]={index=#expectations,node=p}
             end
@@ -400,10 +406,12 @@ function plans.compose(terrain, route, config)
         for i=1,3 do local p=dock_evidence.deck[i]; landing[key(p.x,p.z)]=true end
         for i,p in ipairs(dock_evidence.deck) do
             local existing=surfaces[key(p.x,p.z)]
-            if i<=3 then
+            if direct then
+                if existing then return fail('composition_failed','direct dock overlaps approach',p) end
+            elseif i<=3 then
                 if not existing or existing.y~=p.y then return fail('composition_failed','incomplete landing join',p) end
             elseif existing then return fail('composition_failed','approach overlaps dock beyond landing',p) end
-            if i>3 then
+            if not direct and i>3 then
                 for _,d in ipairs({{1,0},{-1,0},{0,1},{0,-1}}) do
                     local k=key(p.x+d[1],p.z+d[2])
                     if surfaces[k] and not landing[k] then
@@ -423,7 +431,7 @@ function plans.compose(terrain, route, config)
             end
         end
     end
-    if #expectations>50000 then return fail('composition_failed','expectation allocation limit reached',nil,{limit=50000,observed=#expectations}) end
+    if #expectations>50000 then return fail('composition_budget','expectation allocation limit reached',nil,{limit=50000,observed=#expectations}) end
     table.sort(writes,sort_nodes); table.sort(expectations,sort_nodes)
     counts.write_count = #writes
     local metrics = copy(route.metrics)

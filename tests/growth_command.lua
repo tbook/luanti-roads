@@ -41,6 +41,45 @@ test('/roads_grow is server-privileged, names the automatic setting, and needs t
     assert(bad == nil and why == 'growth command dependencies are incomplete', why)
 end)
 
+test('/roads_preview accepts a growth id and displays its bounded combined port approach', function()
+    local route = {{x=0,y=0,z=0},{x=4,y=0,z=0},{x=8,y=0,z=0},{x=12,y=0,z=0}}
+    local requested, shown
+    local registered = {}
+    local growth_service = {preview = function(_, id)
+        requested = id
+        return route
+    end}
+    local renderer = {show = function(_, owner, line, endpoints)
+        shown = {owner=owner,line=line,endpoints=endpoints}
+        return 4
+    end}
+    assert(commands.register({register_chatcommand=function(name, def) registered[name]=def end,
+            get_player_by_name=function() return {} end},
+        {preview_route=function() error('growth preview should be explicit') end},
+        {player_feet=function() return {x=0,y=0,z=0} end}, function() return {} end,
+        renderer, nil, {service=growth_service}))
+    assert(registered.roads_preview.params=='[growth-road-id]')
+    local ok, msg = registered.roads_preview.func('alice', 'growth:v1:port')
+    assert(ok and requested=='growth:v1:port', msg)
+    assert(shown.owner=='alice' and shown.line==route and shown.endpoints==nil)
+    assert(msg:find('4 temporary combined road and dock approach markers', 1, true), msg)
+end)
+
+test('/roads_preview rejects malformed growth identifiers without invoking preview', function()
+    local called, registered = false, {}
+    assert(commands.register({register_chatcommand=function(name, def) registered[name]=def end,
+            get_player_by_name=function() return {} end},
+        {preview_route=function() return {{x=0,y=0,z=0},{x=1,y=0,z=0}} end},
+        {player_feet=function() return {x=0,y=0,z=0} end}, function() return {} end,
+        {show=function() return 2 end}, nil,
+        {service={preview=function() called=true end}}))
+    local ok, msg = registered.roads_preview.func('alice', 'growth:v1:port extra')
+    assert(not ok and msg:find('Usage: /roads_preview', 1, true), msg)
+    ok, msg = registered.roads_preview.func('alice', 'outward:1')
+    assert(not ok and msg:find('growth road id starts with growth:v1:', 1, true), msg)
+    assert(not called)
+end)
+
 test('argument errors are reported before the service runs and write nothing', function()
     local h = harness()
     local cmds = commands_for(h)

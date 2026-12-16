@@ -34,6 +34,7 @@ local outward_auto=load("src/outward_auto.lua")
 local outward_cardinal=load("src/outward_cardinal.lua")
 local road_shapes=load("src/road_shapes.lua")
 local dock_geometry=load("src/dock_geometry.lua")
+local dock_candidates=load("src/dock_candidates.lua")
 
 assert(edges.set_raster(raster))
 assert(planner.set_edges(edges))
@@ -162,7 +163,7 @@ do
         raster=raster,seam=seam,access=access,has_timer=function(pos) return core.get_node_timer(pos):is_started() end,
         classify=surface.classify,load_area=function(minp,maxp) return core.load_area(minp,maxp) end,
         world_config=world_config,survey=survey,start_survey=ops.start_survey,new_planner=ops.new_planner,
-        compose=ops.compose,start_build=ops.start_build,towns=towns,wrap_terrain=towns_adapter.wrap_terrain,
+        compose=ops.compose,start_build=ops.start_build,dock_candidates=dock_candidates,towns=towns,wrap_terrain=towns_adapter.wrap_terrain,
         save_interval=function() return tonumber(core.settings:get("server_map_save_interval")) or 5.3 end,
         find_operation=function(op_id) return outward_service and outward_service:operation(op_id) or nil end,
         log=function(level,message) core.log(level,message) end})

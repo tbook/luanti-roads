@@ -168,6 +168,7 @@ local function harness(options)
         composition = {road_material = COBBLE}}
     local function new_planner(terrain, request, c)
         if h.on_planner then h.on_planner(terrain, request, c) end
+        c.dock_geometry, c.dock_classify = dock_geometry, surface.classify
         local job, err = planner.new(terrain, request, c)
         if h.after_planner then h.after_planner() end
         if job and h.planner_wrap then return h.planner_wrap(job, c, request) end
@@ -175,6 +176,7 @@ local function harness(options)
     end
     local function compose(terrain, route, c)
         if h.compose_script then return h.compose_script(terrain,route,c) end
+        c.dock_geometry, c.dock_classify = dock_geometry, surface.classify
         local plan, err = plans.compose(terrain, route, c)
         if plan and h.compose_override then return h.compose_override(plan) end
         return plan, err
@@ -192,6 +194,7 @@ local function harness(options)
             classify = surface.classify, load_area = function(a, b) if h.load_area then return h.load_area(a, b) end end,
             world_config = function() return config end,
             survey = h.survey, start_survey = h.start_survey, new_planner = new_planner, compose = compose,
+            dock_candidates = options.dock_candidates,
             start_build = h.start_build, save_interval = function() return 5.3 end, towns = options.growth_towns,
             wrap_terrain = options.growth_towns and (options.wrap_terrain or function(t) return t end) or nil,
             find_operation = function(id) return outward_service and outward_service:operation(id) end,

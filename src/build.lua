@@ -85,6 +85,7 @@ function build.new(plan,ops,done)
         end
     end
     local terminal=plan.version==4
+    local direct=terminal and type(plan.dock)=='table' and type(plan.dock.geometry)=='table' and plan.dock.geometry.version==2
     local dock_evidence,dock_exact
     if terminal then
         local g=type(plan.dock)=='table' and plan.dock.geometry
@@ -149,7 +150,8 @@ function build.new(plan,ops,done)
             or e.start.origin~='growth_seam' or not equal(e,request.provenance)
             or request.start_heading~=patch.heading or not equal(request.start,patch.endpoint)
             or type(plan.parameters)~='table' or plan.parameters.road_material~='mcl_core:cobble'
-            or not dense_array(plan.centerline,1024) or #plan.centerline<2
+            or not dense_array(plan.centerline,1024) or #plan.centerline<(direct and 1 or 2)
+            or (direct and #plan.centerline~=1)
             or not dense_array(plan.headings,1023) or #plan.headings~=#plan.centerline-1
             or not dense_array(plan.expectations,50000) or not dense_array(plan.writes,10000)
             or not equal(plan.centerline[1],request.start) or not equal(plan.centerline[#plan.centerline],request.goal) then
@@ -174,7 +176,9 @@ function build.new(plan,ops,done)
         if terminal then
             local g=plan.dock.geometry
             if not equal(request.goal,g.landing) or request.goal_attachment~=nil
-                or plan.headings[#plan.headings]~=g.arrival_heading then
+                or (not direct and plan.headings[#plan.headings]~=g.arrival_heading)
+                or (direct and (type(dock_geometry.direct_join)~='function'
+                    or not dock_geometry.direct_join(g,patch))) then
                 return nil,fail('build_failed','invalid dock approach heading or landing')
             end
             for _,p in ipairs(dock_evidence.expectations) do
@@ -269,10 +273,10 @@ function build.new(plan,ops,done)
             for i=1,3 do local p=dock_evidence.deck[i]; landing[p.x..':'..p.z]=true end
             for i,p in ipairs(dock_evidence.deck) do
                 local q=route_surfaces[p.x..':'..p.z]
-                if (i<=3 and (not q or q.y~=p.y)) or (i>3 and q) then
+                if (direct and q) or (not direct and ((i<=3 and (not q or q.y~=p.y)) or (i>3 and q))) then
                     return nil,fail('build_failed','invalid dock and approach join')
                 end
-                if i>3 then
+                if not direct and i>3 then
                     for _,d in ipairs({{1,0},{-1,0},{0,1},{0,-1}}) do
                         local k=(p.x+d[1])..':'..(p.z+d[2])
                         if route_surfaces[k] and not landing[k] then
