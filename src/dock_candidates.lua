@@ -20,7 +20,7 @@ local function fail(reason) return nil,{code='invalid_config',reason=reason} end
 -- is observed once per column, and yielded before the next read. Metadata,
 -- timer and protection are captured alongside exact node identity for later
 -- composition and stale-plan validation. Unknown values fail closed.
-function dock.new(terrain, endpoint, outward, access, classify, has_timer, cycle)
+function dock.new(terrain, endpoint, outward, access, classify, has_timer, cycle, patch)
     if type(terrain)~='table' or type(terrain.bounds)~='table' or type(terrain.owner)~='string'
         or type(endpoint)~='table' or not integer(endpoint.x) or not integer(endpoint.y) or not integer(endpoint.z)
         or type(outward)~='table' or type(outward.x)~='number' or type(outward.z)~='number'
@@ -52,6 +52,34 @@ function dock.new(terrain, endpoint, outward, access, classify, has_timer, cycle
     else dx=0; dz=outward.z>0 and 1 or -1; h=dz==1 and 2 or 6 end
     local lx,lz=-dz,dx
     local sites={}
+    -- A direct terminal begins beyond the existing raster's one-node cap.
+    -- A malformed or turning cap simply leaves the ordinary discovery intact.
+    local direct_dirs={[0]={1,0},[2]={0,1},[4]={-1,0},[6]={0,-1}}
+    local dd=type(patch)=='table' and direct_dirs[patch.heading]
+    local direct = dd and type(patch)=='table' and type(patch.endpoint)=='table'
+        and patch.endpoint.x==endpoint.x and patch.endpoint.y==endpoint.y and patch.endpoint.z==endpoint.z
+        and type(patch.surfaces)=='table' and type(patch.preserved)=='table'
+    if direct then
+        local dx,dz=dd[1],dd[2]
+        local lx,lz=-dz,dx
+        local fronts, nodes = {}, {}
+        for _,p in ipairs(patch.preserved) do
+            if type(p)=='table' then nodes[tostring(p.x)..':'..tostring(p.y)..':'..tostring(p.z)]=p end
+        end
+        for _,p in ipairs(patch.surfaces) do
+            if type(p)~='table' or not integer(p.x) or not integer(p.y) or not integer(p.z) then direct=false; break end
+            local row=(p.x-endpoint.x)*dx+(p.z-endpoint.z)*dz
+            local side=(p.x-endpoint.x)*lx+(p.z-endpoint.z)*lz
+            if row>1 then direct=false; break end
+            if row==1 and math.abs(side)<=1 then
+                local n=nodes[p.x..':'..p.y..':'..p.z]
+                if p.y~=endpoint.y or not n or n.name~='mcl_core:cobble' or (n.param2 or 0)~=0 then direct=false; break end
+                fronts[side]=true
+            end
+        end
+        direct=direct and fronts[-1] and fronts[0] and fronts[1]
+    end
+    if direct then sites[1]={x=endpoint.x,z=endpoint.z,forward=0,lateral=0,distance2=0,direct=true,dx=dd[1],dz=dd[2],heading=patch.heading} end
     for forward=8,64,4 do for lateral=-24,24,4 do
         sites[#sites+1]={x=endpoint.x+dx*forward+lx*lateral,z=endpoint.z+dz*forward+lz*lateral,
             forward=forward,lateral=lateral,distance2=forward*forward+lateral*lateral}
@@ -112,27 +140,29 @@ function dock.new(terrain, endpoint, outward, access, classify, has_timer, cycle
     end
     local function run()
         for _,s in ipairs(sites) do
+            local dx,dz,h=s.dx or dx,s.dz or dz,s.heading or h
+            local lx,lz=-dz,dx
             coroutine.yield('work')
             if state.metrics.sites>=MAX_SITES or #state.candidates>=MAX_RESULTS then break end
             state.metrics.sites=state.metrics.sites+1
             -- Largest possible rectangle is rows 0..17, width nine.
             local inside=true
-            for _,row in ipairs({0,17}) do for _,side in ipairs({-4,4}) do
+            for _,row in ipairs({s.direct and 2 or 0,s.direct and 19 or 17}) do for _,side in ipairs({-4,4}) do
                 local x,z=s.x+dx*row+lx*side,s.z+dz*row+lz*side
                 if x<b.min_x or x>b.max_x or z<b.min_z or z>b.max_z then inside=false end
             end end
             if inside then
                 local function at(row,side) return column(s.x+dx*row+lx*side,s.z+dz*row+lz*side) end
                 local w
-                for row=1,4 do for side=-1,1 do
+                for row=s.direct and 2 or 1,4 do for side=-1,1 do
                     local c=at(row,side); local n=c.top and c.nodes[c.top]
                     if n and n.name=='mcl_core:water_source' then w=c.top; break end
                 end if w then break end end
-                if w and w+4<=b.max_y then
+                if w and w+4<=b.max_y and (not s.direct or w==endpoint.y or w==endpoint.y-1) then
                     local valid=true
-                    for side=-1,1 do if not land(at(0,side),w) then valid=false end end
+                    if not s.direct then for side=-1,1 do if not land(at(0,side),w) then valid=false end end end
                     local k
-                    if valid then for row=1,4 do
+                    if valid then for row=s.direct and 2 or 1,4 do
                         local full=true
                         for side=-1,1 do local c=at(row,side)
                             if not water(c,w) then full=false; if not land(c,w) then valid=false end end
@@ -140,13 +170,25 @@ function dock.new(terrain, endpoint, outward, access, classify, has_timer, cycle
                         if full then k=row; break end
                         if not valid then break end
                     end end
+                    local broad
                     if k and valid then
-                        for row=k,k+13 do for side=-4,4 do if not water(at(row,side),w) then valid=false; break end end if not valid then break end end
+                        for start=k,k+(s.direct and 2 or 0) do
+                            local all=true
+                            for row=start,start+13 do for side=-4,4 do
+                                if not water(at(row,side),w) then all=false; break end
+                            end if not all then break end end
+                            if all then broad=start; break end
+                        end
+                        if broad then
+                            for row=k,broad-1 do for side=-1,1 do
+                                if not water(at(row,side),w) then valid=false end
+                            end end
+                        else valid=false end
                     else valid=false end
                     if valid then
                         local observations={}
-                        for row=0,k+13 do for side=-4,4 do
-                            if row>=k or math.abs(side)<=1 then
+                        for row=s.direct and 2 or 0,broad+13 do for side=-4,4 do
+                            if row>=broad or math.abs(side)<=1 then
                                 local c=at(row,side)
                                 for y=b.min_y,b.max_y do
                                     coroutine.yield('work')
@@ -154,7 +196,7 @@ function dock.new(terrain, endpoint, outward, access, classify, has_timer, cycle
                                 end
                             end
                         end end
-                        state.candidates[#state.candidates+1]={version=1,material='mcl_core:wood',landing={x=s.x,y=w+1,z=s.z},
+                        state.candidates[#state.candidates+1]={version=s.direct and 2 or 1,deck_start_row=s.direct and 2 or nil,broad_water_row=s.direct and broad or nil,material='mcl_core:wood',landing={x=s.x,y=s.direct and endpoint.y or w+1,z=s.z},
                             direction={x=dx,z=dz},arrival_heading=h,water_y=w,deck_y=w+1,first_water_row=k,
                             length=k+10,width=3,forward=s.forward,lateral=s.lateral,observations=observations}
                     end

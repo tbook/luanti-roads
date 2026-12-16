@@ -94,4 +94,57 @@ assert(remaining.status=='failed' and remaining.error.code=='observation_budget'
 assert(reads==200000 and remaining.metrics.observations==200000-spent)
 local after=start({x=4,y=0,z=0}); finish(after)
 assert(after.status=='failed' and after.error.code=='observation_budget' and reads==200000)
+-- Direct candidates preserve all three cap nodes and start at the first
+-- untouched row, for every cardinal orientation and both permitted heights.
+for _,d in ipairs({{1,0,0},{0,1,2},{-1,0,4},{0,-1,6}}) do
+    for rise=0,1 do
+        local dx,dz,h=d[1],d[2],d[3]
+        local patch={endpoint={x=0,y=1,z=0},heading=h,surfaces={},preserved={}}
+        for side=-1,1 do
+            local p={x=dx-dz*side,y=1,z=dz+dx*side}
+            patch.surfaces[#patch.surfaces+1]=p
+            patch.preserved[#patch.preserved+1]={x=p.x,y=1,z=p.z,name='mcl_core:cobble',param2=0}
+        end
+        local terrain={owner='roads',bounds={min_x=-100,max_x=100,min_z=-100,max_z=100,min_y=-2,max_y=5}}
+        local w=rise
+        local reads=0
+        local angled=false
+        local access={get_node=function(p)
+            reads=reads+1
+            local row=p.x*dx+p.z*dz
+            if row<=1 then return {name=p.y<=1 and 'mcl_core:cobble' or 'air'} end
+            local side=-p.x*dz+p.z*dx
+            if angled and ((row==2 and side>=0) or (row>=3 and row<=4 and side>=2)) then
+                return {name=p.y<=w and 'mcl_core:stone' or 'air'}
+            end
+            return {name=p.y==w and 'mcl_core:water_source' or 'air'}
+        end,has_metadata=function() return false end,is_protected=function() return false end,
+            get_natural_light=function() return 15 end}
+        local function discover(preferred)
+            local j=assert(dock.new(terrain,patch.endpoint,preferred or {x=dx,z=dz},access,surface.classify,timer,dock.new_cycle(),patch))
+            while j.status=='running' do local before=reads; j:step(20); assert(reads-before<=20) end
+            assert(j.status=='succeeded')
+            return j
+        end
+        local j=discover()
+        local c=assert(j.candidates[1]); assert(c.version==2 and c.landing.y==1 and c.deck_y==1+rise)
+        assert(c.deck_start_row==2 and c.first_water_row==2 and c.forward==0 and c.lateral==0)
+        assert(dofile('src/dock_geometry.lua').direct_join(c,patch))
+        assert(dofile('src/dock_geometry.lua').evidence(c,terrain.bounds,surface.classify))
+        local turned=discover({x=-dz,z=dx}).candidates[1]
+        assert(turned and turned.version==2 and turned.direction.x==dx and turned.direction.z==dz)
+        angled=true
+        local coast=assert(discover().candidates[1])
+        assert(coast.version==2 and coast.first_water_row==3 and coast.broad_water_row==5)
+        assert(dofile('src/dock_geometry.lua').evidence(coast,terrain.bounds,surface.classify))
+        for _,p in ipairs(coast.observations) do
+            if p.x==3*dx and p.z==3*dz and p.y==w then
+                p.name='mcl_core:water_flowing'; p.material=p.name; break
+            end
+        end
+        assert(not dofile('src/dock_geometry.lua').evidence(coast,terrain.bounds,surface.classify))
+        patch.preserved[1].name='mcl_stairs:slab_cobble'
+        for _,candidate in ipairs(discover().candidates) do assert(candidate.version~=2) end
+    end
+end
 print('dock candidate tests passed')

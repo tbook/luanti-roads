@@ -15,6 +15,9 @@ local DEST_CHUNKS = 64            -- destination attempts stop here; 32 stay for
 local MAX_EXPANSIONS = 150000
 local DEST_EXPANSIONS = 50000     -- per destination attempt
 local RESERVED_EXPANSIONS = 50000 -- never spent by destination attempts
+local DOCK_EXPANSIONS = 12000
+local DOCK_PER_CANDIDATE = 4000
+local LAND_FALLBACK_EXPANSIONS = RESERVED_EXPANSIONS - DOCK_EXPANSIONS
 local MAX_ATTEMPTS = 4            -- 2 destination + 2 fallback
 local MAX_REJECTED = 8            -- rejected destinations kept in an attempt summary
 local MAX_CENTERLINE = 1024
@@ -30,6 +33,10 @@ local OWNER = "roads:growth"
 local ZERO_WRITE = {stale_plan = true, towns_busy = true, towns_conflict = true, write_budget = true,
     seam_changed = true, village_conflict = true, stale_destination = true}
 local BUDGET = {survey_budget = true, expansion_budget = true}
+local RETRYABLE_LAND = {bounded_no_route=true, expansion_budget=true, survey_budget=true,
+    invalid_endpoint=true, blocked_destination=true, segment_too_short=true, road_overlap=true,
+    composition_failed=true, attachment_rejected=true, attachment_unsupported=true, unsupported_attachment=true,
+    incompatible_heading=true, stale_destination=true}
 
 local function copy(value)
     if type(value) ~= "table" then return value end
@@ -79,8 +86,8 @@ function growth.new(ops)
     -- Rasterized footprint columns (the swept raster; construction support and
     -- clearance occupy the same columns) of a stored or composed centerline,
     -- plus any extra surfaces (connector transitions) that cannot be derived.
-    local function columns_of(centerline, extra)
-        if type(centerline) ~= "table" or #centerline < 2 or #centerline > MAX_CENTERLINE then
+    local function columns_of(centerline, extra, direct)
+        if type(centerline) ~= "table" or #centerline < (direct and 1 or 2) or #centerline > MAX_CENTERLINE then
             return nil, error_result("invalid_geometry", "centerline must have 2 to " .. MAX_CENTERLINE .. " points")
         end
         local map, list = {}, {}
@@ -141,7 +148,7 @@ function growth.new(ops)
             local entry = store:entry(id)
             local record, why = store:load_record(id)
             if not entry or not record then return nil, why or error_result("road_index_corrupt", "entry " .. id .. " vanished") end
-            local list, merr = columns_of(record.centerline, record.footprint and record.footprint.extra)
+            local list, merr = columns_of(record.centerline, record.footprint and record.footprint.extra, record.dock and record.dock.version == 2)
             if not list then return nil, merr end
             local summary, serr = footprint_summary(list)
             if not summary then return nil, serr end
@@ -210,7 +217,7 @@ function growth.new(ops)
     -- Source surfaces exactly as seam.derive expects them: the swept raster of
     -- the whole plan plus connector transition surfaces.
     local function source_surfaces(plan)
-        local list, map = columns_of(plan.centerline)
+        local list, map = columns_of(plan.centerline, nil, plan.version == 4 and plan.dock and plan.dock.geometry.version == 2)
         if not list then return nil, map end
         local extra = {}
         for _, endpoint in pairs(plan.endpoints or {}) do
@@ -228,10 +235,11 @@ function growth.new(ops)
         end
         if plan.version == 4 then
             local d = type(plan.dock) == "table" and plan.dock.geometry
-            if type(d) ~= "table" or d.version ~= 1 or d.material ~= "mcl_core:wood" or d.width ~= 3
+            if type(d) ~= "table" or (d.version ~= 1 and d.version ~= 2) or d.material ~= "mcl_core:wood" or d.width ~= 3
                 or not point(d.landing) or not cardinal(d.direction) or not integer(d.water_y)
-                or d.deck_y ~= d.water_y + 1 or d.landing.y ~= d.deck_y
-                or not integer(d.first_water_row) or d.first_water_row < 1 or d.first_water_row > 4
+                or d.deck_y ~= d.water_y + 1 or (d.version == 1 and d.landing.y ~= d.deck_y)
+                or (d.version == 2 and (d.deck_start_row ~= 2 or d.deck_y < d.landing.y or d.deck_y > d.landing.y + 1))
+                or not integer(d.first_water_row) or d.first_water_row < (d.version == 2 and 2 or 1) or d.first_water_row > 4
                 or d.length ~= d.first_water_row + 10 then
                 return nil, error_result("invalid_geometry", "invalid terminal dock geometry")
             end
@@ -240,7 +248,7 @@ function growth.new(ops)
             if d.arrival_heading ~= heading then
                 return nil, error_result("invalid_geometry", "invalid terminal dock heading")
             end
-            for row = 0, d.length - 1 do
+            for row = d.version == 2 and 2 or 0, d.length - 1 do
                 for side = -1, 1 do
                     local p = {x = d.landing.x + row * dx - side * dz, y = d.deck_y,
                         z = d.landing.z + row * dz + side * dx}
@@ -314,7 +322,7 @@ function growth.new(ops)
         end
         local d = plan.dock.geometry
         local deck = {}
-        for row = 0, d.length - 1 do for side = -1, 1 do
+        for row = d.version == 2 and 2 or 0, d.length - 1 do for side = -1, 1 do
             local p = {x = d.landing.x + row * d.direction.x - side * d.direction.z, y = d.deck_y,
                 z = d.landing.z + row * d.direction.z + side * d.direction.x}
             deck[key(p)] = true
@@ -569,7 +577,7 @@ function growth.new(ops)
     local function summarize(road_id, road)
         local act = self.active and self.active.road_id == road_id and self.active or nil
         local latest = road.attempts and road.attempts[#road.attempts] or nil
-        local view = act and {scan = act.scan, candidates = act.candidates, rejected = act.rejected} or latest or {}
+        local view = act and {scan = act.scan, candidates = act.candidates, rejected = act.rejected, dock = act.dock} or latest or {}
         local timings
         if act then
             timings = copy(act.timings)
@@ -581,11 +589,12 @@ function growth.new(ops)
             segments = #road.segments, pending = copy(road.pending), stop = copy(road.stop),
             retired = copy(road.retired), attempts = trimmed(road), next_seq = road.next_seq,
             stage = act and act.stage or nil, timings = timings, active = act ~= nil, explanation = CONSERVATIVE[road.state],
-            scan = copy(view.scan), candidates = copy(view.candidates), rejected = copy(view.rejected),
+            scan = copy(view.scan), candidates = copy(view.candidates), rejected = copy(view.rejected), dock = copy(view.dock),
             result = latest and latest.result or nil, connected = copy(road.connected), completion = copy(road.completion),
             budgets = {chunks = MAX_CHUNKS, expansions = MAX_EXPANSIONS, destination_chunks = DEST_CHUNKS,
                 reserved_chunks = MAX_CHUNKS - DEST_CHUNKS, destination_expansions = DEST_EXPANSIONS,
                 reserved_expansions = RESERVED_EXPANSIONS, attempts = MAX_ATTEMPTS,
+                dock_expansions = DOCK_EXPANSIONS, dock_per_candidate = DOCK_PER_CANDIDATE,
                 used_chunks = act and act.agg.chunks or nil, used_expansions = act and act.agg.expansions or nil}}
     end
     local function notify(road_id)
@@ -617,6 +626,7 @@ function growth.new(ops)
     local function cancel_work(act)
         if act.survey then pcall(act.survey.cancel, act.survey) end
         if act.search then pcall(act.search.cancel, act.search) end
+        if act.dock_job then pcall(act.dock_job.cancel, act.dock_job) end
         if act.builder then pcall(act.builder.cancel, act.builder) end
         act.survey, act.search, act.builder, act.terrain, act.plan = nil, nil, nil, nil, nil
     end
@@ -636,7 +646,8 @@ function growth.new(ops)
         road.attempts[#road.attempts + 1] = {segment_id = act.segment_id, sequence = act.sequence,
             from_revision = act.from_revision, outcome = outcome, code = err and err.code, reason = err and err.reason,
             result = result, scan = copy(act.scan), candidates = copy(act.candidates), rejected = copy(act.rejected),
-            targets = copy(act.log), chunks = act.agg.chunks, expansions = act.agg.expansions}
+            targets = copy(act.log), chunks = act.agg.chunks, expansions = act.agg.expansions,
+            dock = copy(act.dock or {ran = false, remaining_expansions = DOCK_EXPANSIONS})}
         while #road.attempts > store.LIMITS.attempts do table.remove(road.attempts, 1) end
     end
 
@@ -719,7 +730,7 @@ function growth.new(ops)
         act.stage, act.stage_at = stage, now
     end
 
-    local next_attempt
+    local next_attempt, next_dock
 
     local function record_attempt(act, outcome, err)
         local a = act.attempt or {}
@@ -730,6 +741,21 @@ function growth.new(ops)
         act.outcomes[#act.outcomes + 1] = outcome
     end
     local function attempt_failed(act, err)
+        if act.attempt and act.attempt.kind == "dock" then
+            act.dock.routes[#act.dock.routes + 1] = {landing = copy(act.attempt.candidate.landing), code = err.code,
+                reason = err.reason, expansions = act.attempt_expansions}
+            act.dock.used_expansions = act.dock.used_expansions + act.attempt_expansions
+            act.dock.remaining_expansions = DOCK_EXPANSIONS - act.dock.used_expansions
+            record_attempt(act, err.code, err)
+            if err.code ~= "bounded_no_route" and err.code ~= "expansion_budget" and err.code ~= "invalid_endpoint"
+                and err.code ~= "composition_failed" and err.code ~= "road_overlap" then return finish_zero(act, err) end
+            act.search = nil
+            return later(act, function() next_dock(act) end, 0)
+        end
+        if not RETRYABLE_LAND[err.code] then
+            record_attempt(act, err.code, err)
+            return finish_zero(act, err)
+        end
         act.survey, act.search, act.terrain = nil, nil, nil
         record_attempt(act, err.code, err)
         later(act, function() next_attempt(act) end, 0)
@@ -902,7 +928,7 @@ function growth.new(ops)
         local terminal = type(plan) == "table" and plan.version == 4
         if type(plan) ~= "table" or (plan.version ~= 3 and not terminal) or type(plan.centerline) ~= "table"
             or type(plan.writes) ~= "table" or type(plan.expectations) ~= "table"
-            or #plan.centerline < (terminal and 2 or 3) then
+            or #plan.centerline < (terminal and (plan.dock and plan.dock.geometry.version == 2 and 1 or 2) or 3) then
             return attempt_failed(act, error_result("segment_too_short", "a continuation needs at least two edges to carry a seam"))
         end
         if terminal and (type(plan.request) ~= "table" or not equal(plan.request.start_seam, act.patch)) then
@@ -942,6 +968,13 @@ function growth.new(ops)
             completion = {kind = "port", location = {x = d.landing.x + (d.length - 1) * d.direction.x,
                 y = d.deck_y, z = d.landing.z + (d.length - 1) * d.direction.z},
                 heading = d.arrival_heading, segment_id = sid}
+            if act.dock then
+                act.dock.used_expansions = act.dock.used_expansions + act.attempt_expansions
+                act.dock.remaining_expansions = DOCK_EXPANSIONS - act.dock.used_expansions
+                act.dock.landing = copy(d.landing)
+                act.dock.tip = copy(completion.location)
+                act.dock.routes[#act.dock.routes + 1] = {landing=copy(d.landing), code="composed", expansions=act.attempt_expansions}
+            end
         else
             derived, derr = seam.derive(raster, plan, list, snapshot, ops.classify)
             if not derived then return attempt_failed(act, derr) end
@@ -956,7 +989,8 @@ function growth.new(ops)
             -- the geometry needed to identify the dock; the bounded post-build
             -- verification below is not a copy of the broad-water preflight.
             dock = terminal and {version = plan.dock.geometry.version, material = plan.dock.geometry.material,
-                width = plan.dock.geometry.width, water_y = plan.dock.geometry.water_y,
+                width = plan.dock.geometry.width, deck_start_row = plan.dock.geometry.deck_start_row,
+                broad_water_row = plan.dock.geometry.broad_water_row, water_y = plan.dock.geometry.water_y,
                 deck_y = plan.dock.geometry.deck_y, first_water_row = plan.dock.geometry.first_water_row,
                 length = plan.dock.geometry.length, landing = copy(plan.dock.geometry.landing),
                 direction = copy(plan.dock.geometry.direction), arrival_heading = plan.dock.geometry.arrival_heading} or nil,
@@ -1010,7 +1044,7 @@ function growth.new(ops)
         local unavailable = load_seam(act.patch)
         if unavailable then return attempt_failed(act, unavailable) end
         local ok, plan, why = pcall(ops.compose, act.terrain, route, config)
-        if not ok then why = error_result("composition_failed", "plan composition failed: " .. tostring(plan)); plan = nil end
+        if not ok then why = error_result("composition_exception", "plan composition failed: " .. tostring(plan)); plan = nil end
         if not plan then return attempt_failed(act, why or error_result("composition_failed", "route composition failed")) end
         act.plan = plan
         act.owner = act.terrain.owner or OWNER
@@ -1030,6 +1064,7 @@ function growth.new(ops)
         act.search_expansions = metrics.expansions or 0
         act.attempt_expansions = act.attempt_expansions + delta
         act.agg.expansions = act.agg.expansions + delta
+        if act.attempt.kind == "fallback" then act.land_expansions = act.land_expansions + delta end
         if result.status == "running" then return later(act, function() search_slice(act) end, 0) end
         if result.status == "succeeded" then return compose_route(act, result.route) end
         if result.status == "cancelled" then return finish_zero(act, error_result("cancelled", "search cancelled"), "cancelled") end
@@ -1087,6 +1122,9 @@ function growth.new(ops)
                 wrapped = act.attachment:wrap_terrain(wrapped)
             end
             act.terrain = wrapped
+            if act.attempt.kind == "fallback" and not act.dock_terrain then
+                act.dock_terrain, act.dock_mask = wrapped, act.mask
+            end
             set_stage(act, "resolving")
             local start = act.patch.endpoint
             local request
@@ -1247,7 +1285,7 @@ function growth.new(ops)
         local d = a.descriptor
         local att = ops.attachments and ops.attachments[d.kind] or nil
         if type(att) ~= "table" or type(att.resolve) ~= "function" then
-            return nil, error_result("attachment_unsupported", "no " .. (a.mode == "final" and "final-attachment" or "revision-checking")
+            return nil, error_result("attachment_unavailable", "no " .. (a.mode == "final" and "final-attachment" or "revision-checking")
                 .. " provider supports " .. d.kind .. " destinations; this version cannot " .. (a.mode == "final" and "attach to "
                 or "steer toward ") .. tostring(d.approach_id))
         end
@@ -1305,7 +1343,8 @@ function growth.new(ops)
         end
         local left = 0
         for i = act.index, #act.list do if act.list[i].kind == "fallback" then left = left + 1 end end
-        return math.floor(remaining / math.max(1, left))
+        return math.floor(math.max(0, math.min(remaining - DOCK_EXPANSIONS,
+            LAND_FALLBACK_EXPANSIONS - act.land_expansions)) / math.max(1, left))
     end
 
     next_attempt = function(act)
@@ -1315,13 +1354,13 @@ function growth.new(ops)
         act.claims = copy(act.base_claims)
         local a = act.list[act.index]
         act.attempt = a
-        if not a then return all_failed(act) end
+        if not a then return next_dock(act) end
         local allowance = allowance_for(act, a)
         if allowance < 1 then
             local err = error_result("expansion_budget", "the cycle used its shared budget of " .. MAX_EXPANSIONS
                 .. " search expansions", {limit = MAX_EXPANSIONS, observed = act.agg.expansions})
             if a.kind == "destination" then return attempt_failed(act, err) end
-            return finish_zero(act, err)
+            return next_dock(act)
         end
         act.allowance = allowance
         if a.kind == "destination" then
@@ -1340,9 +1379,11 @@ function growth.new(ops)
             if not act.chunks[id] then fresh[#fresh + 1] = id; union = union + 1 end
         end
         if union > cap then
-            return attempt_failed(act, error_result("survey_budget", "this target would raise the cycle to " .. union
+            local err = error_result("survey_budget", "this target would raise the cycle to " .. union
                 .. " distinct mapchunks (" .. (a.kind == "destination" and ("destination limit " .. DEST_CHUNKS
-                    .. "; the rest is reserved for fallback") or ("limit " .. MAX_CHUNKS)) .. ")", {limit = cap, observed = union}))
+                    .. "; the rest is reserved for fallback") or ("limit " .. MAX_CHUNKS)) .. ")", {limit = cap, observed = union})
+            if a.kind ~= "destination" then record_attempt(act, err.code, err); return finish_zero(act, err) end
+            return attempt_failed(act, err)
         end
         -- Complete obstacle coverage before anything is surveyed or generated.
         local b = plan.chunk_bounds or plan.requested_bounds
@@ -1362,6 +1403,99 @@ function growth.new(ops)
         if not service then return attempt_failed(act, err or error_result("survey_failed", "terrain survey could not start")) end
         act.survey = service
         later(act, function() poll_survey(act) end, 0.1)
+    end
+
+    -- Reuse the first completed directional survey. Discovery loads existing
+    -- mapblocks in small tiles, never emerges additional terrain. Its access
+    -- wrapper is stable for the lifetime of the discovery cycle.
+    next_dock = function(act)
+        if not act.dock then
+            act.dock = {ran = false, routes = {}, used_expansions = 0, remaining_expansions = DOCK_EXPANSIONS}
+            if not ops.dock_candidates or not act.dock_terrain or act.agg.expansions >= MAX_EXPANSIONS then
+                act.dock.reason = not act.dock_terrain and "no completed fallback survey" or "dock discovery unavailable or cycle exhausted"
+                return all_failed(act)
+            end
+            local ok, why = check_seam(act.patch, act.start_owner)
+            if not ok then return finish_zero(act, why) end
+            act.dock.ran = true
+            local b = act.dock_terrain.bounds
+            local wrapped = {}
+            for k, v in pairs(access) do wrapped[k] = v end
+            wrapped.get_node = function(p)
+                local x, z = math.floor(p.x / 16) * 16, math.floor(p.z / 16) * 16
+                local key = x .. ':' .. z
+                if not act.dock_loaded[key] then
+                    local loaded, result = pcall(ops.load_area, {x=x,y=b.min_y,z=z}, {x=x+15,y=b.max_y,z=z+15})
+                    if not loaded or result == false then act.dock_load_failed = true; return nil end
+                    act.dock_loaded[key] = true
+                end
+                return access.get_node(p)
+            end
+            act.dock_cycle = ops.dock_candidates.new_cycle()
+            local made, job, err = pcall(ops.dock_candidates.new, act.dock_terrain, act.patch.endpoint,
+                act.road.preferred, wrapped, ops.classify, ops.has_timer, act.dock_cycle, act.patch)
+            if not made or not job then return finish_zero(act, err or error_result("invalid_config", "dock discovery could not start")) end
+            act.dock_job = job
+            set_stage(act, "dock_discovery")
+            local function slice()
+                act.dock_loaded = {}
+                local called, result = pcall(job.step, job, 1000)
+                if not called or act.dock_load_failed then
+                    return finish_zero(act, error_result("inspection_failed", "dock inspection could not load or read terrain"))
+                end
+                act.dock.sites = result.metrics.sites
+                act.dock.observations = result.metrics.observations
+                if result.status == "running" then return later(act, slice, 0) end
+                act.dock_job = nil
+                if result.status ~= "succeeded" then return finish_zero(act, result.error or error_result("inspection_failed", "dock discovery failed")) end
+                act.dock_candidates = result.candidates
+                act.dock.qualified = #result.candidates
+                act.dock.rejected = result.metrics.sites - #result.candidates
+                act.dock_index = 0
+                return later(act, function() next_dock(act) end, 0)
+            end
+            return later(act, slice, 0)
+        end
+        act.dock_index = act.dock_index + 1
+        local candidate = act.dock_candidates and act.dock_candidates[act.dock_index]
+        if not candidate then return all_failed(act) end
+        local remaining = math.min(DOCK_PER_CANDIDATE, DOCK_EXPANSIONS - act.dock.used_expansions,
+            MAX_EXPANSIONS - act.agg.expansions)
+        if remaining < 1 then
+            return finish_zero(act, error_result("expansion_budget", "dock search allowance exhausted", {limit=DOCK_EXPANSIONS, observed=act.dock.used_expansions}))
+        end
+        local good, why = check_seam(act.patch, act.start_owner)
+        if not good then return finish_zero(act, why) end
+        act.attempt = {kind="dock", candidate=candidate}
+        act.attempt_chunks, act.attempt_expansions, act.goals = 0, 0, nil
+        act.attachment, act.joined, act.claims = nil, nil, copy(act.base_claims)
+        act.terrain, act.mask = act.dock_terrain, act.dock_mask
+        local start, goal = act.patch.endpoint, candidate.landing
+        if candidate.version == 2 then
+            local request = {start=copy(start), goal=copy(goal), start_heading=act.patch.heading, start_seam=copy(act.patch),
+                terminal_dock=candidate, provenance={
+                    start={origin="growth_seam",requested={x=start.x,y=start.y+0.5,z=start.z},ground=copy(start),resolved=copy(start)},
+                    goal={requested={x=start.x,y=start.y+0.5,z=start.z},ground=copy(start),resolved=copy(goal)}}}
+            return compose_route(act, {request=request,centerline={copy(start)},headings={},cost=0,metrics={},
+                parameters={weights=copy(act.config.planner.weights),road_material=act.config.planner.road_material}})
+        end
+        local col = act.terrain.get_column(goal.x, goal.z)
+        if not col or col.status ~= "ok" or not integer(col.ground_y) then
+            return attempt_failed(act, error_result("invalid_endpoint", "dock landing is unavailable", {position=copy(goal)}))
+        end
+        local ground = {x=goal.x,y=col.ground_y,z=goal.z}
+        local request = {start=copy(start), goal=copy(goal), start_heading=act.patch.heading, start_seam=copy(act.patch),
+            terminal_dock=candidate, provenance={
+                start={origin="growth_seam",requested={x=start.x,y=start.y+0.5,z=start.z},ground=copy(start),resolved=copy(start)},
+                goal={requested={x=goal.x,y=ground.y+0.5,z=goal.z},ground=ground,resolved=copy(goal)}}}
+        local config = {weights=act.config.planner.weights, road_material=act.config.planner.road_material,
+            max_expansions=remaining, seam_access=access, seam_has_timer=ops.has_timer}
+        local made, search, err = pcall(ops.new_planner, act.terrain, request, config)
+        if not made then return finish_zero(act, error_result("invalid_config", "dock planner failed: " .. tostring(search))) end
+        if not search then return attempt_failed(act, err or error_result("invalid_config", "dock planner could not start")) end
+        act.search, act.search_expansions = search, 0
+        set_stage(act, "dock_search")
+        return search_slice(act)
     end
 
     -- Snapshot of the known destinations, taken before any survey. A provider
@@ -1444,7 +1578,7 @@ function growth.new(ops)
         if not config then return nil, cerr or error_result("unsupported_world", "world configuration is unavailable") end
         local act = {token = 0, index = 0, stage = "planning", stage_at = ops.now(), timings = {}, chunks = {}, outcomes = {}, log = {}, claims = copy(claims),
             base_claims = claims,
-            agg = {chunks = 0, chunk_requests = 0, expansions = 0}, road_id = road_id, road = road, patch = patch,
+            agg = {chunks = 0, chunk_requests = 0, expansions = 0}, land_expansions = 0, road_id = road_id, road = road, patch = patch,
             start_owner = last.owner, config = config, actor = actor, from_revision = road.revision,
             origin_op_id = road.origin_op_id}
         local slot, busy = jobs:hold({kind = "growth",
@@ -1580,6 +1714,37 @@ function growth.new(ops)
         return report
     end
     local function compare_patch(patch) return compare_list(patch.preserved, seam.preserved_index(patch.preserved)) end
+
+    -- The existing particle renderer bounds sampling and checks every step.
+    -- Return only a completed port's saved approach and its dock centerline.
+    function self:preview(road_id)
+        local ok, why = disabled(); if not ok then return nil, why end
+        local road = store:road(road_id)
+        if not road then return nil, error_result("unknown_road", "no growth road " .. tostring(road_id)) end
+        if road.state ~= "terminal" then return nil, error_result("no_preview", "this road has no completed port") end
+        local record, err = store:load_record(road.last_segment_id)
+        if not record then return nil, err end
+        local d, line = record.dock, copy(record.centerline)
+        if type(d) ~= "table" or not point(d.landing) or not cardinal(d.direction)
+            or not integer(d.length) or d.length < 11 or d.length > 14
+            or (d.version == 1 and d.deck_y ~= d.landing.y)
+            or (d.version == 2 and (d.deck_start_row ~= 2 or d.deck_y < d.landing.y or d.deck_y > d.landing.y + 1))
+            or (d.version ~= 1 and d.version ~= 2)
+            or type(line) ~= "table" or #line < (d.version == 2 and 1 or 2) or #line > MAX_CENTERLINE
+            or not equal(line[#line], d.landing) then
+            return nil, error_result("invalid_geometry", "the saved port geometry is invalid")
+        end
+        for row = 4, d.length - 2, 4 do
+            line[#line + 1] = {x=d.landing.x + row*d.direction.x,y=d.deck_y,z=d.landing.z + row*d.direction.z}
+        end
+        local row = d.length - 1
+        local tip = {x=d.landing.x + row*d.direction.x,y=d.deck_y,z=d.landing.z + row*d.direction.z}
+        if not point(tip) or not record.completion or not equal(record.completion.location, tip) then
+            return nil, error_result("invalid_geometry", "the saved port tip is invalid")
+        end
+        line[#line + 1] = tip
+        return line
+    end
 
     function self:inspect(road_id, actor)
         local ok, why = disabled(); if not ok then return nil, why end

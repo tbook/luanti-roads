@@ -414,16 +414,16 @@ test('the nominal goal retains its full attempt search budget', function()
         return {step = function(_, limits, now)
             if not delayed then
                 delayed = true
-                return {status = 'running', metrics = {expansions = 20000}}
+                return {status = 'running', metrics = {expansions = 15000}}
             end
             local result = job:step(limits, now)
-            result.metrics.expansions = result.metrics.expansions + 20000
+            result.metrics.expansions = result.metrics.expansions + 15000
             return result
         end}
     end
     assert(h.run_cycle(road_id))
-    assert(allowance == 75000 and h.road(road_id).endpoint.z == 0)
-    assert(h.road(road_id).attempts[1].expansions >= 20000)
+    assert(allowance == 19000 and h.road(road_id).endpoint.z == 0)
+    assert(h.road(road_id).attempts[1].expansions >= 15000)
 end)
 
 test('one cycle persists intent, prepares, reserves, waits, builds once and publishes the next endpoint', function()
@@ -861,7 +861,7 @@ test('status, retire and retry are bounded and conservative', function()
     end
     local status = h.growth:status(road_id)
     assert(#status.attempts == 4 and status.next_seq == 2 + 6 and status.state == 'stopped')
-    assert(status.attempts[4].targets[1].reason == 'scripted survey failure' and #status.attempts[4].targets == 2)
+    assert(status.attempts[4].targets[1].reason == 'scripted survey failure' and #status.attempts[4].targets == 1)
     assert(h.growth:status().counts.roads == 1 and #h.growth:status().roads == 1)
     local _, err = h.growth:status('missing'); assert(err.code == 'unknown_road')
     h.survey_error = nil

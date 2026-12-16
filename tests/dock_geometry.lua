@@ -91,6 +91,33 @@ for _, direction in ipairs({{1,0,0},{0,1,2},{-1,0,4},{0,-1,6}}) do
     local bounds={min_x=-20,max_x=40,min_z=-40,max_z=30,min_y=1,max_y=7}
     local e=assert(geometry.evidence(c,bounds,surface.classify))
     assert(#e.light_checks==132 and #e.deck==36)
+    -- A direct dock begins beyond the preserved road cap. Its evidence does
+    -- not inspect or reinterpret authored road columns as natural shoreline.
+    c.version,c.deck_start_row,c.landing.y,c.broad_water_row=2,2,2,2
+    local direct=assert(geometry.evidence(c,bounds,surface.classify))
+    assert(#direct.deck==30 and #direct.light_checks==126)
+    for _,p in ipairs(direct.expectations) do
+        assert((p.x-10)*direction[1]+(p.z+7)*direction[2]>=2)
+    end
+    local patch={endpoint={x=10,y=2,z=-7},heading=direction[3],surfaces={},preserved={}}
+    for side=-1,1 do
+        local x,z=10+direction[1]-direction[2]*side,-7+direction[2]+direction[1]*side
+        patch.surfaces[#patch.surfaces+1]={x=x,y=2,z=z}
+        patch.preserved[#patch.preserved+1]={x=x,y=2,z=z,name='mcl_core:cobble',param2=0}
+    end
+    assert(geometry.direct_join(c,patch))
+    patch.preserved[1].name='mcl_stairs:slab_cobble'
+    assert(not geometry.direct_join(c,patch))
+    patch.preserved[1].name='mcl_core:cobble'
+    patch.surfaces[#patch.surfaces+1]=direct.deck[1]
+    assert(not geometry.direct_join(c,patch)); table.remove(patch.surfaces)
+    c.deck_y=4; c.water_y=3; assert(not geometry.footprints(c))
+    c.deck_y=3; c.water_y=2; c.landing.y=3; patch.endpoint.y=3
+    for _,p in ipairs(patch.surfaces) do p.y=3 end
+    for _,p in ipairs(patch.preserved) do p.y=3 end
+    assert(geometry.direct_join(c,patch),'level deck must join')
+    c.deck_start_row=1; assert(not geometry.footprints(c))
+    c.version,c.deck_start_row=1,nil
     local p=nodes[(10+direction[1]*2)..':2:'..(-7+direction[2]*2)]
     p.name='mcl_core:water_flowing'; p.material=p.name
     assert(not geometry.evidence(c,bounds,surface.classify))

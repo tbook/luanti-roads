@@ -175,17 +175,16 @@ test('an unverified final attachment is uncertain, never connected', function()
     assert(h.growth_store:claim('exit:town-b/b/west').state == 'uncertain')
 end)
 
-test('unsupported attachments reject explicitly and fall back to a real directional attempt', function()
+test('missing attachment integrations stop and explicit unsupported geometry can fall back', function()
     local h = harness()
     local road_id = adopt(h)
     install_town(h, {town('town-b', 'b/west', 192, 0)})
     assert(h.run_cycle(road_id))   -- no attachment provider at all
     local road = h.road(road_id)
     local a = road.attempts[1]
-    assert(a.targets[1].kind == 'destination' and a.targets[1].outcome == 'attachment_unsupported'
+    assert(a.targets[1].kind == 'destination' and a.targets[1].outcome == 'attachment_unavailable'
         and a.targets[1].reason:find('no final%-attachment provider'), 'explicit rejection')
-    assert(a.targets[2].kind == 'fallback' and a.targets[2].length == 96 and a.result == 'directional')
-    assert(h.surveys == 1 and h.builds == 1 and road.state == 'open' and road.endpoint.x == 144, 'the rejection cost no survey')
+    assert(#a.targets == 1 and h.surveys == 0 and h.builds == 0 and road.state == 'stopped')
 
     h = harness()
     road_id = adopt(h)
@@ -232,7 +231,7 @@ test('stale destination revisions are rejected before survey and again after the
     assert(road.stop.attempted[#road.stop.attempted].outcome == 'composed')
 end)
 
-test('an attachment that cannot be fully checked is rejected before any survey and falls back with zero writes', function()
+test('an attachment that cannot be fully checked stops before any survey', function()
     for _, case in ipairs({{'no_verify', 'verify', 192}, {'no_recheck', 'recheck', 192}, {'no_recheck', 'recheck', 448}}) do
         local h = harness()
         local road_id = adopt(h)
@@ -241,7 +240,7 @@ test('an attachment that cannot be fully checked is rejected before any survey a
         assert(h.run_cycle(road_id))
         local t = h.road(road_id).attempts[1].targets
         assert(t[1].kind == 'destination' and t[1].outcome == 'attachment_invalid' and t[1].reason:find('lacks a callable '..case[2]), t[1].reason)
-        assert(h.road(road_id).attempts[1].result == 'directional' and h.surveys == 1 and h.builds == 1)
+        assert(h.road(road_id).state == 'stopped' and h.surveys == 0 and h.builds == 0)
         assert(h.growth_store:claim('exit:town-b/b/west') == nil)
     end
 end)
@@ -252,8 +251,8 @@ test('a waypoint with an installed provider but no attachment resolver is reject
     install_town(h, {town('town-b', 'b/west', 448, 0)})
     assert(h.run_cycle(road_id))
     local a = h.road(road_id).attempts[1]
-    assert(a.targets[1].outcome == 'attachment_unsupported' and a.targets[1].reason:find('revision%-checking'))
-    assert(a.result == 'directional' and h.surveys == 1 and h.builds == 1 and h.writes > 0)
+    assert(a.targets[1].outcome == 'attachment_unavailable' and a.targets[1].reason:find('revision%-checking'))
+    assert(h.road(road_id).state == 'stopped' and h.surveys == 0 and h.builds == 0 and h.writes == 0)
 end)
 
 test('a failure to collect obstacles ends the cycle with zero writes and no fallback', function()
@@ -304,7 +303,7 @@ test('an unhealthy provider fails the cycle closed before anything is consumed',
 end)
 
 ------------------------------------------------------------------ budgets
-test('destination attempts keep 50,000 expansions in reserve and unused allowance passes to fallback', function()
+test('destination attempts reserve bounded land and dock allowances', function()
     -- Every valid nominal search exhausts its original allowance.
     local h = harness()
     local road_id = adopt(h)
@@ -314,21 +313,21 @@ test('destination attempts keep 50,000 expansions in reserve and unused allowanc
     assert(h.run_cycle(road_id))
     assert(#h.allowances == 4)
     assert(h.allowances[1] == 50000 and h.allowances[2] == 50000, 'each destination attempt is capped at 50,000')
-    assert(h.allowances[3] == 25000 and h.allowances[4] == 25000, 'the reserved 50,000 serves two fallback attempts')
+    assert(h.allowances[3] == 19000 and h.allowances[4] == 19000, 'land fallback shares 38,000')
     local road = h.road(road_id)
-    assert(road.state == 'stopped' and road.stop.code == 'expansion_budget' and road.stop.observed == 150000 and h.builds == 0)
+    assert(road.state == 'stopped' and road.stop.code == 'expansion_budget' and h.builds == 0)
     assert(#road.stop.attempted == 4 and road.stop.attempted[1].kind == 'destination' and road.stop.attempted[4].kind == 'fallback')
-    assert(road.attempts[1].expansions == 150000)
+    assert(road.attempts[1].expansions == 138000)
 
-    -- Destinations that fail without searching leave their whole allowance to fallback.
+    -- Unspent destination allowance does not enlarge the bounded land share.
     h = harness()
     road_id = adopt(h)
     install_town(h, {town('town-b', 'b/west', 192, 0), town('town-c', 'c/west', 200, 0)})
     install_attachment(h, {reject = 'scripted'})
     failing_planner(h, 'bounded_no_route')
     assert(h.run_cycle(road_id))
-    assert(#h.allowances == 2 and h.allowances[1] == 75000
-        and h.allowances[2] == 150000 - 10,
+    assert(#h.allowances == 2 and h.allowances[1] == 19000
+        and h.allowances[2] == 38000 - 10,
         'the second fallback attempt takes everything the first left')
     local stop = h.road(road_id).stop
     assert(stop.code == 'bounded_no_route' and #stop.attempted == 4 and h.surveys == 2)
@@ -352,7 +351,7 @@ test('a destination that exhausts its own allowance does not end the cycle: fall
     local road = h.road(road_id)
     assert(road.state == 'open' and road.endpoint.x == 144 and h.builds == 1)
     assert(road.attempts[1].targets[1].outcome == 'expansion_budget' and road.attempts[1].result == 'directional')
-    assert(h.allowances[1] == 50000 and h.allowances[2] == 50000 and #h.allowances == 2, 'fallback searched on')
+    assert(h.allowances[1] == 50000 and h.allowances[2] == 19000 and #h.allowances == 2, 'fallback searched on')
     assert(road.attempts[1].expansions >= 50000, 'the spent work still counts toward the cycle')
 end)
 
@@ -430,7 +429,7 @@ test('a fallback that cannot fit the chunk budget records survey_budget without 
     assert(h.run_cycle(road_id))
     local road = h.road(road_id)
     assert(h.surveys == 0 and h.builds == 0 and road.state == 'stopped' and road.stop.code == 'survey_budget')
-    assert(road.stop.limit == 96 and road.stop.observed == 98 and #road.stop.attempted == 2)
+    assert(road.stop.limit == 96 and road.stop.observed == 97 and #road.stop.attempted == 1)
 end)
 
 ------------------------------------------------------------------ blocked
@@ -487,7 +486,7 @@ for _, case in ipairs({{1, 'searching'}, {2, 'searching'}, {3, 'searching'}, {4,
             if stage == 'surveying' and h.growth.active.index == attempt then
                 h.hung = hanging_job(); return h.hung
             end
-            return nil, {code = 'survey_failed', reason = 'scripted earlier failure'}
+            return nil, {code = 'bounded_no_route', reason = 'scripted earlier failure'}
         end
         if stage == 'surveying' then
             -- Earlier attempts end at survey startup; the chosen one hangs mid-survey.

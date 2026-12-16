@@ -290,6 +290,18 @@ function commands.growth_summary(s,auto)
         lines[#lines+1]="Last segment "..tostring(s.last_segment_id).."."
     end
     for _,line in ipairs(commands.growth_destination_lines(s)) do lines[#lines+1]=line end
+    local dock=type(s.dock)=="table" and s.dock or nil
+    if dock then
+        lines[#lines+1]=string.format("Dock fallback: %s; %d sites, %d qualified, %d rejected, %d observations; %d of %d search expansions remain%s.",
+            dock.ran and "ran" or "not run", dock.sites or 0, dock.qualified or 0, dock.rejected or 0,
+            dock.observations or 0, dock.remaining_expansions or 0, 12000,
+            dock.reason and ("; "..dock.reason) or "")
+        for _,r in ipairs(dock.routes or {}) do
+            lines[#lines+1]="Dock landing "..fmt_point(r.landing)..": "..tostring(r.code)
+                ..(r.reason and (" - "..r.reason) or "").." ("..tostring(r.expansions or 0).." expansions)."
+        end
+        if dock.tip then lines[#lines+1]="Dock landing "..fmt_point(dock.landing)..", tip "..fmt_point(dock.tip).."." end
+    end
     local attempts=type(s.attempts)=="table" and s.attempts or {}
     for i=math.max(1,#attempts-GROW_ITEMS+1),#attempts do
         local a=attempts[i]
@@ -488,8 +500,8 @@ function commands.register(engine,controller,surface,world_config,preview_render
         if not feet then return nil,"Could not read your player position." end
         return feet
     end
-    local function register(name,description,func)
-        engine.register_chatcommand(name,{params="",description=description,privs={server=true},func=func})
+    local function register(name,description,func,params)
+        engine.register_chatcommand(name,{params=params or "",description=description,privs={server=true},func=func})
     end
     register("roads_start","Select your first road endpoint",function(name)
         local feet,err=player(name); if not feet then return false,err end
@@ -869,19 +881,32 @@ function commands.register(engine,controller,surface,world_config,preview_render
         return true,"Road construction started; use /roads_status to check progress."
     end)
     if preview_renderer then
-        register("roads_preview","Show your route as a temporary particle preview",function(name)
+        register("roads_preview","Show your route or terminal dock approach as a temporary particle preview",function(name,param)
             if not engine.get_player_by_name(name) then return false,"This command requires an online player." end
-            local route,why,endpoints=controller:preview_route(name)
-            if not route and outward and last_outward[name] then
-                -- No manual plan: show the centreline of this player's last outward road.
-                local latest=outward.service:status(last_outward[name])
-                route,endpoints=outward_route(latest or {})
+            local requested=tostring(param or ""):match("^%s*(.-)%s*$")
+            local route,why,endpoints,dock_preview
+            if requested~="" then
+                if requested:find("%s") then return false,"Usage: /roads_preview [growth-road-id]." end
+                if requested:sub(1,#GROW_PREFIX)~=GROW_PREFIX then
+                    return false,"A growth road id starts with "..GROW_PREFIX..". Usage: /roads_preview [growth-road-id]."
+                end
+                if not growth then return false,"Growth preview is unavailable." end
+                route,why=growth.service:preview(requested)
+                dock_preview=true
+            else
+                route,why,endpoints=controller:preview_route(name)
+                if not route and outward and last_outward[name] then
+                    -- No manual plan: show the centreline of this player's last outward road.
+                    local latest=outward.service:status(last_outward[name])
+                    route,endpoints=outward_route(latest or {})
+                end
             end
-            if not route then return false,why.reason end
+            if not route then return false,type(why)=="table" and why.reason or tostring(why or "No preview route is available.") end
             local count,preview_error=preview_renderer:show(name,route,endpoints)
             if not count then return false,preview_error.reason end
-            return true,string.format("Showing %d temporary route markers for 30 seconds. Look above the road.",count)
-        end)
+            return true,string.format("Showing %d temporary %s markers for 30 seconds. Look above the road.",count,
+                dock_preview and "combined road and dock approach" or "route")
+        end,"[growth-road-id]")
     end
     return true
 end
