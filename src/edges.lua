@@ -437,8 +437,9 @@ function edges.check_surfaces(terrain, columns, road_material)
     return true
 end
 
--- Reject a destination before A* only when its complete 3-by-3 cap cannot be
--- rendered for any incoming heading or any grade-compatible predecessor
+-- Reject a destination before A* only when the arrival columns inside the
+-- 3-by-3 block around it cannot be rendered for any incoming heading or any
+-- grade-compatible predecessor (a diagonal arrival contributes only part of its strip there)
 -- elevation. This deliberately errs toward searching: it does not apply the
 -- preceding segment's body constraints or guess which approach the route uses.
 function edges.check_goal_cap(terrain, goal, config)

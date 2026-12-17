@@ -47,9 +47,9 @@ outward requests: its origin and reservation semantics differ.
 four-node lattice, endpoints within 192 nodes, and endpoint Y equal to the
 surveyed ground. `edges.evaluate` validates a prior edge by reconstructing it
 from that ground. `plans.compose` independently resets the first incoming
-heading and rejects conflicting overlapping surface heights. The three-node
-swept raster can overlap the preceding segment even when centerlines meet at
-one point. Direction matching alone does not establish a valid seam.
+heading and rejects conflicting overlapping surface heights. The swept
+raster (three nodes wide for cardinal edges, four per row for diagonal edges)
+can overlap the preceding segment even when centerlines meet at one point. Direction matching alone does not establish a valid seam.
 
 Current Towns connector v1 accepts cardinal strips of width 2 or 4 and a flat
 transition. It forbids operations touching its preserved nodes. It is not a

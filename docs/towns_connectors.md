@@ -228,7 +228,7 @@ Required scenarios:
   lattice offsets; an invalid snap cannot silently disconnect the seam.
 - A route whose cheapest unconstrained path crosses preserved cobble/support or
   connector clearance must take a valid alternative. Check start departures,
-  reversed goal arrivals, wider diagonal footprints, joins, and a later loop
+  reversed goal arrivals, diagonal footprints, joins, and a later loop
   through the approach. Explicit cap overlap succeeds only with matching heights
   and operations; an invalid heading or landing does not hide another allowed one.
 - Evict connector mapblocks between survey and endpoint resolution; the injected

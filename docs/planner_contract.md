@@ -93,20 +93,25 @@ nodes; this compact snapshot is not a substitute for stale-plan checks.
 and returns `{columns={ {x,z,y}, ... }, length, grade}` or an input failure.
 It is geometry only: no terrain checks, costs, materials, or engine calls.
 
-1. Compute the **closed supercover** of the straight centerline between node
-   centers A and B: include every integer-centered unit X/Z square touched by
-   the line. At an exact corner include both side cells as well as the diagonal
-   cell. A cardinal 4-node edge has five center cells; a diagonal has thirteen.
-2. For each supercover cell include its 3-by-3 neighborhood (offsets -1..1 on
-   both axes). Union by X/Z. This square brush is the precise meaning of swept
-   three-node width here; diagonal roads are somewhat wider and have square caps.
+1. **Cardinal edges:** take the lattice centers A, A+s, ..., B (s = the unit
+   step) and include the 3-by-3 neighborhood (offsets -1..1 on both axes) of
+   each center, unioned by X/Z. This is the three-node road width.
+2. **Diagonal edges:** let P be the endpoint with the lower X (A or B) and
+   `s = (B.z-A.z)/(B.x-A.x)` (+1 or -1). For each column `(x,z)` set
+   `u = x-P.x`, `w = (z-P.z)*s`. Include it when `along = u+w` lies in `-2..10`
+   (one node beyond each lattice end, in X units) and `across = u-w` lies in
+   `-1..2`. The centerline node is offset half a node by this fixed rule, so
+   each X column or Z row holds four nodes, about 2.8 across the road. Anchoring
+   to P makes A->B and B->A identical. The strip is 4-connected with no
+   corner-only links.
 3. For every resulting column P, compute
    `t = clamp(dot(P-A,B-A) / dot(B-A,B-A), 0, 1)` using X/Z only, and assign
    `y = round(a.y + t*(b.y-a.y))`.
 
-This explicit brush sacrifices constant perpendicular width for simple,
-conservative, connected block geometry. Do not substitute a thin diagonal line
-or a perpendicular offset brush in another module.
+Both rules are simple and deterministic. Cardinal edges are three nodes wide
+across the road; diagonal edges are four nodes per X column or Z row. Do not
+substitute a thin diagonal line or a wider perpendicular offset brush in
+another module.
 
 `raster.join(previous, current)` unions two consecutive segment column sets.
 Both must assign identical Y to every shared X/Z column. A mismatch is
@@ -314,22 +319,23 @@ build is observed only after that call returns; no interleaved command is assume
 ## Worked examples
 
 All examples use natural solid through Y=0, air above, no protection, and enough
-survey margin, unless stated. Sets below include square caps.
+survey margin, unless stated. Sets below include the end caps.
 
 1. **Cardinal:** A=(0,0,0), B=(4,0,0). Supercover X=0..4, Z=0;
    footprint X=-1..5, Z=-1..1: 21 surface columns at Y=0. No cuts/fills;
    three clearance nodes per column. Length/cost=4.
-2. **Diagonal:** A=(0,0,0), B=(4,0,4). Supercover consists of `(k,k)`
-   for k=0..4, plus `(k+1,k)` and `(k,k+1)` for k=0..3 (13 cells).
-   Square dilation yields 37 columns. All Y=0; length/cost=`sqrt(32)`.
-   Consecutive squares touch by faces through the side cells, without corner gaps.
+2. **Diagonal:** A=(0,0,0), B=(4,0,4), so P=A and s=+1. Columns `(k,k)` for
+   k=-1..5 (7), `(k+2,k)` for k=-2..4 (7), `(k,k+1)` for k=-1..4 (6) and
+   `(k+1,k)` for k=-1..4 (6): 26 columns in total. All Y=0; length/cost=`sqrt(32)`.
+   Each interior X column and Z row holds four columns, and the strip is
+   4-connected without corner-only links.
 3. **Uphill:** A=(0,0,0), B=(4,1,0). Let natural ground at each footprint
    column be `round(clamp(x/4,0,1))`. Profile by X=-1..5 is
    `0,0,0,1,1,1,1`; grade=1/4, maximum cardinal rise=1. There are no
    cuts/fills; cost=`4 + 4*4 = 20` with defaults.
 4. **Flat bend:** previous A=(0,0,0), current B=(4,0,0), next C=(8,0,4).
    Incoming heading 0 reconstructs A from B. New heading 1 is permitted.
-   The two footprints overlap in 9 columns; union has `21+37-9=49`
+   The two footprints overlap in 8 columns; union has `21+26-8=39`
    columns, every one at Y=0. New edge cost=`sqrt(32)+2`. Union clearance
    is Y=1..3, with no write conflicts or unsupported surface.
 5. **Width/earthwork rejection:** in example 1, lower natural ground at (2,1)

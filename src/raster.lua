@@ -40,20 +40,34 @@ function raster.segment(a, b)
     local sx = dx == 0 and 0 or dx / 4
     local sz = dz == 0 and 0 or dz / 4
     local footprint = {}
-    local function brush(x, z)
-        for ox = -1, 1 do
-            for oz = -1, 1 do
-                local px, pz = x + ox, z + oz
-                footprint[key(px, pz)] = {x = px, z = pz}
+    local function put(px, pz)
+        footprint[key(px, pz)] = {x = px, z = pz}
+    end
+    if sx ~= 0 and sz ~= 0 then
+        -- A diagonal edge keeps four nodes per X column or Z row: the centerline
+        -- node plus the offsets -1, +1 and +2 across it, a fixed half-node bias.
+        -- The bias is anchored to the lower-X endpoint, so a->b and b->a give
+        -- identical columns. Along the edge the strip runs from one node beyond
+        -- each lattice point (along = -2 .. 10 in X units; the edge spans 8).
+        local p = b.x < a.x and b or a
+        local s = (b.z - a.z) / (b.x - a.x)
+        for x = math.min(a.x, b.x) - 2, math.max(a.x, b.x) + 2 do
+            for z = math.min(a.z, b.z) - 2, math.max(a.z, b.z) + 2 do
+                local u, w = x - p.x, (z - p.z) * s
+                local along, across = u + w, u - w
+                if along >= -2 and along <= 10 and across >= -1 and across <= 2 then
+                    put(x, z)
+                end
             end
         end
-    end
-    for k = 0, 4 do
-        brush(a.x + k * sx, a.z + k * sz)
-        if sx ~= 0 and sz ~= 0 and k < 4 then
-            -- Both squares touched only at each corner belong to the closed cover.
-            brush(a.x + (k + 1) * sx, a.z + k * sz)
-            brush(a.x + k * sx, a.z + (k + 1) * sz)
+    else
+        for k = 0, 4 do
+            local x, z = a.x + k * sx, a.z + k * sz
+            for ox = -1, 1 do
+                for oz = -1, 1 do
+                    put(x + ox, z + oz)
+                end
+            end
         end
     end
 
