@@ -65,6 +65,24 @@ local function expected(a, b)
     end
     return result
 end
+-- Diagonal oracle: four nodes per cross-section, from the centerline node
+-- offset by -1, +1 and +2 across it (a fixed half-node bias anchored to the
+-- lower-X endpoint), projecting from one node beyond each lattice end.
+local function diagonal_expected(a, b)
+    local p = b.x < a.x and b or a
+    local s = (b.z - a.z) / (b.x - a.x)
+    local result = {}
+    for x = math.min(a.x, b.x) - 2, math.max(a.x, b.x) + 2 do
+        for z = math.min(a.z, b.z) - 2, math.max(a.z, b.z) + 2 do
+            local u, w = x - p.x, (z - p.z) * s
+            local along, across = u + w, u - w
+            if along >= -2 and along <= 10 and across >= -1 and across <= 2 then
+                result[k(x, z)] = true
+            end
+        end
+    end
+    return result
+end
 local function connected(columns)
     local seen, pending, all = {}, {columns[1]}, map(columns)
     local n = 0
@@ -91,8 +109,10 @@ test("all orientations, supercover and profiles", function()
             local a = {x=-7,y=-2,z=3}
             local b = {x=a.x+4*d[1],y=a.y+dy,z=a.z+4*d[2]}
             local segment = assert(raster.segment(a,b))
-            local actual, want = map(segment.columns), expected(a,b)
-            assert(#segment.columns == (d[1] ~= 0 and d[2] ~= 0 and 37 or 21))
+            local diagonal = d[1] ~= 0 and d[2] ~= 0
+            local actual = map(segment.columns)
+            local want = diagonal and diagonal_expected(a,b) or expected(a,b)
+            assert(#segment.columns == (diagonal and 26 or 21))
             for id in pairs(want) do assert(actual[id] ~= nil, "missing " .. id) end
             for id in pairs(actual) do assert(want[id], "unexpected " .. id) end
             local length2 = (b.x-a.x)^2 + (b.z-a.z)^2
@@ -131,7 +151,58 @@ test("flat bends and reversed segments", function()
     end
     local ab = assert(raster.segment({x=0,y=0,z=0},{x=4,y=0,z=0}))
     local bc = assert(raster.segment({x=4,y=0,z=0},{x=8,y=0,z=4}))
-    assert(#assert(raster.join(ab,bc)).columns == 49)
+    -- 21 cardinal + 26 diagonal columns, sharing the 8 at the lattice point.
+    assert(#assert(raster.join(ab,bc)).columns == 39)
+end)
+
+test("diagonal edges are four nodes per row and column, 4-connected, reversal-symmetric", function()
+    for _, d in ipairs({{1,1},{-1,1},{-1,-1},{1,-1}}) do
+        local a = {x=3,y=0,z=-2}
+        local b = {x=a.x+4*d[1],y=0,z=a.z+4*d[2]}
+        local segment = assert(raster.segment(a,b))
+        local cols, rows = {}, {}
+        for _, p in ipairs(segment.columns) do
+            cols[p.x] = (cols[p.x] or 0) + 1
+            rows[p.z] = (rows[p.z] or 0) + 1
+        end
+        -- Interior X columns and Z rows across the road hold four nodes each.
+        for x = math.min(a.x,b.x)+1, math.max(a.x,b.x)-1 do
+            assert(cols[x] == 4, "column width at x=" .. x .. " is " .. tostring(cols[x]))
+        end
+        for z = math.min(a.z,b.z)+1, math.max(a.z,b.z)-1 do
+            assert(rows[z] == 4, "row width at z=" .. z .. " is " .. tostring(rows[z]))
+        end
+        connected(segment.columns)
+        -- Traversing the edge backwards yields the same columns.
+        local reverse = assert(raster.segment(b,a)).columns
+        assert(#reverse == #segment.columns)
+        local forward = map(segment.columns)
+        for _, p in ipairs(reverse) do assert(forward[k(p.x,p.z)] ~= nil, "reversal differs at " .. k(p.x,p.z)) end
+    end
+end)
+
+test("endpoints are covered and every heading pair joins 4-connected", function()
+    local dirs = {{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}}
+    local a = {x=0,y=0,z=0}
+    local segments = {}
+    for i, d in ipairs(dirs) do
+        local b = {x=4*d[1],y=0,z=4*d[2]}
+        local segment = assert(raster.segment(a,b))
+        local present = map(segment.columns)
+        assert(present[k(a.x,a.z)] and present[k(b.x,b.z)], "endpoint missing for heading " .. i)
+        segments[i] = segment
+    end
+    for i, d1 in ipairs(dirs) do
+        for j, d2 in ipairs(dirs) do
+            -- First edge ends at B=(4*d1); the second starts there with heading j.
+            local b = {x=4*d1[1],y=0,z=4*d1[2]}
+            local c = {x=b.x+4*d2[1],y=0,z=b.z+4*d2[2]}
+            local joined = assert(raster.join(segments[i], assert(raster.segment(b,c))))
+            local present = map(joined.columns)
+            assert(present[k(b.x,b.z)], "join point missing for headings " .. i .. "," .. j)
+            connected(joined.columns)
+        end
+    end
 end)
 
 test("join rejects conflicting profiles and excessive adjacent steps", function()

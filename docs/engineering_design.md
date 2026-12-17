@@ -26,7 +26,8 @@ VoxeLibre nodes and has no Towns or Living Villages dependency.
 Included:
 
 - Read-only route planning over a bounded, explicitly surveyed region.
-- A three-node-wide road with enough headroom for walking.
+- A three-node-wide cardinal road (diagonal roads are four nodes per row, about
+  2.8 across) with enough headroom for walking.
 - Gentle grades, bends, shallow cuts, and low supported fills.
 - A preview of the selected centerline and a separate command to build it.
 - Deterministic reports, a plain Lua planner harness, and real-world trials.
@@ -142,8 +143,10 @@ Reject an edge if:
 - Its final block representation would have an adjacent rise greater than one node.
 
 Validate the segment interior and road width, not just its endpoint samples.
-Diagonal edges use a connected supercover raster; width is a swept three-node
-footprint. The join of successive edges must also be checked for clearance,
+Cardinal roads are three nodes wide. Diagonal roads are four nodes per X column
+or Z row (about 2.8 nodes across the road), offset half a node by a fixed rule
+anchored to the lower-X endpoint, so reversing an edge gives the same nodes.
+The diagonal strip is 4-connected. The join of successive edges must also be checked for clearance,
 support, and connection. Incoming heading makes this join check well-defined.
 
 Proposed segment cost:
