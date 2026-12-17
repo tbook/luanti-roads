@@ -182,6 +182,7 @@ local function harness(options)
         return plan, err
     end
 
+    h.config, h.new_planner, h.compose = config, new_planner, compose
     local function wire()
         h.growth_store = growth_store.new({storage = h.storage, serialize = fx.serialize, deserialize = fx.deserialize,
             now = function() return 1000 + h.time end})

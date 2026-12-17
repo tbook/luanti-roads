@@ -67,20 +67,7 @@ function destinations.new(ops)
         local out={}; for _,b in ipairs(r.buildings) do out[#out+1]=b.bounds end; return out
     end
     local function clear_endpoint(terrain, x, z)
-        local c=terrain.get_column(x,z)
-        if type(c)~="table" or c.status~="ok" or type(c.ground_y)~="number" then return nil end
-        local y=c.ground_y
-        local floor=ops.access.get_node({x=x,y=y,z=z})
-        local surface_kind=floor and ops.surface.classify(floor,false)
-        if not surface_kind or surface_kind.kind~="natural" or protected({x=x,y=y,z=z}) then return nil end
-        for dy=1,3 do
-            local p={x=x,y=y+dy,z=z}; local n=ops.access.get_node(p)
-            if not n or n.name~="air" or protected(p) then return nil end
-        end
-        local below={x=x,y=y-1,z=z}; local n=ops.access.get_node(below)
-        local classified=n and ops.surface.classify(n,false)
-        if not classified or classified.kind~="natural" or protected(below) then return nil end
-        return {requested={x=x,y=y+0.5,z=z},ground={x=x,y=y,z=z},resolved={x=x,y=y,z=z}}
+        return ops.ground.clear({access = ops.access, surface = ops.surface, protected = protected}, terrain, x, z)
     end
     local function walking_patch(terrain,x,z,y)
         local dirs={{0,-1},{-1,0},{1,0},{0,1}}
