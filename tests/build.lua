@@ -81,6 +81,13 @@ for _,change in ipairs({
     local stale,_,performed=snow_scenario(change)
     assert(stale.code=='stale_plan' and #performed==0)
 end
+-- A planned-clear plant (a brown mushroom, #113 playtest) that vanished is accepted too.
+result,metrics,writes=snow_scenario(function(plan)
+    plan.expectations[1].material='mcl_core:dirt_with_grass'
+    plan.expectations[2].material='mcl_core:dirt_with_grass'
+    plan.expectations[3].material='mcl_mushrooms:mushroom_brown'
+end)
+assert(result=='success' and metrics.writes==2 and writes[2].node.name=='air')
 local reverse,_,performed=scenario(function(plan,ops)
     plan.expectations[1].material='mcl_core:dirt_with_grass'
     ops.access.get_node=function(p) return {name=p.y==-1 and 'mcl_core:dirt_with_grass_snow'

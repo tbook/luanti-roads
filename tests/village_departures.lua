@@ -169,6 +169,28 @@ test('the resolver skips stations inside a building and stays on natural ground'
     assert(not blocked and bwhy.code == 'blocked_departure')
 end)
 
+test('tall grass above the start is accepted, blocks are loaded first, and rejections are logged', function()
+    local w = world(); local h = w.h
+    local adapter = departures.new_adapter({villages = w.villages})
+    local descriptor = assert(adapter:exit(assert(adapter:settlement('village:v1:0,0,0')), 'E'))
+    local terrain = {bounds = {min_x = -80, max_x = 120, min_z = -40, max_z = 40}, get_column = function(x, z)
+        return {status = 'ok', ground_y = 0, material = 'mcl_core:stone', band = {[1] = {kind = 'natural', material = 'mcl_core:stone', protected = false}}}
+    end}
+    local loaded, logs, grass = 0, {}, true
+    local access = {get_node = function(p)
+        if grass and p.y == 1 then return {name = 'mcl_flowers:tallgrass', param2 = 0} end
+        return h.access.get_node(p)
+    end, is_protected = h.access.is_protected}
+    local resolver = departures.new_resolver({access = access, surface = surface, ground = ground, owner = 'roads:outward',
+        load_area = function() loaded = loaded + 1 end, log = function(l, m) logs[#logs + 1] = m end})
+    assert(assert(resolver(terrain, descriptor, {x = 81, z = 0})).start.resolved.x == 17 and loaded >= 1)
+    -- A node that is not loaded is named in the log.
+    local unloaded = departures.new_resolver({access = {get_node = function() return nil end, is_protected = h.access.is_protected},
+        surface = surface, ground = ground, owner = 'x', log = function(l, m) logs[#logs + 1] = m end})
+    local none, why = unloaded(terrain, descriptor, {x = 81, z = 0})
+    assert(not none and why.code == 'blocked_departure' and logs[#logs]:find('not loaded'), logs[#logs])
+end)
+
 test('the adapter fails closed and detects a changed record', function()
     local w = world()
     local adapter = departures.new_adapter({villages = w.villages})
