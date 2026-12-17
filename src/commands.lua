@@ -1,89 +1,12 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
--- Privileged chat-command adapters; all state and work live in src/jobs.lua.
+-- Privileged chat-command adapters for outward, growth and village-departure roads and
+-- their debug status/cancel/preview. All state and work live in the services and src/jobs.lua.
 local commands={}
 
 local function fmt_point(p)
     if type(p)~="table" then return "unknown" end
     return string.format("(%.1f, %.1f, %.1f)",p.x,p.y,p.z)
 end
-local function path_length(path,previous)
-    local length=0
-    for _,p in ipairs(path or {}) do
-        if previous then
-            local dx,dy,dz=p.x-previous.x,p.y-previous.y,p.z-previous.z
-            length=length+math.sqrt(dx*dx+dy*dy+dz*dz)
-        end
-        previous=p
-    end
-    return length
-end
-local function summary(status)
-    local state=status.state or "idle"
-    if state=="idle" then return "No road plan is active." end
-    local lines={"Road plan "..state.."."}
-    if status.error then
-        lines[#lines+1]=tostring(status.error.code)..": "..tostring(status.error.reason)
-    end
-    local e=status.endpoints
-    if e then
-        for _,key in ipairs({"start","goal"}) do
-            local endpoint=e[key]
-            local label=key=="start" and "Start" or "Goal"
-            lines[#lines+1]=label.." selected "..fmt_point(endpoint.requested)..", natural landing "..fmt_point(endpoint.resolved).."."
-            local c=endpoint.connector
-            if c then
-                local dx=endpoint.resolved.x-endpoint.requested.x
-                local dy=endpoint.resolved.y+0.5-endpoint.requested.y
-                local dz=endpoint.resolved.z-endpoint.requested.z
-                local displacement=math.sqrt(dx*dx+dy*dy+dz*dz)
-                local path=c.path or {}; local transition=c.transition or {}
-                local preserved_length=path_length(path)
-                local transition_length=path_length(transition.path,path[#path])
-                lines[#lines+1]=string.format("%s connector: %.1f nodes displacement, %.1f nodes preserved path, %.1f nodes transition.",
-                    label,displacement,preserved_length,transition_length)
-            end
-        end
-    elseif status.requested_endpoints then
-        lines[#lines+1]="Start requested "..fmt_point(status.requested_endpoints.start)..", not yet resolved."
-        lines[#lines+1]="Goal requested "..fmt_point(status.requested_endpoints.goal)..", not yet resolved."
-    end
-    local sm=status.survey_metrics
-    if sm then lines[#lines+1]=string.format("Survey: %d/%d chunks, %d columns, %d tiles.",
-        sm.chunks_completed or 0,sm.chunks_total or 0,sm.columns_completed or 0,sm.tiles_completed or 0) end
-    local pm=status.search_metrics
-    if pm then lines[#lines+1]=string.format("Search: %d expansions, %d states.",pm.expansions or 0,pm.states or 0) end
-    local search_error = status.error and status.error.code
-    if (search_error=="bounded_no_route" or search_error=="expansion_budget"
-        or search_error=="state_budget" or search_error=="heap_budget")
-        and pm and type(pm.rejections)=="table" then
-        local rejected={}
-        for code,count in pairs(pm.rejections) do
-            if type(code)=="string" and type(count)=="number" and count>0 then
-                rejected[#rejected+1]={code=code,count=count}
-            end
-        end
-        table.sort(rejected,function(a,b)
-            if a.count~=b.count then return a.count>b.count end
-            return a.code<b.code
-        end)
-        local details={}
-        for i=1,math.min(3,#rejected) do
-            details[#details+1]=rejected[i].code.." "..rejected[i].count
-        end
-        if #details>0 then lines[#lines+1]="Most common rejected edges: "..table.concat(details,", ").."." end
-    end
-    if status.build_metrics then
-        lines[#lines+1]=string.format("Construction: %d writes, %.3f seconds synchronous pause.",
-            status.build_metrics.writes or 0,status.build_metrics.pause_seconds or 0)
-    end
-    if status.metrics then
-        lines[#lines+1]=string.format("Route: cost %.1f, length %.1f, max grade %.3f, cuts %d, fills %d.",
-            status.cost or 0,status.metrics.length or 0,status.metrics.max_grade or 0,
-            status.metrics.cut_count or 0,status.metrics.fill_count or 0)
-    end
-    return table.concat(lines," ")
-end
-
 local function fmt_target(t)
     if type(t)~="table" or type(t.x)~="number" or type(t.z)~="number" then return "unknown" end
     return string.format("(%d, %d)",t.x,t.z)
@@ -476,12 +399,12 @@ function commands.auto_summary(s)
 end
 
 -- outward (optional) = {service, towns, policy, seed=function() -> string, auto=automatic starts (optional)};
--- without it /roads_outward is not registered and status/cancel stay manual.
+-- without it /roads_outward is not registered and status/cancel report only the shared slot.
 -- growth (optional) = {service}; without it /roads_grow is not registered.
-function commands.register(engine,controller,surface,world_config,preview_renderer,outward,growth,village)
+function commands.register(engine,controller,surface,preview_renderer,outward,growth,village)
     if type(engine)~="table" or type(engine.register_chatcommand)~="function"
         or type(controller)~="table" or type(surface)~="table"
-        or type(surface.player_feet)~="function" or type(world_config)~="function" then
+        or type(surface.player_feet)~="function" then
         return nil,"command dependencies are incomplete"
     end
     if outward~=nil and (type(outward)~="table" or type(outward.service)~="table"
@@ -539,20 +462,6 @@ function commands.register(engine,controller,surface,world_config,preview_render
     local function register(name,description,func,params)
         engine.register_chatcommand(name,{params=params or "",description=description,privs={server=true},func=func})
     end
-    register("roads_start","Select your first road endpoint",function(name)
-        local feet,err=player(name); if not feet then return false,err end
-        local selected,why=controller:start_endpoint(name,feet)
-        if not selected then return false,why.reason end
-        return true,"First endpoint selected at "..fmt_point(selected)..". Travel to the destination and use /roads_plan."
-    end)
-    register("roads_plan","Plan a route to your current position; surveying can generate new terrain",function(name)
-        local feet,err=player(name); if not feet then return false,err end
-        local ok,config,config_error=pcall(world_config)
-        if not ok or not config then return false,(config_error and config_error.reason) or tostring(config or config_error) end
-        local id,why=controller:plan(name,feet,config)
-        if not id then return false,tostring(why.code)..": "..tostring(why.reason) end
-        return true,"Road planning job "..id.." started. Surveying can generate new terrain; use /roads_status to check progress."
-    end)
     local function outward_status(s)
                 local result=commands.outward_summary(s)
                 if outward.registration and not s.active then
@@ -563,8 +472,7 @@ function commands.register(engine,controller,surface,world_config,preview_render
                 end
                 return result
     end
-    register("roads_status","Show your road planning status, or the outward road status",function(name)
-        local manual=controller:status(name)
+    register("roads_status","Show the outward, growth or village road status",function(name)
         if outward then
             if outward_run then
                 local active=outward.service:status()
@@ -573,19 +481,21 @@ function commands.register(engine,controller,surface,world_config,preview_render
             local active=outward.service:status()
             if active then return true,outward_status(active) end
             local last_run=last_runs[name]
-            if manual.state=="idle" and last_run then
+            if last_run then
                 local latest=last_run.last_op and outward.service:operation(last_run.last_op)
                 return true,run_summary(last_run)..(latest and (" "..outward_status(latest)) or "")
             end
             local settlement=last_outward[name]
-            if manual.state=="idle" and settlement then
+            if settlement then
                 local latest=outward.service:status(settlement)
                 if latest then return true,outward_status(latest) end
             end
         end
-        return true,summary(manual)
+        local slot=controller:status(name).slot
+        if slot then return true,"The server road slot is held by "..tostring(slot.kind or "another job")..". Use /roads_cancel to release it." end
+        return true,"No road job is active."
     end)
-    register("roads_cancel","Cancel your road planning job, discard its unbuilt plan, or cancel an active outward road",function(name)
+    register("roads_cancel","Cancel the active outward or growth road job and release the server slot",function(name)
         if outward and outward_run then
             local run=outward_run
             outward_run=nil; run.state="cancelled"; last_runs[run.requester]=run
@@ -603,7 +513,7 @@ function commands.register(engine,controller,surface,world_config,preview_render
         end
         local ok,err=controller:cancel(name)
         if not ok then return false,err.reason end
-        return true,"Road planning cancelled and its server slot released."
+        return true,"Road job cancelled and its server slot released."
     end)
     if outward and outward.auto then
         engine.register_chatcommand("roads_outward_auto",{params="[status|on|off]",
@@ -921,12 +831,6 @@ function commands.register(engine,controller,surface,world_config,preview_render
                 return true,commands.village_summary(village.auto:status(id~="" and id or nil))
             end})
     end
-    register("roads_build","Build your planned road",function(name)
-        if not engine.get_player_by_name(name) then return false,"This command requires an online player." end
-        local ok,why=controller:build(name)
-        if not ok then return false,tostring(why.code)..": "..tostring(why.reason) end
-        return true,"Road construction started; use /roads_status to check progress."
-    end)
     if preview_renderer then
         register("roads_preview","Show your route or terminal dock approach as a temporary particle preview",function(name,param)
             if not engine.get_player_by_name(name) then return false,"This command requires an online player." end
@@ -941,14 +845,13 @@ function commands.register(engine,controller,surface,world_config,preview_render
                 route,why=growth.service:preview(requested)
                 dock_preview=true
             else
-                route,why,endpoints=controller:preview_route(name)
-                if not route and outward and last_outward[name] then
-                    -- No manual plan: show the centreline of this player's last outward road.
+                if outward and last_outward[name] then
+                    -- Show the centreline of this player's last outward road.
                     local latest=outward.service:status(last_outward[name])
                     route,endpoints=outward_route(latest or {})
                 end
             end
-            if not route then return false,type(why)=="table" and why.reason or tostring(why or "No preview route is available.") end
+            if not route then return false,type(why)=="table" and why.reason or tostring(why or "No outward or growth road is available to preview.") end
             local count,preview_error=preview_renderer:show(name,route,endpoints)
             if not count then return false,preview_error.reason end
             return true,string.format("Showing %d temporary %s markers for 30 seconds. Look above the road.",count,
@@ -958,5 +861,4 @@ function commands.register(engine,controller,surface,world_config,preview_render
     return true
 end
 
-commands.summary=summary
 return commands

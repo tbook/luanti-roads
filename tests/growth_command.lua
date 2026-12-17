@@ -18,7 +18,7 @@ local function commands_for(h)
     local registered = {}
     local engine = {register_chatcommand = function(name, def) registered[name] = def end,
         get_player_by_name = function() return nil end}
-    assert(commands.register(engine, h.jobs, surface, function() return {} end, nil, nil, {service = h.growth}))
+    assert(commands.register(engine, h.jobs, surface, nil, nil, {service = h.growth}))
     return registered
 end
 local function run(cmds, text, who)
@@ -34,10 +34,10 @@ test('/roads_grow is server-privileged, names the automatic setting, and needs t
     assert(def.params:find('adopt <outward-op-id>', 1, true) and def.params:find('inspect <road-id>', 1, true), def.params)
     local bare = {}
     assert(commands.register({register_chatcommand = function(name) bare[name] = true end,
-        get_player_by_name = function() return nil end}, h.jobs, surface, function() return {} end, nil))
+        get_player_by_name = function() return nil end}, h.jobs, surface, nil))
     assert(bare.roads_grow == nil and bare.roads_status and bare.roads_cancel)
     local bad, why = commands.register({register_chatcommand = function() end,
-        get_player_by_name = function() return nil end}, h.jobs, surface, function() return {} end, nil, nil, {})
+        get_player_by_name = function() return nil end}, h.jobs, surface, nil, nil, {})
     assert(bad == nil and why == 'growth command dependencies are incomplete', why)
 end)
 
@@ -55,8 +55,8 @@ test('/roads_preview accepts a growth id and displays its bounded combined port 
     end}
     assert(commands.register({register_chatcommand=function(name, def) registered[name]=def end,
             get_player_by_name=function() return {} end},
-        {preview_route=function() error('growth preview should be explicit') end},
-        {player_feet=function() return {x=0,y=0,z=0} end}, function() return {} end,
+        {},
+        {player_feet=function() return {x=0,y=0,z=0} end},
         renderer, nil, {service=growth_service}))
     assert(registered.roads_preview.params=='[growth-road-id]')
     local ok, msg = registered.roads_preview.func('alice', 'growth:v1:port')
@@ -69,8 +69,8 @@ test('/roads_preview rejects malformed growth identifiers without invoking previ
     local called, registered = false, {}
     assert(commands.register({register_chatcommand=function(name, def) registered[name]=def end,
             get_player_by_name=function() return {} end},
-        {preview_route=function() return {{x=0,y=0,z=0},{x=1,y=0,z=0}} end},
-        {player_feet=function() return {x=0,y=0,z=0} end}, function() return {} end,
+        {},
+        {player_feet=function() return {x=0,y=0,z=0} end},
         {show=function() return 2 end}, nil,
         {service={preview=function() called=true end}}))
     local ok, msg = registered.roads_preview.func('alice', 'growth:v1:port extra')

@@ -49,16 +49,7 @@ local function harness(options)
     local function after(delay, fn) h.queue[#h.queue + 1] = {at = h.time + delay, fn = fn, order = #h.queue} end
     h.terrain = {version = 1, owner = 'roads:outward', bounds = {min_x = -500, max_x = 500, min_y = -50, max_y = 50,
         min_z = -500, max_z = 500}, get_column = function() return {status = 'ok', ground_y = 1, material = 'mcl_core:dirt'} end}
-    h.controller = assert(lifecycle.new({now = function() return h.time end, after = after,
-        start_survey = function()
-            local s = {state = 'running'}
-            function s:status() return {status = self.state, metrics = {}} end
-            function s:cancel() self.state = 'cancelled' end
-            return s
-        end,
-        resolve_endpoints = function() return nil, {code = 'invalid_endpoint', reason = 'stub'} end,
-        new_planner = function() return nil, {code = 'invalid_config', reason = 'stub'} end,
-        compose = function() return nil, {code = 'composition_failed', reason = 'stub'} end}))
+    h.controller = assert(lifecycle.new())
     local ops = {jobs = h.controller, towns = h.adapter, store = h.store,
         now = function() return h.time end, after = after,
         world_config = function() return CONFIG end,
@@ -133,7 +124,7 @@ local function harness(options)
         local registered = {}
         local engine = {register_chatcommand = function(name, def) registered[name] = def end,
             get_player_by_name = function(name) return h.players[name] end}
-        assert(commands.register(engine, h.controller, surface, function() return CONFIG end, preview,
+        assert(commands.register(engine, h.controller, surface, preview,
             {service = h.service, towns = towns_obj or h.adapter, policy = policy, cardinal = cardinal,
                 registration = h.registration, seed = function() return seed or h.seed end}))
         return registered
@@ -219,10 +210,10 @@ test('/roads_outward is server-privileged and its help states terrain generation
     -- Without outward dependencies the command is absent and status/cancel stay manual.
     local bare = {}
     assert(commands.register({register_chatcommand = function(name, d) bare[name] = d end,
-        get_player_by_name = function() return nil end}, h.controller, surface, function() return CONFIG end, nil))
+        get_player_by_name = function() return nil end}, h.controller, surface, nil))
     assert(bare.roads_outward == nil and bare.roads_status and bare.roads_cancel)
     local bad, why = commands.register({register_chatcommand = function() end}, h.controller, surface,
-        function() return CONFIG end, nil, {service = h.service, towns = h.adapter, policy = policy})
+        nil, {service = h.service, towns = h.adapter, policy = policy})
     assert(bad == nil and why, 'a missing seed function is rejected')
 end)
 
@@ -306,15 +297,6 @@ test('each requester retains their latest run', function()
     assert(ok and msg:find('Gate '..EAST..': failed', 1, true) and not msg:find('Gate '..NORTH..':', 1, true), msg)
     ok, msg = h.run_cmd('roads_status', 'bob')
     assert(ok and msg:find('Gate '..NORTH..': failed', 1, true), msg)
-end)
-
-test('active manual plan takes precedence over old outward run', function()
-    local h = harness({planner_fail = true})
-    assert(h.run_cmd('roads_outward', 'alice', 'gate '..EAST)); h.run()
-    assert(h.controller:start_endpoint('alice', {x = 0, y = .5, z = 0}))
-    assert(h.controller:plan('alice', {x = 8, y = .5, z = 0}, {world = {}, planner = {}, composition = {}}))
-    local ok, msg = h.run_cmd('roads_status')
-    assert(ok and msg:find('Road plan', 1, true) and not msg:find('Outward run', 1, true), msg)
 end)
 
 test('synchronous terminal callbacks retain results and continue', function()
@@ -499,17 +481,21 @@ end)
 test('an unrelated player has no outward record and an idle request reports no plan', function()
     local h = harness()
     local ok, msg = h.run_cmd('roads_status')
-    assert(ok and msg == 'No road plan is active.', msg)
+    assert(ok and msg == 'No road job is active.', msg)
 end)
 
-test('a busy slot from a manual plan or an outward run is reported and nothing new starts', function()
+test('a busy slot from another holder or an outward run is reported and nothing new starts', function()
     local h = harness({hold_survey = true})
-    assert(h.controller:start_endpoint('alice', {x = 0, y = .5, z = 0}))
-    assert(h.controller:plan('alice', {x = 8, y = .5, z = 0}, {world = {}, planner = {}, composition = {}}))
-    local ok, msg = h.run_cmd('roads_outward')
+    local cancelled
+    assert(h.controller:hold({kind = 'growth', cancel = function() cancelled = true; h.controller.active = nil; return true end,
+        status = function() return {} end}))
+    local ok, msg = h.run_cmd('roads_status')
+    assert(ok and msg:find('held by growth', 1, true), msg)
+    ok, msg = h.run_cmd('roads_outward')
     assert(not ok and msg:find('busy', 1, true), msg)
     assert(h.storage.sets == 0 and h.service.active == nil)
-    h.controller:cancel('alice')
+    ok, msg = h.run_cmd('roads_cancel')
+    assert(ok and cancelled and msg:find('Road job cancelled', 1, true), msg)
     ok, msg = h.run_cmd('roads_outward')
     assert(ok, msg)
     ok, msg = h.run_cmd('roads_outward', 'alice')
@@ -559,7 +545,7 @@ test('cancellation releases the slot, records who cancelled, and the exit is ope
     ok, msg = h.run_cmd('roads_status')
     assert(msg:find('cancelled', 1, true) and msg:find('Cancelled by alice', 1, true) and msg:find('Error cancelled', 1, true), msg)
     ok, msg = h.run_cmd('roads_cancel')
-    assert(not ok and msg == 'there is no active road plan', msg)
+    assert(not ok and msg == 'there is no active road job', msg)
     h.run()
     assert(#h.builds == 0 and h.latest().state == 'cancelled' and h.latest().writes == 'none')
     -- A fresh request after cancellation is allowed and gets a new sequence number.

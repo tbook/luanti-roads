@@ -47,16 +47,7 @@ local function harness(options)
     h.terrain = {version = 1, owner = 'roads:outward',
         bounds = {min_x = -200, max_x = 200, min_y = -50, max_y = 50, min_z = -200, max_z = 200},
         get_column = function(x, z) return {status = 'ok', ground_y = 1, material = 'mcl_core:dirt'} end}
-    h.controller = assert(lifecycle.new({now = function() return h.time end, after = after,
-        start_survey = function()
-            local s = {state = 'running'}
-            function s:status() return {status = self.state, metrics = {}} end
-            function s:cancel() self.state = 'cancelled' end
-            return s
-        end,
-        resolve_endpoints = function() return nil, {code = 'invalid_endpoint', reason = 'stub'} end,
-        new_planner = function() return nil, {code = 'invalid_config', reason = 'stub'} end,
-        compose = function() return nil, {code = 'composition_failed', reason = 'stub'} end}))
+    h.controller = assert(lifecycle.new())
     local config = {world = {chunksize = 5}, planner = {weights = {slope = 4}, road_material = 'mcl_core:cobble'},
         composition = {road_material = 'mcl_core:cobble'}}
     local function behavior_for(x) return h.behavior[x] or {} end
@@ -279,29 +270,26 @@ test('a request completes: durable intent precedes construction, then the settle
     assert(h.latest().road.terminal_heading == 2)
 end)
 
-test('shared slot: busy against manual and outward work, no queue, disconnect does not cancel', function()
+test('shared slot: busy against other holders and outward work, no queue', function()
     local h = harness()
-    assert(h.controller:start_endpoint('alice', {x = 0, y = .5, z = 0}))
-    assert(h.controller:plan('alice', {x = 8, y = .5, z = 0}, {world = {}, planner = {}, composition = {}}))
+    local other = assert(h.controller:hold({kind = 'growth', cancel = function() return true end, status = function() return {} end}))
     local r, e = h.service:start(h.request()); assert(not r and e.code == 'busy')
     assert(h.storage.sets == 0 and #h.surveys == 0 and h.service.active == nil)
-    h.controller:cancel('alice')
+    assert(h.controller:release(other))
     assert(h.service:start(h.request()))
     r, e = h.service:start(h.request({exit_id = NORTH})); assert(not r and e.code == 'busy')
-    assert(h.controller:start_endpoint('bob', {x = 0, y = .5, z = 0}))
-    r, e = h.controller:plan('bob', {x = 8, y = .5, z = 0}, {}); assert(not r and e.code == 'busy')
-    h.controller:disconnect('alice')
+    r, e = h.controller:hold({kind = 'growth', cancel = function() return true end, status = function() return {} end})
+    assert(not r and e.code == 'busy')
     assert(h.service.active and h.controller.active.holder)
     h.run_until(function() return h.build ~= nil end)
-    h.controller:disconnect('alice')
     assert(h.service.active and not h.build.cancelled)
     h.build.done(nil, {writes = 2})
     assert(h.latest().state == 'built' and h.latest().requester == 'alice')
 end)
 
-test('a ready manual plan keeps the slot', function()
+test('a foreign slot holder keeps the slot', function()
     local h = harness()
-    h.controller.active = {owner = 'alice', state = 'ready'}
+    h.controller.active = {external = true, holder = {kind = 'growth'}}
     local r, e = h.service:start(h.request()); assert(not r and e.code == 'busy')
     assert(h.storage.sets == 0)
 end)

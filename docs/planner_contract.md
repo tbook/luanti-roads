@@ -305,16 +305,12 @@ chunks (with that envelope intersected with the map limits). This permits, for
 example, a normal low overworld surface without permitting End terrain as a
 destination or generation across a realm boundary.
 
-The jobs module owns one global slot from accepted `/roads_plan` until cancel,
-failure, disconnect, or completion of build. A **ready plan retains that slot**
-and its owner; another request receives `busy`. The owner can preview, build, or
-cancel. After build or failure, release the slot but retain one terminal report
-per connected player; a built plan may be previewed and rejects repeat build as
-`already_built`. Ready/terminal records are replaced by that player's next job
-and discarded on disconnect/restart. Endpoint selections are separate per-player
-records; modifying one's selection does not mutate an existing plan. Job IDs
-invalidate late emerge callbacks. Cancellation during synchronous validation/
-build is observed only after that call returns; no interleaved command is assumed.
+The jobs module owns one global slot. Outward roads, growth cycles and village
+departures each hold it (`hold`/`release`) from acceptance until cancel, failure or
+completion of build; another request receives `busy`. A holder supplies its own
+`cancel(actor)` and `status()`. Holders are not tied to a player connection. The
+slot is memory-only and is discarded on restart. (The former manual `/roads_plan`
+owner-and-selection lifecycle was removed in #129.)
 
 ## Worked examples
 

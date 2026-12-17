@@ -72,7 +72,7 @@ local function commands_for(h)
     local registered = {}
     local engine = {register_chatcommand = function(name, def) registered[name] = def end,
         get_player_by_name = function() return nil end}
-    assert(commands.register(engine, h.jobs, surface, function() return {} end, nil, nil, {service = h.growth}))
+    assert(commands.register(engine, h.jobs, surface, nil, nil, {service = h.growth}))
     return registered
 end
 local function expect_no_work(h)

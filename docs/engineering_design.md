@@ -46,23 +46,22 @@ tests the surface-routing foundation before adding expensive crossing choices.
 
 ## User workflow
 
-Proposed commands, all requiring the `server` privilege:
+Commands, all requiring the `server` privilege. Roads are produced by village
+departures, `/roads_outward` and `/roads_grow`; the former manual endpoint flow
+(`/roads_start`, `/roads_plan`, `/roads_build`) was removed (#129).
 
-1. `/roads_start` records an endpoint at the player's feet.
-2. `/roads_plan` records the other endpoint and starts survey and search.
-3. `/roads_preview` displays temporary particles along the centerline.
-4. `/roads_build` validates and builds the last successful plan.
-5. `/roads_status` reports the current stage, progress, result, or failure.
-6. `/roads_cancel` cancels planning or discards an unbuilt result.
+1. `/roads_outward` plans and builds outward roads from the nearest settlement.
+2. `/roads_grow` drives growth of a built outward road.
+3. `/roads_preview` displays temporary particles along an outward or growth centerline.
+4. `/roads_status` reports the current stage, progress, result, or failure.
+5. `/roads_cancel` cancels the active job and releases the slot.
 
-Commands respond immediately. One global job prevents overlapping surveys and
-writes. Requests during an active job are rejected clearly. Endpoint selections
-belong to the requesting player. Disconnect cancels an unfinished job; server
-restart discards all jobs and plans for this milestone.
+Commands respond immediately. One global job slot prevents overlapping surveys and
+writes. Requests during an active job are rejected clearly. A holder's connection does
+not affect its job; server restart discards the slot.
 
 Planning never places road blocks. Surveying can generate new terrain and thus
-trigger other mods; the command help must say so. Building only accepts a plan
-owned by the requesting player. An interrupted build is reported as partial;
+trigger other mods; the command help must say so. An interrupted build is reported as partial;
 there is no promise of transactional rollback.
 
 ## Coordinates and endpoints

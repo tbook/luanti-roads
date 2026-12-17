@@ -56,7 +56,7 @@ local function commands_for(h)
     local registered = {}
     local engine = {register_chatcommand = function(name, def) registered[name] = def end,
         get_player_by_name = function() return nil end}
-    assert(commands.register(engine, h.jobs, surface, function() return {} end, nil, nil, {service = h.growth}))
+    assert(commands.register(engine, h.jobs, surface, nil, nil, {service = h.growth}))
     return registered
 end
 local EAST_END = {sid = 'auto:5:5', exit_id = '-x:0:0', anchor = {x = 112, y = 0, z = 0}, direction = {x = -1, z = 0}, target = {x = 80, z = 0}}
