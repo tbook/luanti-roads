@@ -420,3 +420,29 @@ test('/roads_village shows every side, its outcome and blocked reasons', functio
     assert(not def.func('admin', 'bogus'))
     assert(not commands.register(engine, w.h.jobs, surface, function() return {} end, nil, nil, nil, {}))
 end)
+
+test('an arrival lands on the side facing the incoming road and avoids a departure side', function()
+    local function arrival_side(w, from, with_slots)
+        local dest = village_destinations.new({villages = w.villages, access = w.h.access, surface = surface, ground = ground,
+            owner = 'roads:growth', slots = with_slots and slots_of(w) or nil})
+        local item = assert(dest.providers.village:nearby(from, 200, 10)).items[1]
+        local attachment = assert(dest.attachments.village:resolve(item, {mode = 'final', road_id = 'r'}))
+        local terrain = {bounds = {min_x = -120, max_x = 120, min_z = -120, max_z = 120}, get_column = function(x, z)
+            if math.abs(x) > 120 or math.abs(z) > 120 then return {status = 'outside'} end
+            return {status = 'ok', ground_y = 0, material = 'mcl_core:stone', band = {[1] = {kind = 'natural', material = 'mcl_core:stone', protected = false}}}
+        end}
+        local result = assert(attachment:endpoint(terrain, {start = {x = from.x, y = 0, z = from.z}}))
+        local p = result.goal.resolved
+        if math.abs(p.x) >= math.abs(p.z) then return p.x >= 0 and 'E' or 'W' end
+        return p.z >= 0 and 'N' or 'S'
+    end
+    local w = world()
+    assert(arrival_side(w, {x = 80, y = 0, z = 0}) == 'E')
+    assert(arrival_side(w, {x = -80, y = 0, z = 0}) == 'W')
+    assert(arrival_side(w, {x = 0, y = 0, z = 80}) == 'N')
+    assert(arrival_side(w, {x = 0, y = 0, z = -80}) == 'S')
+    -- With an east departure in place, an arrival from the east takes another side.
+    assert(assert(w.depart('E')).state == 'built')
+    assert(arrival_side(w, {x = 80, y = 0, z = 0}, true) ~= 'E')
+    assert(arrival_side(w, {x = -80, y = 0, z = 0}, true) == 'W')
+end)

@@ -180,7 +180,13 @@ function auto.new(ops)
                 -- Nothing was attempted: give the side back.
                 village.sides[letter] = before_side
                 if not previous and next(village.sides) == nil then doc.villages[id] = nil end
-                persist()
+                local given_back, give_why = persist()
+                if not given_back then
+                    -- Storage still says attempted: keep memory the same so a restart cannot disagree.
+                    village.sides[letter] = {attempts = 1}
+                    doc.villages[id] = village
+                    log("warning", "[roads] village departure give-back not saved: " .. tostring(give_why.reason))
+                end
                 return drop(id, 5)
             end
             record_side(id, letter, {outcome = "failed", code = tostring(start_err and start_err.code),

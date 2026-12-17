@@ -891,6 +891,9 @@ nothing departs and incoming roads are not capped.
   nothing new. A side that failed with no writes reserves nothing and is not retried
   automatically. An unreadable document disables the feature and is never overwritten.
   `/roads_village [status [village-id]]` shows sides, outcomes and blocked reasons.
+- **Arrival side.** A village arrival's frontage candidates are reordered, never removed: a side already
+  carrying a departure is tried last, and the side facing the incoming road (from the road endpoint to
+  the bell) first. If only a served side has clear frontage, the arrival still uses it.
 - **Not done.** Four-direction villages, an internal street network, retrying a
   blocked side after the village or terrain changes, and any fallback start. Living
   Villages edge grading that leaves non-natural nodes will make some sides report

@@ -164,7 +164,27 @@ function destinations.new(ops)
                     end
                 end
             end
-            table.sort(candidates,function(a,b) return a.dist==b.dist and (a.x==b.x and a.z<b.z or a.x<b.x) or a.dist<b.dist end)
+            -- #113: keep an arrival off a side that already carries a departure, and prefer the side
+            -- facing the incoming road. Both only reorder; they never remove a candidate.
+            local avoid={}
+            if ops.slots then
+                local used,info=ops.slots(r.id)
+                if used and type(info)=="table" then for letter in pairs(info.served or {}) do avoid[letter]=true end end
+            end
+            local function side_of(x,z)
+                local dx,dz=x-r.bell.x,z-r.bell.z
+                if math.abs(dx)>=math.abs(dz) then return dx>=0 and "E" or "W" end
+                return dz>=0 and "N" or "S"
+            end
+            local prefer=context.start and side_of(context.start.x,context.start.z)
+            for _,c in ipairs(candidates) do
+                local side=side_of(c.x,c.z)
+                c.rank=(avoid[side] and 2 or 0)+(side==prefer and 0 or 1)
+            end
+            table.sort(candidates,function(a,b)
+                if a.rank~=b.rank then return a.rank<b.rank end
+                return a.dist==b.dist and (a.x==b.x and a.z<b.z or a.x<b.x) or a.dist<b.dist
+            end)
             for _,p in ipairs(candidates) do
                 local sx=context.start.x+4*math.floor((p.x-context.start.x)/4+0.5)
                 local sz=context.start.z+4*math.floor((p.z-context.start.z)/4+0.5)
