@@ -117,6 +117,21 @@ function departures.slots_used(served, claims)
     return used
 end
 
+-- Slot lookup shared by destination selection and automatic departures, so both
+-- count the same roads. ops.served(settlement_id) is outward:served and
+-- ops.claims(prefix, limit) is growth_store:claims_with_prefix; either failing
+-- makes the count unknown (nil plus the error) and callers fail closed.
+function departures.new_slots(ops)
+    return function(record_id)
+        local sid = departures.settlement_id(record_id)
+        local served, why = ops.served(sid)
+        if not served then return nil, why end
+        local claims, total = ops.claims(sid .. "/arrival:", departures.MAX_ROADS + 1)
+        if not claims then return nil, total end
+        return departures.slots_used(served, claims), {served = served, claims = claims}
+    end
+end
+
 ----------------------------------------------------------------- endpoints
 local function inside_any(rects, x, z)
     for _, r in ipairs(rects) do if x >= r.x1 and x <= r.x2 and z >= r.z1 and z <= r.z2 then return true end end

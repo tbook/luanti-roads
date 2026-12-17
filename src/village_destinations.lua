@@ -32,7 +32,16 @@ end
 function destinations.new(ops)
     local self, adapter = {}, ops.villages
     local present = ops.present or function() return adapter:present() end
-    function self.unavailable(d) return nil end
+    -- Optional ops.slots(record_id) -> roads the village already carries (incoming
+    -- arrivals plus departures), or nil plus an error. A village carries at most
+    -- ops.max_roads (default 2); a full or unreadable one is not a destination (#113).
+    function self.unavailable(d)
+        if not ops.slots then return nil end
+        local used = ops.slots(d.id)
+        if used == nil then return "village_slots_unknown" end
+        if used >= (ops.max_roads or 2) then return "village_full" end
+        return nil
+    end
     local provider = {}
     function provider:nearby(pos, radius, limit)
         local records, info = adapter:nearby({x=pos.x,y=pos.y,z=pos.z}, math.min(radius, 512), math.min(limit, 50))

@@ -186,3 +186,69 @@ test('the adapter fails closed and detects a changed record', function()
     assert(guard({writes = {{x = 100, y = 1, z = 100}}}) == 'ok')
     assert(guard({writes = {{x = 10, y = 1, z = 0}}}) == 'fail')
 end)
+
+----------------------------------------------------------- slot accounting
+local village_destinations = dofile('src/village_destinations.lua')
+local function slots_of(w)
+    return departures.new_slots({served = function(sid) return w.svc:served(sid) end,
+        claims = function(prefix, limit) return w.h.growth_store:claims_with_prefix(prefix, limit) end})
+end
+local function add_claim(w, x, state)
+    assert(w.h.growth_store:update(function(d)
+        d.claims['village:v1:0,0,0/arrival:' .. x .. ':1:0'] = {kind = 'village_arrival', road_id = 'incoming' .. x, state = state or 'held'}
+        return true
+    end))
+end
+local function destination_of(w, slots)
+    local d = village_destinations.new({villages = w.villages, access = w.h.access, surface = surface, ground = ground,
+        owner = 'roads:growth', slots = slots})
+    return d
+end
+
+test('zero to two incoming roads and departures fill a village at two and no more', function()
+    for departed = 0, 2 do
+        local w = world(); local slots = slots_of(w)
+        local dest = destination_of(w, slots)
+        local d = {id = 'v1:0,0,0', approach_id = 'arrival:0:1:0'}
+        if departed >= 1 then assert(assert(w.depart('E')).state == 'built') end
+        if departed >= 2 then assert(assert(w.depart('W')).state == 'built') end
+        for incoming = 0, 2 do
+            if incoming > 0 then add_claim(w, incoming == 1 and 12 or -12) end
+            local used = assert(slots('v1:0,0,0'))
+            assert(used == departed + incoming, 'departed ' .. departed .. ' incoming ' .. incoming .. ' used ' .. used)
+            local why = dest.unavailable(d)
+            if used >= 2 then assert(why == 'village_full', tostring(why)) else assert(why == nil, tostring(why)) end
+        end
+    end
+end)
+
+test('released claims, zero-write failures and unreadable counts', function()
+    local w = world(); local slots = slots_of(w)
+    local dest = destination_of(w, slots)
+    add_claim(w, 12, 'retired'); add_claim(w, -12, 'retired')
+    assert(slots('v1:0,0,0') == 0)
+    -- A failed departure that wrote nothing reserves nothing.
+    for _, dx in ipairs({0, 4, 8}) do w.h.set(17 + dx, 0, 0, {name = 'mcl_core:water_source', param2 = 0}) end
+    assert(assert(w.depart('E')).state == 'failed')
+    assert(slots('v1:0,0,0') == 0)
+    -- Without a lookup the cap is not applied; a broken lookup fails closed.
+    assert(village_destinations.new({villages = w.villages, access = w.h.access, surface = surface, ground = ground,
+        owner = 'x'}).unavailable({id = 'v1:0,0,0'}) == nil)
+    local broken = destination_of(w, function() return nil, {code = 'unreadable'} end)
+    assert(broken.unavailable({id = 'v1:0,0,0'}) == 'village_slots_unknown')
+end)
+
+test('an interrupted building departure still counts across a restart', function()
+    local w = world(); local h = w.h
+    local slots = slots_of(w)
+    h.build_script = function() return {cancel = function() end} end   -- the builder never finishes
+    assert(w.svc:start({settlement_id = 'village:v1:0,0,0', exit_id = 'E', requester = 'roads:village',
+        policy = {version = 1, assigned = {x = 1, z = 0}}, candidates = {{x = 81, z = 0}}}))
+    h.run_until(function() return w.svc.active and w.svc.active.stage == 'building' end)
+    assert(slots('v1:0,0,0') == 1)
+    h.build_script = nil
+    h.restart(); w.service()
+    local served = assert(w.svc:served('village:v1:0,0,0'))
+    assert(served.E and served.E.status == 'uncertain')
+    assert(assert(slots('v1:0,0,0')) == 1)
+end)
