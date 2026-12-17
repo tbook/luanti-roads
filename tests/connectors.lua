@@ -645,4 +645,43 @@ test('published exit route leaves the root only within the exit heading +-45 deg
     local first=result.route.headings[1]
     assert(first==5 or first==6 or first==7,'first edge heading '..tostring(first))
 end)
+-- Towns exclusions report their columns as structures; the no-landing text must say so.
+test('no-landing errors name a blocking Towns exclusion and keep terrain detail otherwise',function()
+    local towns=dofile('src/towns_adapter.lua')
+    local spec=fixture.slope_continues
+    local L=#spec.opts.profile
+    local function rect_of(n1,n2,l1,l2)
+        local r={x1=math.huge,z1=math.huge,x2=-math.huge,z2=-math.huge}
+        for n=n1,n2 do for l=l1,l2 do
+            local x,z=world_of(spec,n,l)
+            r.x1,r.z1=math.min(r.x1,x),math.min(r.z1,z); r.x2,r.z2=math.max(r.x2,x),math.max(r.z2,z)
+        end end
+        return r
+    end
+    local function excluded(rects)
+        local access,_,desc,target=fixture.exit(spec.direction,nil,spec.width,spec.opts)
+        local terrain=assert(surface.inspect(tall,'roads:outward',access))
+        local wrapped=towns.wrap_terrain(terrain,rects)
+        local p,err=connectors.exit_endpoints(wrapped,desc,target,access,function() end,surface,edges)
+        return p,err,desc
+    end
+    -- (1) An exclusion covering the seam row blocks every landing.
+    local p,err,desc=excluded({rect_of(L,L,0,1)})
+    assert(not p and err.code=='invalid_endpoint',err and err.reason or 'accepted')
+    assert(err.reason==('no natural landing fits the exit: a Towns exclusion covers its seam row (settlement %s, exit %s)'):format(
+        tostring(desc.settlement_id),tostring(desc.exit_id)),err.reason)
+    -- (2) A clear seam row with an exclusion over the landing area beyond it.
+    p,err,desc=excluded({rect_of(L+1,L+8,-3,3)})
+    assert(not p and err.code=='invalid_endpoint',err and err.reason or 'accepted')
+    assert(err.reason==('no natural landing fits the exit: a Towns exclusion covers part of the landing area beyond its seam row (settlement %s, exit %s)'):format(
+        tostring(desc.settlement_id),tostring(desc.exit_id)),err.reason)
+    -- (3) A genuine terrain mismatch keeps the unchanged detail and never mentions exclusions.
+    local mismatch=with_ground(spec,offset_ground(spec,L,1,3))
+    p,err=sloped(mismatch)
+    assert(not p and err.code=='invalid_endpoint' and err.reason:find('no natural landing fits the exit: it ends at surface height',1,true),
+        err and err.reason or 'accepted')
+    assert(err.reason:find('seam row ground heights',1,true) and not err.reason:find('Towns exclusion',1,true),err.reason)
+    -- The same exit with no exclusion at all is still accepted.
+    assert(sloped(spec))
+end)
 print('ok - '..count..' connector inspection tests')
