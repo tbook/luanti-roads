@@ -430,7 +430,7 @@ test('/roads_village shows every side, its outcome and blocked reasons', functio
     local a = auto_for(w); a.run(40)
     local registered = {}
     local engine = {register_chatcommand = function(name, def) registered[name] = def end, get_player_by_name = function() end}
-    assert(commands.register(engine, w.h.jobs, surface, function() return {} end, nil, nil, nil, {auto = a.auto}))
+    assert(commands.register(engine, w.h.jobs, surface, nil, nil, nil, {auto = a.auto}))
     local def = assert(registered.roads_village)
     assert(def.privs.server and def.description:find('roads_village_departures', 1, true))
     local ok, text = def.func('admin', '')
@@ -440,7 +440,7 @@ test('/roads_village shows every side, its outcome and blocked reasons', functio
     ok, text = def.func('admin', 'status nowhere')
     assert(ok and text:find('no departure has been started', 1, true))
     assert(not def.func('admin', 'bogus'))
-    assert(not commands.register(engine, w.h.jobs, surface, function() return {} end, nil, nil, nil, {}))
+    assert(not commands.register(engine, w.h.jobs, surface, nil, nil, nil, {}))
 end)
 
 test('an arrival lands on the side facing the incoming road and avoids a departure side', function()

@@ -54,13 +54,11 @@ in `../towns/docs/roads_integration.md` (`towns_api` version 1).
 Related commands, extended for outward work:
 
 - `/roads_status` shows the active outward operation (for any `server` player)
-  or the current manual run, its outcomes and the per-direction plan. When idle it
-  shows your most recent run in this server session.
+  or the current run, its outcomes and the per-direction plan. When idle it
+  shows your most recent run in this server session, or the job holding the slot.
 - `/roads_cancel` cancels an active outward operation when one is running, and
-  releases the shared slot. Otherwise it behaves as before and cancels your manual
-  plan job.
-- `/roads_preview` shows your manual plan when one exists. Otherwise it shows the
-  centreline of your last outward road that reached commit (building, built, or failed after commit),
+  releases the shared slot. It also cancels an active growth job.
+- `/roads_preview` shows the centreline of your last outward road that reached commit (building, built, or failed after commit),
   using the existing preview renderer.
 
 ## 2a. Four-direction assignment (`src/outward_cardinal.lua`, pure, #74)
@@ -199,13 +197,13 @@ Every failure is a single clear line with a code. Examples:
 
 | Situation | Code | Notes |
 | --- | --- | --- |
-| Towns mod absent | `towns_unavailable` | Manual commands are unaffected. |
+| Towns mod absent | `towns_unavailable` | Village departures are unaffected. |
 | Unsupported `towns_api` version | `towns_unsupported` | |
 | Registry unhealthy | `towns_unavailable` | |
 | Nothing open within 512 nodes | `no_eligible_settlement` | If none is found nearby, the plain text. If some are found but all are skipped, lists each settlement and why (built road, in progress, unreadable record). |
 | No open settlement has a usable exit | `no_usable_exit` | Lists each checked settlement exit and why; at most 32 settlements are checked. |
 | No seeded target survives the bounds | `no_target` | Reports the settlement and exit. |
-| Operation or slot busy | `busy` | Also when a manual plan holds the slot. |
+| Operation or slot busy | `busy` | Also when another road job holds the slot. |
 | Built or uncertain prior work | `already_reserved` | Only reachable on a race; selection avoids it. |
 | World seed unreadable | `unavailable` | No work is started. |
 | Blocked terrain (every target) | the last attempt's code, e.g. `bounded_no_route` | Each attempt is listed in `/roads_status`. |
@@ -262,7 +260,7 @@ Pure Lua 5.1, run with `lua5.1 tests/run.lua` (about 2 minutes):
   refused when a number cannot be exact, `|` and over-length refused).
 - `tests/outward_command.lua`: privilege and help text, online
   player, unreadable seed, Towns absent and unsupported, a multi-gate run with live status, failed-gate continuation, selection and retry,
-  claims, cancellation and restart, repeat refused after built, busy against a manual
+  claims, cancellation and restart, repeat refused after built, busy against another
   plan and against an outward run, no eligible settlement beyond the radius, a
   partial exit skipped, cancellation with the exit reopened, blocked terrain
   with per-attempt report and zero writes, presentation of budgets and
@@ -548,7 +546,7 @@ Defects and notable behaviour found:
 Not validated by these trials:
 
 - Restart or cancellation mid-run, in either mode; the claimed, active and unreadable waits.
-- Growth claims on exits, the shared slot against a manual plan, and chain-guard behaviour.
+- Growth claims on exits, the shared slot against another holder, and chain-guard behaviour.
 - Flat full-block exits (all published exits here were graded), Roman towns, towns with four
   facing gates, a town with only one facing exit, and a settlement with more than one
   built road reservation before the run.
@@ -639,7 +637,7 @@ continue under the cardinal plan.
 
 **Chain guard.** Roads cannot tell which town was caused by a road job, so it is
 conservative. The module records the last time the shared job slot was held by ANY
-road job (manual plan, growth cycle, outward road, automatic road), sampled once a
+road job (growth cycle, outward road, automatic road), sampled once a
 second. A town first seen while the slot is held, or within 300 seconds
 (`auto.QUIET`, generous because Towns completes in stages) after it was last held,
 is still accepted but waits until a player is within 128 nodes of it. Completions

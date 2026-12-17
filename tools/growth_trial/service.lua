@@ -375,7 +375,7 @@ local function services(trap, counters, opts)
     end
     local command_defs = {}
     assert(commands.register({register_chatcommand = function(name, def) command_defs[name] = def end,
-        get_player_by_name = function() return nil end}, slot_jobs, surface, function() return config end,
+        get_player_by_name = function() return nil end}, slot_jobs, surface,
         nil, nil, {service = service, scheduler = proximity}))
     outward_service_ref = outward_service
     -- Same startup order as init.lua.

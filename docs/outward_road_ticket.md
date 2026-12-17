@@ -31,7 +31,7 @@ not implement successive extension or promise a future destination exists.
   Break ties deterministically and report the selected settlement.
 - One invocation automatically selects, plans, validates, and builds at most one
   road. Command help explicitly says it can generate terrain and build a road.
-  Do not require the existing manual endpoint/plan/build sequence.
+  No endpoint selection or separate build step is needed (the manual sequence was removed in #129).
 - Use the existing status and cancellation facilities, with enough information
   to identify the settlement, exit, target, stage, and final result.
 - Work belongs to a persistent settlement/road identity, independent of the
@@ -98,7 +98,7 @@ Do not claim support for older/manual towns without an explicit published record
 
 ## Bounded work and construction
 
-Share the existing Roads global job slot with manual work. Reject a busy request
+Share the existing Roads global job slot with other road work. Reject a busy request
 clearly rather than creating an unbounded queue. Use resumable survey/search,
 cancellation, job identity checks, and the existing construction preflight.
 
@@ -152,7 +152,7 @@ continuation algorithm is required in this ticket.
 5. Repeat invocation and restart cannot duplicate a successful or partial road.
    Test storage failure before writing and interruption during construction.
 6. Real-world trials include a successful journey and a blocked-terrain failure
-   with a concrete reason. Existing manual command and connector tests pass.
+   with a concrete reason. Existing command and connector tests pass.
 
 ## Scope and implementation ownership
 

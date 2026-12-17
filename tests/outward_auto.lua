@@ -468,7 +468,7 @@ test('the admin command shows state and pauses', function()
     local registered = {}
     local engine = {register_chatcommand = function(name, d) registered[name] = d end}
     local surface = {player_feet = function() return {x = 0, y = 0, z = 0} end}
-    assert(commands.register(engine, {status = function() return {state = 'idle'} end}, surface, function() return {} end, nil,
+    assert(commands.register(engine, {status = function() return {state = 'idle'} end}, surface, nil,
         {service = w.service, towns = w.towns_api, policy = policy, seed = function() return '1' end, auto = w.auto}))
     local cmd = assert(registered.roads_outward_auto)
     local ok, text = cmd.func('admin', '')

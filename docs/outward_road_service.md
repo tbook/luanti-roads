@@ -30,7 +30,7 @@ as implemented in `towns/src/towns_api.lua` (Towns #458/#459, merged).
    could pave or cut through town streets and walls.
 4. **The outward service shares the global slot.** It lives in its own module
    (`src/outward.lua`). It takes the existing `jobs` slot through a small
-   `hold/release` API, so manual and outward work exclude each other. The
+   `hold/release` API, so outward, growth and departure work exclude each other. The
    requester's connection does not affect outward work.
 5. **Persist the intended road, wait one save interval, then build.** The
    intended road is saved with `state="building"` and read back. The service
@@ -269,14 +269,10 @@ ignores late emerge callbacks.
 - `jobs:hold(holder)` returns a token, or `nil, busy` if `self.active` is set.
   `jobs:release(token)` frees the slot. The holder is `{external=true,
   kind="outward", cancel(actor), status()}`.
-- The existing `plan`, `build`, and `preview_route` already return busy or
-  `not_owner` while `self.active` is set; check each against an external
-  holder.
 - `jobs:cancel(owner)` delegates to `holder.cancel(owner)`. `jobs:status(owner)`
   adds `slot={kind="outward", op_id, stage}` so #35 can present it.
-- `jobs:disconnect` must **skip** external holders.
-- A manual "ready" plan keeps the slot as it does today, so an outward request
-  during that time gets `busy`.
+- Since #129 these holders are the only slot users; the manual plan flow and
+  `jobs:disconnect` were removed.
 
 **Authorization.** The service does not check privileges. #35's commands
 require `server`, as all Roads commands do. Work is owned by the operation
@@ -508,8 +504,7 @@ Cases:
   - Four failures give a precise final error, and no failed attempt is ever
     built.
 - **Lifecycle.**
-  - `busy` against a manual job and against a ready manual plan.
-  - Manual `plan` is busy while an outward operation holds the slot.
+  - `busy` against another slot holder, and a second holder is busy while an outward operation holds the slot.
   - Disconnect does not cancel.
   - Cancel in every stage; late survey, search, writer-poll, and builder
     callbacks after cancel or terminal do nothing.
@@ -584,10 +579,8 @@ Resolved here with defaults, no input needed:
 - Planning interrupted by a restart is retryable.
 - The durability wait adds about 6 s before construction.
 
-**Cross-cutting observation, outside #34's scope.** Manual `/roads_plan`
-classifies Towns cobble as natural ground and ignores Towns exclusions, so a
-manual road can still cut through a town. Consider applying the same overlay to
-manual planning when Towns is present.
+(The former manual `/roads_plan` is removed (#129), so the observation that it
+ignored Towns exclusions no longer applies.)
 
 ## 11. Implementation notes (#34)
 

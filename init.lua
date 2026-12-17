@@ -105,12 +105,12 @@ ops.exit_endpoints=function(terrain,descriptor,target)
     return connectors.exit_endpoints(terrain,descriptor,target,access,
         function(minp,maxp) return core.load_area(minp,maxp) end,surface,edges)
 end
-local controller,err=lifecycle.new(ops)
-if not controller then error("[roads] cannot initialize job lifecycle: "..tostring(err.reason)) end
+local controller,err=lifecycle.new()
+if not controller then error("[roads] cannot initialize job slot: "..tostring(err.reason)) end
 local preview_renderer,preview_error=preview.new(core,function() return core.get_us_time()/1000000 end)
 if not preview_renderer then error("[roads] cannot initialize route preview: "..tostring(preview_error.reason)) end
 -- Outward-road service. Towns is optional: without towns_api the service
--- reports towns_unavailable and manual commands are unaffected. The
+-- reports towns_unavailable and village departures are unaffected. The
 -- /roads_outward command is registered after the service exists.
 local outward_deps=nil
 local growth_deps=nil
@@ -301,10 +301,9 @@ do
     growth_deps={service=growth_service,scheduler=proximity}
     village_deps={auto=departure_auto}
 end
-assert(commands.register(core,controller,surface,world_config,preview_renderer,outward_deps,growth_deps,village_deps))
+assert(commands.register(core,controller,surface,preview_renderer,outward_deps,growth_deps,village_deps))
 core.register_on_leaveplayer(function(player)
     local name=player:get_player_name()
-    controller:disconnect(name)
     preview_renderer:forget(name)
 end)
-core.log("action","[roads] route planning commands registered; surveys can generate terrain")
+core.log("action","[roads] road commands registered; outward, growth and village roads can generate terrain")

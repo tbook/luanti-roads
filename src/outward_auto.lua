@@ -31,7 +31,7 @@ auto.MAX_PENDING = 16        -- persisted accepted settlements
 auto.MAX_STARTS = 8          -- gate roads started per settlement
 auto.MAX_TRANSIENT = 5       -- transient start failures tolerated per settlement
 auto.RETRY_DELAY = 30        -- seconds before retrying after a transient failure
-auto.QUIET = 300             -- seconds after ANY road job (manual, growth, outward) releases the shared slot
+auto.QUIET = 300             -- seconds after ANY road job (growth, outward, departure) releases the shared slot
                              -- during which a newly seen town may have been caused by it (Towns completes in stages)
 auto.CHAIN_RADIUS = 128      -- player distance required to start a settlement found during that time
 local TOWNS_MAX = 32
