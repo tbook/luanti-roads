@@ -173,7 +173,10 @@ function destinations.new(ops)
                 local sx=context.start.x+4*math.floor((p.x-context.start.x)/4+0.5)
                 local sz=context.start.z+4*math.floor((p.z-context.start.z)/4+0.5)
                 local goal
-                if (sx-p.x)^2+(sz-p.z)^2<=8 then goal=clear_endpoint(terrain,sx,sz) end
+                -- Snapping to the road grid must not carry the endpoint into a building.
+                local snapped_in=false
+                for _,b in ipairs(boxes) do if near_rect(b,sx,sz,0) then snapped_in=true; break end end
+                if not snapped_in and (sx-p.x)^2+(sz-p.z)^2<=8 then goal=clear_endpoint(terrain,sx,sz) end
                 if goal then
                     local dx,dz=r.bell.x-sx,r.bell.z-sz
                     local dirs={{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}}
