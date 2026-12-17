@@ -54,7 +54,7 @@ finish beside a clear walking surface. The selected village's published building
 bounds are excluded from its arrival. Other construction relies on the normal
 terrain, protection and pre-write checks; village discovery is not a global
 reservation of every building. Bell-published villages can still have buildings
-whose placement never completes.
+whose placement never completes. See `docs/village_arrival.md`.
 
 ### Automatic outward roads for new towns (disabled by default)
 
