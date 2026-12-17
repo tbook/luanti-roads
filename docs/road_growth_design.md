@@ -872,7 +872,7 @@ nothing departs and incoming roads are not capped.
   like `village:v1:0,0,0/E#1`). A small Towns-shaped adapter supplies the village
   record, building rectangles as the overlay (plus Towns exclusions when Towns is
   present), and a revision recheck. Growth adopts the verified seed exactly as for a
-  town road, and a road that left village A never selects A as its destination.
+  town road (automatically while `roads_growth_automatic` is on, otherwise with `/roads_grow adopt`), and a road that left village A never selects A as its destination.
 - **Start.** On the departure side, buildings that cross a corridor of three nodes
   either side of the bell line and lie ahead of the bell set how far the road starts
   from the bell: three nodes beyond the furthest, clamped to the published extent.
