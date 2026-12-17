@@ -95,7 +95,7 @@ local ops={now=now,after=function(delay,fn) core.after(delay,fn) end,
     start_build=function(plan,done,guard)
         return build.new(plan,{now=now,guard=guard,after=function(delay,fn) core.after(delay,fn) end,
             load=function(minp,maxp) return core.load_area(minp,maxp) end,
-            access=access,classify=surface.classify,
+            access=access,classify=surface.classify,trunks=surface.trunk_nodes,
             has_timer=function(pos) return core.get_node_timer(pos):is_started() end,
             write=function(pos,node) core.swap_node(pos,node) end},done)
     end,

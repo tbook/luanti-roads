@@ -506,3 +506,120 @@ local other,_,none=tall_scenario('mcl_flowers:double_grass','mcl_flowers:double_
     'mcl_flowers:double_grass','mcl_flowers:double_fern_top')
 assert(other.code=='stale_plan' and #none==0)
 print('ok - double grass and seasonal double plants build, swap and stay guarded')
+
+-- Floating trunk tops above a built column (issue 96).
+do
+    local trunks=surface.trunk_nodes
+    assert(trunks['mcl_core:tree'] and trunks['mcl_core:darktree_bark'] and trunks['mcl_mangrove:mangrove_tree'])
+    assert(not trunks['mcl_core:leaves'] and not trunks['mcl_core:leaves_orphan']
+        and not trunks['seasons:oak_leaves_fall_red'] and not trunks['mcl_core:dirt'])
+    local function run(column,opts)
+        opts=opts or {}
+        local writes={}
+        local plan={owner='alice',writes={{x=0,y=0,z=0,kind='road'},{x=0,y=1,z=0,kind='air'},
+            {x=0,y=2,z=0,kind='air'},{x=0,y=3,z=0,kind='air'}}}
+        local ops={trunks=trunks,
+            access={get_node=function(p) local n=column[p.y]; return n and {name=n} end,
+                has_metadata=function(p) return opts.meta==p.y end,
+                is_protected=function(p) return opts.protected==p.y end},
+            write=function(p,node) writes[#writes+1]=p.y..':'..node.name end}
+        return build.clear_trunks(plan,ops),writes
+    end
+    local n,w=run({[4]='mcl_core:tree',[5]='mcl_core:tree',[6]='mcl_core:leaves',[7]='mcl_core:tree'})
+    assert(n==2 and w[1]=='4:air' and w[2]=='5:air')
+    n=run({[4]='air',[5]='mcl_core:tree'}); assert(n==0)
+    n=run({}); assert(n==0)
+    local tall={}
+    for y=4,20 do tall[y]='mcl_core:tree' end
+    n=run(tall); assert(n==8)
+    n,w=run({[4]='mcl_core:tree',[5]='mcl_core:tree'},{protected=5}); assert(n==1)
+    n=run({[4]='mcl_core:tree',[5]='mcl_core:tree'},{meta=4}); assert(n==0)
+    assert(build.clear_trunks({writes={{x=0,y=0,z=0,kind='road'}}},{access={}})==0)
+end
+
+-- Trunk pass integration through build.new (issue 96).
+do
+    local trunks=surface.trunk_nodes
+    -- columns: list of {x=, air_top=, above={[y]=name}}; world below/at air_top is dirt/air.
+    local function integrate(columns,hooks)
+        hooks=hooks or {}
+        local queue,log,world={},{},{}
+        local plan={version=1,owner='alice',expectations={},writes={}}
+        for _,c in ipairs(columns) do
+            world[c.x..':0']='mcl_core:dirt'
+            plan.expectations[#plan.expectations+1]={x=c.x,y=0,z=0,kind='natural',material='mcl_core:dirt',protected=false}
+            plan.writes[#plan.writes+1]={x=c.x,y=0,z=0,kind='road'}
+            for y=1,c.air_top do
+                world[c.x..':'..y]='air'
+                plan.expectations[#plan.expectations+1]={x=c.x,y=y,z=0,kind='air',protected=false}
+                plan.writes[#plan.writes+1]={x=c.x,y=y,z=0,kind='air'}
+            end
+            for y,name in pairs(c.above) do world[c.x..':'..y]=name end
+        end
+        local function reading(p) return p.y>=1 and not (world[p.x..':'..p.y]==nil) end
+        local planned={}
+        for _,e in ipairs(plan.expectations) do planned[e.x..':'..e.y]=true end
+        local function trunk_pass(p) return not planned[p.x..':'..p.y] end
+        local ops={now=function() return 0 end,after=function(_,fn) queue[#queue+1]=fn end,
+            load=function() end,classify=surface.classify,has_timer=function() return false end,trunks=trunks,
+            access={get_node=function(p)
+                    if hooks.get_node and trunk_pass(p) then error('boom') end
+                    local n=world[p.x..':'..p.y]; return n and {name=n} end,
+                has_metadata=function(p)
+                    if hooks.has_metadata and trunk_pass(p) then error('boom') end
+                    return false end,
+                is_protected=function(p)
+                    if hooks.is_protected and trunk_pass(p) then error('boom') end
+                    return false end},
+            write=function(p,node)
+                if hooks.write and trunk_pass(p) then error('boom') end
+                log[#log+1]={y=p.y,x=p.x,name=node.name,trunk=trunk_pass(p)}
+                world[p.x..':'..p.y]=node.name end}
+        local result
+        local job=build.new(plan,ops,function(e,m) result=e or 'success' end)
+        assert(job)
+        while #queue>0 do table.remove(queue,1)() end
+        return result,log,world
+    end
+    local function trunk_writes(log) local n=0; for _,w in ipairs(log) do if w.trunk then n=n+1 end end; return n end
+    -- Removal happens after every planned write.
+    local result,log,world=integrate({{x=0,air_top=3,above={[4]='mcl_core:tree',[5]='mcl_core:tree',[6]='mcl_core:leaves'}}})
+    assert(result=='success' and trunk_writes(log)==2 and world['0:4']=='air' and world['0:6']=='mcl_core:leaves')
+    local seen_trunk=false
+    for _,w in ipairs(log) do
+        if w.trunk then seen_trunk=true else assert(not seen_trunk,'planned write after trunk clear') end
+    end
+    -- Throwing hooks in the trunk pass still finish successfully.
+    for _,hook in ipairs({'get_node','has_metadata','is_protected','write'}) do
+        local r,l=integrate({{x=0,air_top=3,above={[4]='mcl_core:tree',[5]='mcl_core:tree'}}},{[hook]=true})
+        assert(r=='success',hook..' -> '..tostring(r))
+        assert(trunk_writes(l)==0)
+    end
+    -- Max-top: air writes above road y+3 start the pass above them.
+    result,log,world=integrate({{x=0,air_top=4,above={[5]='mcl_core:tree',[6]='mcl_core:tree'}}})
+    assert(result=='success' and trunk_writes(log)==2 and world['0:5']=='air' and world['0:6']=='air')
+    -- A trunk inside the cleared span (not above it) is not treated as a start.
+    -- Two columns with different tops: each uses its own maximum.
+    result,log,world=integrate({
+        {x=0,air_top=4,above={[5]='mcl_core:tree'}},
+        {x=5,air_top=3,above={[4]='mcl_core:tree',[5]='mcl_core:tree'}}})
+    assert(result=='success' and trunk_writes(log)==3)
+    assert(world['0:5']=='air' and world['5:4']=='air' and world['5:5']=='air')
+    -- Reversed order guards against first-seen or global maxima.
+    result,log,world=integrate({
+        {x=5,air_top=3,above={[4]='mcl_core:tree',[5]='mcl_core:tree'}},
+        {x=0,air_top=4,above={[5]='mcl_core:tree'}}})
+    assert(result=='success' and trunk_writes(log)==3)
+end
+
+-- Write failure in the trunk pass stops that column but is not an error.
+do
+    local writes,fails={},0
+    local plan={owner='alice',writes={{x=0,y=0,z=0,kind='road'},{x=3,y=0,z=0,kind='road'}}}
+    local ops={trunks=surface.trunk_nodes,
+        access={get_node=function() return {name='mcl_core:tree'} end,
+            has_metadata=function() return false end,is_protected=function() return false end},
+        write=function(p,node) if p.x==0 then fails=fails+1; error('boom') end writes[#writes+1]=p.x..':'..p.y end}
+    local n=build.clear_trunks(plan,ops)
+    assert(fails==1 and n==8 and #writes==8 and writes[1]=='3:4')
+end
