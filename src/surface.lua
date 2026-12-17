@@ -64,6 +64,13 @@ allow("replaceable", leaves)
 for _, name in ipairs(trees) do walkable_leaves[name] = true end
 local tree_nodes = {}
 for _, name in ipairs(trees) do tree_nodes[name] = true end
+-- Trunk and bark nodes only (trees minus every leaf form).
+local leaf_nodes = {}
+for _, name in ipairs(leaves) do leaf_nodes[name] = true; leaf_nodes[name .. "_orphan"] = true end
+for name in pairs(same_as) do if tree_nodes[name] then leaf_nodes[name] = true end end
+local trunk_nodes = {}
+for _, name in ipairs(trees) do if not leaf_nodes[name] then trunk_nodes[name] = true end end
+surface.trunk_nodes = trunk_nodes
 allow("replaceable", {"mcl_flowers:tallgrass", "mcl_flowers:fern",
     "mcl_flowers:double_fern", "mcl_flowers:double_fern_top",
     "mcl_flowers:clover", "mcl_flowers:fourleaf_clover", "mcl_core:deadbush",

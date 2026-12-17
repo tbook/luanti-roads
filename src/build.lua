@@ -5,6 +5,38 @@ local seam,raster,dock_geometry
 -- Two-node plants cleared as a pair. Keys are canonical materials (surface.lua).
 local TALL_TOP={['mcl_flowers:double_fern']='mcl_flowers:double_fern_top',
     ['mcl_flowers:double_grass']='mcl_flowers:double_grass_top'}
+-- Best-effort removal of trunk nodes left floating above a built column. Runs
+-- after all planned writes (builds do not roll back, so there is nothing to
+-- record); any unloaded, protected, metadata-bearing or failing node ends the
+-- column silently.
+local MAX_EXTRA_TRUNK=8
+function build.clear_trunks(plan,ops)
+    local trunks=ops.trunks
+    if not trunks then return 0 end
+    local tops,order={},{}
+    for _,p in ipairs(plan.writes) do
+        if p.kind=='road' or p.kind=='air' then
+            local k=p.x..':'..p.z
+            local top=p.kind=='road' and p.y+3 or p.y
+            if not tops[k] then tops[k]={x=p.x,z=p.z,y=top}; order[#order+1]=tops[k]
+            elseif top>tops[k].y then tops[k].y=top end
+        end
+    end
+    local removed=0
+    for _,c in ipairs(order) do
+        for i=1,MAX_EXTRA_TRUNK do
+            local pos={x=c.x,y=c.y+i,z=c.z}
+            local ok,node=pcall(ops.access.get_node,pos)
+            if not ok or not node or not trunks[node.name] then break end
+            local mok,meta=pcall(ops.access.has_metadata,pos)
+            local pok,prot=pcall(ops.access.is_protected,pos,plan.owner)
+            if not mok or meta~=false or not pok or prot~=false then break end
+            if not pcall(ops.write,pos,{name='air'}) then break end
+            removed=removed+1
+        end
+    end
+    return removed
+end
 function build.set_seam_dependencies(s,r) seam,raster=s,r end
 function build.set_dock_dependency(d) dock_geometry=d end
 local function fail(code,reason) return {code=code,reason=reason} end
@@ -523,6 +555,7 @@ function build.new(plan,ops,done)
             end
             count=count+1
         end
+        pcall(build.clear_trunks,plan,ops)
         finish(nil,{writes=count,pause_seconds=ops.now()-started})
     end
     tick=function()
