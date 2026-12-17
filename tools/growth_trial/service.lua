@@ -39,6 +39,7 @@ local growth_policy = load('growth_policy')
 local connectors, towns_adapter, towns_destinations = load('connectors'), load('towns_adapter'), load('towns_destinations')
 local road_destinations = load('road_destinations')
 local village_adapter, village_destinations = load('village_adapter'), load('village_destinations')
+local natural_ground, village_departures, village_departures_auto = load('natural_ground'), load('village_departures'), load('village_departures_auto')
 local growth_scheduler = load('growth_scheduler')
 local growth_registration = load('growth_registration')
 local access = surface.engine_access(core)
@@ -345,6 +346,33 @@ local function services(trap, counters, opts)
             end,
             log = function(l, m) core.log(l, m) end}))
     end
+    -- Village departures scenario (#113): a second outward service whose settlements are the
+    -- scripted Living Villages records in trap.villages, with the real adapter, resolver and
+    -- automatic step; trap.position is the scripted player's feet.
+    local departure_service, departure_auto, slots
+    if opts.departures then
+        local api = {version = 1, get = function(id) return trap.villages and trap.villages[id] end,
+            nearby = function()
+                local list = {}
+                for _, r in pairs(trap.villages or {}) do list[#list + 1] = r end
+                table.sort(list, function(p, q) return p.id < q.id end)
+                return {records = list, truncated = false}
+            end}
+        local villages = village_adapter.new(function() return {villages = api} end)
+        departure_service = check(outward.new({jobs = slot_jobs, towns = village_departures.new_adapter({villages = villages}),
+            store = ostore, now = now, after = core.after, world_config = function() return config end, survey = survey,
+            start_survey = start_survey, new_planner = new_planner, compose = compose, start_build = start_build,
+            exit_endpoints = village_departures.new_resolver({access = access, surface = surface, ground = natural_ground, owner = outward.OWNER}),
+            wrap_terrain = towns_adapter.wrap_terrain, save_interval = interval, growth = service.hooks,
+            log = function(l, m) core.log(l, m) end}))
+        slots = village_departures.new_slots({served = function(id) return departure_service:served(id) end,
+            claims = function(prefix, limit) return gstore:claims_with_prefix(prefix, limit) end})
+        departure_auto = check(village_departures_auto.new({enabled = true, now = now, storage = storage,
+            serialize = core.serialize, deserialize = deserialize, connected = function() return {'walker'} end,
+            sample = function() return trap.position end, villages = villages, service = departure_service, slots = slots,
+            slot_busy = function() return slot_jobs.active ~= nil end, departures = village_departures,
+            log = function(l, m) core.log(l, m) end}))
+    end
     local command_defs = {}
     assert(commands.register({register_chatcommand = function(name, def) command_defs[name] = def end,
         get_player_by_name = function() return nil end}, slot_jobs, surface, function() return config end,
@@ -362,7 +390,8 @@ local function services(trap, counters, opts)
     end
     local function show(towns) visible = {}; for _, t in ipairs(towns) do visible[t.id] = true end end
     return {service = service, outward = outward_service, gstore = gstore, show = show, slot_jobs = slot_jobs, try = try, grow = grow,
-        exits = exits, joins = joins_service, add_exit = add_exit, proximity = proximity, registration = registration, players = players, extends = extends}
+        exits = exits, joins = joins_service, add_exit = add_exit, departure_service = departure_service,
+        departure_auto = departure_auto, slots = slots, proximity = proximity, registration = registration, players = players, extends = extends}
 end
 
 -- Polls predicate every half second (80 s limit), then calls then_do. Both run guarded.
@@ -1167,18 +1196,123 @@ local function village_one(done,mod_storage)
     end)
 end
 
+------------------------------------------------------------ village departures scenario
+-- #113 in its own disposable world (roads_trial_scenario = village_departures): the real
+-- automatic step, adapter, natural-ground resolver, outward service, builder and growth over
+-- scripted Living Villages records. Village one departs both sides, growth adopts and extends
+-- the east road, and the village buildings are untouched. Village two has its east edge made
+-- non-natural: that side reports blocked_departure with zero writes while the west side
+-- departs. A second services() instance over the same mod storage (a restart) starts nothing.
+local DEP = {a = {x = 120, y = -32, z = -110}, b = {x = 560, y = 31, z = 130}}
+local function fill_departures_area()
+    local vm = core.get_voxel_manip()
+    local emin, emax = vm:read_from_map(DEP.a, DEP.b)
+    local area = VoxelArea:new({MinEdge = emin, MaxEdge = emax}); local data = vm:get_data()
+    local stone, air = core.get_content_id('mcl_core:stone'), core.get_content_id('air')
+    for z = DEP.a.z, DEP.b.z do for y = DEP.a.y, DEP.b.y do for x = DEP.a.x, DEP.b.x do data[area:index(x, y, z)] = y <= 0 and stone or air end end end
+    vm:set_data(data); vm:write_to_map(); vm:update_map()
+end
+local function departure_village(id, bx, bz)
+    local function box(x1, z1, x2, z2) return {minp = {x = x1, y = -20, z = z1}, maxp = {x = x2, y = 30, z = z2}} end
+    local record = {id = id, revision = 1, bell = {x = bx, y = 1, z = bz},
+        extent = {minp = {x = bx - 24, y = -20, z = bz - 24}, maxp = {x = bx + 24, y = 30, z = bz + 24}},
+        buildings = {{name = 'belltower', bounds = box(bx - 4, bz - 4, bx + 4, bz + 4)}, {name = 'house', bounds = box(bx + 8, bz - 2, bx + 14, bz + 2)}}}
+    for _, b in ipairs(record.buildings) do
+        for x = b.bounds.minp.x, b.bounds.maxp.x do for z = b.bounds.minp.z, b.bounds.maxp.z do
+            for y = 1, 4 do core.set_node({x = x, y = y, z = z}, {name = 'mcl_core:wood'}) end
+        end end
+    end
+    return record
+end
+-- A record id whose stable axis is east-west, so both scripted villages depart sideways.
+local function east_west_id(x, z)
+    for i = 0, 200 do
+        local id = 'v1:' .. x .. ',' .. z .. ',' .. i
+        if village_departures.axis_for(id) == 'EW' then return id end
+    end
+end
+local function departures_one(done, mod_storage)
+    fill_departures_area()
+    local counters = {surveys = 0, builds = 0}
+    local trap = {mod_storage = mod_storage, villages = {}}
+    local one_id, two_id = east_west_id(260, 0), east_west_id(260, 80)
+    trap.villages[one_id] = departure_village(one_id, 260, 0)
+    trap.villages[two_id] = departure_village(two_id, 260, 80)
+    local s = services(trap, counters, {departures = true})
+    local function sides_done(id)
+        local v = s.departure_auto:status(id).village
+        if not v then return false end
+        local n = 0
+        for _, side in pairs(v.sides) do if side.outcome then n = n + 1 end end
+        return n == 2
+    end
+    local before_one = signature(256, 274, -4, 4)
+    trap.position = {x = 262, y = 0.5, z = 3}
+    wait(function() s.departure_auto:step(); return sides_done(one_id) end, function()
+        local status = s.departure_auto:status(one_id)
+        for _, letter in ipairs({'E', 'W'}) do
+            local side = check(status.village.sides[letter], 'side ' .. letter)
+            assert(side.outcome == 'built', core.serialize(status.village))
+            local op = check(s.outward:operation(side.op_id))
+            assert(op.growth and op.growth.state == 'verified', core.serialize(op.growth))
+        end
+        assert(signature(256, 274, -4, 4) == before_one, 'village buildings changed')
+        assert(s.slots(one_id) == 2)
+        core.log('action', 'GROWTH_TRIAL_DEPARTURE_BUILT ' .. core.serialize(status.village))
+        local east = status.village.sides.E.op_id
+        local road_id = 'growth:v1:' .. east
+        assert(s.grow('adopt ' .. east):find('is adopted from outward operation', 1, true))
+        local start_x = s.gstore:road(road_id).endpoint.x
+        cycle(s, road_id, function()
+            local state = check(s.service:status(road_id))
+            assert(state.endpoint.x > start_x + 8 and state.state ~= 'stopped', core.serialize(state))
+            core.log('action', 'GROWTH_TRIAL_DEPARTURE_GROWTH ' .. core.serialize({from = start_x, to = state.endpoint.x}))
+            -- Village two: its east edge is not natural ground, so that side is blocked.
+            local two = trap.villages[two_id]
+            for _, step in ipairs({0, 4, 8}) do
+                local x = village_departures.start_point(two, 'E').x + step
+                for dx = -1, 1 do for dz = -1, 1 do core.set_node({x = x + dx, y = 0, z = two.bell.z + dz}, {name = 'mcl_core:wood'})end end
+            end
+            local writes_before = signature(284, 300, 76, 84)
+            trap.position = {x = 262, y = 0.5, z = 83}
+            wait(function() s.departure_auto:step(); return sides_done(two_id) end, function()
+                local v = s.departure_auto:status(two_id).village
+                assert(v.sides.E.outcome == 'failed' and v.sides.E.code == 'blocked_departure', core.serialize(v))
+                assert(v.sides.W.outcome == 'built', core.serialize(v))
+                assert(signature(284, 300, 76, 84) == writes_before, 'blocked side wrote nodes')
+                assert(s.slots(two_id) == 1)
+                core.log('action', 'GROWTH_TRIAL_DEPARTURE_BLOCKED ' .. v.sides.E.reason)
+                -- Restart: a second service set over the same storage starts nothing.
+                local again_counters = {surveys = 0, builds = 0}
+                local again = services({mod_storage = mod_storage, villages = trap.villages, position = trap.position}, again_counters, {departures = true})
+                local deadline = core.get_us_time() / 1e6 + 6
+                wait(function() again.departure_auto:step(); return core.get_us_time() / 1e6 > deadline end, function()
+                    assert(again_counters.surveys == 0 and again_counters.builds == 0, 'restart started a departure')
+                    assert(again.slots(one_id) == 2 and again.slots(two_id) == 1)
+                    core.log('action', 'GROWTH_TRIAL_DEPARTURE_NO_REPLAY')
+                    done()
+                end)
+            end)
+        end)
+    end)
+end
+
 return function(phase, done, mod_storage)
     local scenario = core.settings:get('roads_trial_scenario')
     local junction = scenario == 'junction'
     local walking = scenario == 'walking'
     local scheduler = scenario == 'scheduler' or walking
     local village = scenario == 'village'
+    local departures = scenario == 'village_departures'
     if junction or village then a, b = J.a, J.b end
+    if departures then a, b = DEP.a, DEP.b end
     if scheduler then b = {x = 800, y = 31, z = 70}; sched_towns() end
     core.emerge_area(a, b, function(_, _, left)
         if left ~= 0 then return end
         core.after(0, guarded(function()
-            if village then
+            if departures then
+                departures_one(done, mod_storage)
+            elseif village then
                 village_one(done,mod_storage)
             elseif walking then
                 walking_one(done, mod_storage)

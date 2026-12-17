@@ -237,4 +237,21 @@ test('a building road without its pending intent disables growth instead of thro
     assert(not ok and err.code == 'growth_disabled')
 end)
 
+test('claims_with_prefix is bounded, sorted and plain-text', function()
+    local store = new_store()
+    assert(store:update(function(d)
+        for _, id in ipairs({'village:a/arrival:2:1:1', 'village:a/arrival:1:1:1', 'village:ab/arrival:1:1:1', 'exit:x/y', 'village:a%/arrival:0:0:0'}) do
+            d.claims[id] = {kind = 'village_arrival', road_id = 'r', state = 'held'}
+        end
+        return true
+    end))
+    local list, total = store:claims_with_prefix('village:a/arrival:', 1)
+    assert(#list == 1 and total == 2 and list[1].id == 'village:a/arrival:1:1:1' and list[1].state == 'held')
+    list, total = store:claims_with_prefix('village:a/arrival:', 8)
+    assert(#list == 2 and total == 2 and list[2].id == 'village:a/arrival:2:1:1')
+    assert(#store:claims_with_prefix('village:zz', 8) == 0)
+    local bad = new_store(fx.storage({['growth/v1/registry'] = 'not lua'}))
+    assert(bad:claims_with_prefix('village:', 8) == nil)
+end)
+
 print('ok - '..count..' growth store tests')

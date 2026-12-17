@@ -93,6 +93,22 @@ function adapter.new(get_api)
         end
         return wrapped
     end
+    -- Building footprints of every published village that may intersect the
+    -- rectangle, as {x1,z1,x2,z2}. Fails closed like wrap_terrain.
+    function self:rects(x1,z1,x2,z2)
+        local records,why=query_for_box(x1,z1,x2,z2)
+        if not records then return nil,why end
+        local list={}
+        for _,r in ipairs(records) do
+            for _,b in ipairs(r.buildings) do
+                local q=b.bounds
+                if q.minp.x<=x2 and q.maxp.x>=x1 and q.minp.z<=z2 and q.maxp.z>=z1 then
+                    list[#list+1]={x1=q.minp.x,z1=q.minp.z,x2=q.maxp.x,z2=q.maxp.z}
+                end
+            end
+        end
+        return list
+    end
     function self:new_guard()
         return function(plan)
             local x1,z1,x2,z2

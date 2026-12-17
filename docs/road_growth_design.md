@@ -24,8 +24,8 @@ New-town automatic starts (#42), major-gate origin selection (#41), and optional
 completed-village destinations (#43) remain separate work. Automatic initial roads
 eventually apply only to new towns; that does not disqualify a command-built
 road from explicit continuation or testing when its original write recorded the
-growth seed specified below. Current pre-seed records cannot be adopted. Villages do not originate
-roads. Existing-road junctions remain part of #44, in their own implementation
+growth seed specified below. Current pre-seed records cannot be adopted. Completed villages
+originate at most two roads each (#113, below); a bell is never a four-direction hub. Existing-road junctions remain part of #44, in their own implementation
 slice. Bridges, tunnels, edited-road reconstruction and predicted settlements
 are excluded.
 
@@ -850,3 +850,51 @@ wait when growth, a manual plan or another outward road holds it. The bounded ke
 `scheduler.queue` was not reused because accepted work must survive a restart and
 the pending list is persisted instead. Setting `roads_outward_automatic` defaults to
 `false` pending the #38 engine trials.
+
+## #113 village departures
+
+Implemented in `src/village_departures.lua` (pure rules, adapter, endpoint resolver)
+and `src/village_departures_auto.lua` (activation, persistence, status); wired in
+`init.lua`. Setting `roads_village_departures` (default `true`) turns it on; off,
+nothing departs and incoming roads are not capped.
+
+- **Shape.** The bell is the village centre. Two roads leave in opposite directions
+  along one axis, like one road passing through. The axis is E-W or N-S from a stable
+  hash of the Living Villages record id. An incoming #43 road (a growth claim
+  `village:<id>/arrival:x:y:z`) consumes one of the two slots: the departure then
+  leaves on the side opposite to the arrival, and a village with two incoming roads
+  starts none. A village carries at most two roads in total; a full village is
+  rejected as a growth destination (`village_full`) through
+  `village_destinations.unavailable`.
+- **Reuse.** A departure is an ordinary outward operation from a second
+  `outward.new` instance sharing the store, job slot and growth hooks. Its
+  "settlement" is `village:<record id>` and its exit is a cardinal letter (op ids look
+  like `village:v1:0,0,0/E#1`). A small Towns-shaped adapter supplies the village
+  record, building rectangles as the overlay (plus Towns exclusions when Towns is
+  present), and a revision recheck. Growth adopts the verified seed exactly as for a
+  town road (automatically while `roads_growth_automatic` is on, otherwise with `/roads_grow adopt`), and a road that left village A never selects A as its destination.
+- **Start.** On the departure side, buildings that cross a corridor of three nodes
+  either side of the bell line and lie ahead of the bell set how far the road starts
+  from the bell: three nodes beyond the furthest, clamped to the published extent.
+  On surveyed terrain the first of that point, +4 and +8 with clear natural floor and
+  support, three nodes of air, no protection and outside every building is used. If
+  none is, the departure fails with `blocked_departure` and zero writes; no building is
+  forced through and no further fallback is tried. Targets are 64, 48 and 32 nodes out.
+- **Activation.** Every ten seconds up to two connected players are sampled; a village
+  whose bell is within 48 horizontal nodes of one is queued, and once a second, while
+  the shared job slot is free, one side of one queued village starts. Villages
+  published earlier are backfilled the same way.
+- **Persistence.** `village_departures/v1` in mod storage keeps the axis and, per
+  side, the attempt count, outward op id and outcome (4096 villages at most). The
+  attempt is saved before `service:start`; the outward store's per-exit reservation
+  stays the authority against duplicates, so restart and repeated activation start
+  nothing new. A side that failed with no writes reserves nothing and is not retried
+  automatically. An unreadable document disables the feature and is never overwritten.
+  `/roads_village [status [village-id]]` shows sides, outcomes and blocked reasons.
+- **Arrival side.** A village arrival's frontage candidates are reordered, never removed: a side already
+  carrying a departure is tried last, and the side facing the incoming road (from the road endpoint to
+  the bell) first. If only a served side has clear frontage, the arrival still uses it.
+- **Not done.** Four-direction villages, an internal street network, retrying a
+  blocked side after the village or terrain changes, and any fallback start. Living
+  Villages edge grading that leaves non-natural nodes will make some sides report
+  `blocked_departure`; playtesting should show how often.

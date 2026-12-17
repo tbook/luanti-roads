@@ -156,3 +156,17 @@ engine and growth service. The timeout reports how many cycles actually finished
 
 Not verified (growth and junction scenarios): player traversal, restart after a hard crash, partial writes
 inside one builder tick, or the real Towns API.
+
+## Village departures scenario (#113)
+
+`python3 tools/growth_trial/run.py --luanti /path/to/luanti --scenario village_departures [--mg-name flat]`
+runs one phase in its own disposable world. Scripted Living Villages records (the real
+`village_adapter`, `village_departures` adapter and resolver, `village_departures_auto`
+step, outward service, builder and growth service; players are scripted) cover:
+village one departs east and west once a scripted player stands near its bell
+(`GROWTH_TRIAL_DEPARTURE_BUILT`), the building nodes are byte for byte unchanged, both seeds are
+verified, growth adopts and extends the east road (`GROWTH_TRIAL_DEPARTURE_GROWTH`); village two has
+non-natural ground at its east edge, so that side reports `blocked_departure` with zero writes while
+the west side departs (`GROWTH_TRIAL_DEPARTURE_BLOCKED`); a second service set over the same mod
+storage, standing the player at the village, starts nothing (`GROWTH_TRIAL_DEPARTURE_NO_REPLAY`).
+Not covered: a real Living Villages mod, Towns present, real players and logins, hard crashes.

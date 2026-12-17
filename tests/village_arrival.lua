@@ -23,7 +23,7 @@ local function setup(record)
     reset()
     local api={version=1,get=function(id) if id==record.id then return record end end,
         nearby=function() return {records={record},truncated=false} end}
-    local d=destinations.new({villages=adapter.new(function() return {villages=api} end),access=access,surface=surface,owner='roads:growth'})
+    local d=destinations.new({villages=adapter.new(function() return {villages=api} end),access=access,surface=surface,ground=dofile('src/natural_ground.lua'),owner='roads:growth'})
     local desc=assert(d.providers.village:nearby({x=-30,y=0,z=4},100,10)).items[1]
     return d,desc,api
 end
@@ -34,7 +34,7 @@ local function inside_box(b,p) return p.x>=b.minp.x and p.x<=b.maxp.x and p.z>=b
 test('absent or unsupported Living Villages leaves the provider absent',function()
     local a=adapter.new(function() return nil end)
     assert(not a:present())
-    local d=destinations.new({villages=a,access=access,surface=surface,owner='o'})
+    local d=destinations.new({villages=a,access=access,surface=surface,ground=dofile('src/natural_ground.lua'),owner='o'})
     assert(d.providers.village==nil)
     local _,e=a:nearby({x=0,y=0,z=0},10,5); assert(e.code=='village_unavailable')
 end)

@@ -291,6 +291,22 @@ function store.new(options)
         end
         return list, #ids
     end
+    -- Claims whose id starts with `prefix` (plain text), at most `limit`, sorted
+    -- by id, with the number held in total. An unreadable registry returns nil.
+    function self:claims_with_prefix(prefix, limit)
+        load(); if not reg or blocked then return nil, blocked end
+        local ids = {}
+        for id in pairs(reg.claims) do
+            if id:sub(1, #prefix) == prefix then ids[#ids + 1] = id end
+        end
+        table.sort(ids)
+        local list = {}
+        for i = 1, math.min(#ids, limit or #ids) do
+            local c = reg.claims[ids[i]]
+            list[i] = {id = ids[i], kind = c.kind, state = c.state, road_id = c.road_id}
+        end
+        return list, #ids
+    end
     function self:counts()
         load()
         if not reg then return {roads = 0, segments = 0, claims = 0, references = 0} end

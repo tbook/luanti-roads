@@ -22,6 +22,9 @@ local towns_destinations=load("src/towns_destinations.lua")
 local road_destinations=load("src/road_destinations.lua")
 local village_adapter=load("src/village_adapter.lua")
 local village_destinations=load("src/village_destinations.lua")
+local natural_ground=load("src/natural_ground.lua")
+local village_departures=load("src/village_departures.lua")
+local village_departures_auto=load("src/village_departures_auto.lua")
 local outward_store=load("src/outward_store.lua")
 local outward=load("src/outward.lua")
 local growth_store=load("src/growth_store.lua")
@@ -111,6 +114,7 @@ if not preview_renderer then error("[roads] cannot initialize route preview: "..
 -- /roads_outward command is registered after the service exists.
 local outward_deps=nil
 local growth_deps=nil
+local village_deps=nil
 do
     local mod_storage=core.get_mod_storage()
     local towns=towns_adapter.new(function() return rawget(_G,"towns_api") end,now)
@@ -144,7 +148,15 @@ do
         load=function(minp,maxp) return core.load_area(minp,maxp) end,
         has_timer=function(pos) return core.get_node_timer(pos):is_started() end,owner=growth.OWNER})
     local villages=village_adapter.new(function() return rawget(_G,"living_villages") end)
+    -- Village departures (#113): up to two roads leave a completed village and an incoming road
+    -- counts as one of them. With roads_village_departures=false nothing departs and arrivals are
+    -- not capped. The slot lookup is wired below, once the departure service exists.
+    local village_departures_enabled=core.settings:get_bool("roads_village_departures",true)==true
+    local village_slots
     local village_arrivals=village_destinations.new({villages=villages,access=access,surface=surface,owner=growth.OWNER,
+        ground=natural_ground,
+        slots=village_departures_enabled and function(id) if village_slots then return village_slots(id) end return nil end or nil,
+        max_roads=village_departures.MAX_ROADS,
         load=function(minp,maxp) return core.load_area(minp,maxp) end,
         present=function() local lv=rawget(_G,"living_villages"); return type(lv)=="table" and lv.villages~=nil end})
     local growth_providers=setmetatable({},{__index=function(_,kind)
@@ -222,6 +234,41 @@ do
     service:recover()
     growth_service:recover()
     rawset(_G,"roads",{outward=service,growth=growth_service})
+    -- Village departures (#113): a second outward service whose "settlement" is a published village.
+    -- It shares the store, job slot and growth hooks, so each departure is an ordinary outward road
+    -- that growth adopts once verified. Living Villages stays optional: without it nothing happens.
+    local departure_adapter=village_departures.new_adapter({villages=villages,towns=towns,
+        towns_present=function() return type(rawget(_G,"towns_api"))=="table" end})
+    local departure_service,departure_error=outward.new({jobs=controller,towns=departure_adapter,store=store,now=now,after=ops.after,
+        world_config=world_config,survey=survey,start_survey=ops.start_survey,
+        exit_endpoints=village_departures.new_resolver({access=access,surface=surface,ground=natural_ground,owner=outward.OWNER}),
+        new_planner=ops.new_planner,compose=ops.compose,start_build=ops.start_build,wrap_terrain=towns_adapter.wrap_terrain,
+        save_interval=outward_ops.save_interval,growth=growth_service.hooks,log=outward_ops.log})
+    if not departure_service then error("[roads] cannot initialize village departures: "..tostring(departure_error.reason)) end
+    village_slots=village_departures.new_slots({served=function(id) return departure_service:served(id) end,
+        claims=function(prefix,limit) return growth_db:claims_with_prefix(prefix,limit) end})
+    local departure_auto,departure_auto_error=village_departures_auto.new({enabled=village_departures_enabled,now=now,
+        storage={get=function(key) local v=mod_storage:get_string(key); if v=="" then return nil end return v end,
+            set=function(key,value) mod_storage:set_string(key,value) end},
+        serialize=core.serialize,deserialize=function(text) return core.deserialize(text,true) end,
+        connected=function()
+            local names={}
+            for _,player in ipairs(core.get_connected_players()) do names[#names+1]=player:get_player_name() end
+            return names
+        end,
+        sample=function(name)
+            local player=core.get_player_by_name(name)
+            if not player or player:get_hp()<=0 then return nil end
+            return surface.player_feet(player)
+        end,
+        villages=villages,service=departure_service,slots=village_slots,departures=village_departures,
+        slot_busy=function() return controller.active~=nil end,
+        log=function(level,message) core.log(level,message) end})
+    if not departure_auto then error("[roads] cannot initialize village departures: "..tostring(departure_auto_error.reason)) end
+    if village_departures_enabled then
+        core.register_globalstep(function(dtime) departure_auto:step() end)
+        core.log("action","[roads] village departures are enabled (roads_village_departures)")
+    end
     -- Automatic initial outward roads for newly completed towns (#42). Polls Towns near
     -- online players on a timer (never from on_generated) and never backfills existing
     -- towns. Default OFF until the #38 engine trials have run: set roads_outward_automatic=true.
@@ -251,8 +298,9 @@ do
     end
     outward_deps={service=service,towns=towns,policy=outward_policy,cardinal=outward_cardinal,seed=outward_seed,auto=auto_service,registration=registration}
     growth_deps={service=growth_service,scheduler=proximity}
+    village_deps={auto=departure_auto}
 end
-assert(commands.register(core,controller,surface,world_config,preview_renderer,outward_deps,growth_deps))
+assert(commands.register(core,controller,surface,world_config,preview_renderer,outward_deps,growth_deps,village_deps))
 core.register_on_leaveplayer(function(player)
     local name=player:get_player_name()
     controller:disconnect(name)

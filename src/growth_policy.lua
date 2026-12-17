@@ -242,7 +242,9 @@ function policy.select(input)
         local reason
         if squared(dx, dz) > policy.QUERY_RADIUS * policy.QUERY_RADIUS then
             reason = "out_of_radius"
-        elseif d.id == road.source.settlement_id then
+        elseif d.id == road.source.settlement_id
+            or (d.kind == "village" and "village:" .. d.id == road.source.settlement_id) then
+            -- A village departure's source is "village:<record id>" (#113).
             reason = "source"
         elseif d.id == road.road_id or d.approach_id == road.road_id then
             reason = "self"

@@ -396,4 +396,13 @@ test('dedup keys include kind so equal approach ids stay distinct', function()
     assert(rejected_reason(r, 'shared') == nil)
 end)
 
+test('a road that leaves village A never selects village A as its destination', function()
+    local a = desc('village', 'v1:0,0,0', 'arrival:60:1:0', 60, 0)
+    local b = desc('village', 'v1:90,0,0', 'arrival:90:1:0', 90, 0)
+    local r = road({x = 20, y = 0, z = 0}); r.source = {settlement_id = 'village:v1:0,0,0', exit_id = 'E'}
+    local result = assert(policy.select({road = r, providers = {village = provider({a, b})}, unavailable = function() end}))
+    assert(rejected_reason(result, 'arrival:60:1:0') == 'source')
+    assert(#result.candidates == 1 and result.candidates[1].descriptor.id == 'v1:90,0,0')
+end)
+
 print('ok - ' .. count .. ' growth destination policy tests')

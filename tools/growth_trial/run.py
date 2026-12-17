@@ -19,10 +19,11 @@ parser.add_argument('--interrupt', default='planning', choices=['planning', 'bui
     help='where the fourth cycle is cut off before the restart: during planning (zero writes, '
          'expect stopped) or right after construction (expect uncertain)')
 parser.add_argument('--port', type=int, default=30126, help='server port for the disposable world')
-parser.add_argument('--scenario', default='all', choices=['growth', 'junction', 'scheduler', 'walking', 'village', 'all'],
+parser.add_argument('--scenario', default='all', choices=['growth', 'junction', 'scheduler', 'walking', 'village', 'village_departures', 'all'],
     help='growth: bends, Towns attachment and interruption; junction: roads joining roads (T and end to end, '
          'interruption in a second disposable world); scheduler: automatic growth by scripted player proximity '
-         '(own disposable world, not part of all); all runs growth and junction')
+         '(own disposable world, not part of all); village_departures: #113 automatic village '
+         'departures (own world, single phase, not part of all); all runs growth and junction')
 parser.add_argument('--world', help='reuse this existing trial world instead of creating one (use with --phase 2 and one --scenario)')
 parser.add_argument('--phase', type=int, choices=[1, 2], help='run only this phase (2 needs --world)')
 args = parser.parse_args()
@@ -71,6 +72,6 @@ for scenario in scenarios:
     print(f'Disposable world ({scenario}): {world}', flush=True)
     if args.phase != 2:
         launch(world, 1, 'GROWTH_TRIAL_PHASE1_PASS', scenario)
-    if args.phase != 1 and scenario not in ("walking", "village"):
+    if args.phase != 1 and scenario not in ("walking", "village", "village_departures"):
         launch(world, 2, 'GROWTH_TRIAL_PASS', scenario)
         print(f'Trial passed: both phases ({scenario}).')

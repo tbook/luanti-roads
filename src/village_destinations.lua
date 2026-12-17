@@ -32,7 +32,16 @@ end
 function destinations.new(ops)
     local self, adapter = {}, ops.villages
     local present = ops.present or function() return adapter:present() end
-    function self.unavailable(d) return nil end
+    -- Optional ops.slots(record_id) -> roads the village already carries (incoming
+    -- arrivals plus departures), or nil plus an error. A village carries at most
+    -- ops.max_roads (default 2); a full or unreadable one is not a destination (#113).
+    function self.unavailable(d)
+        if not ops.slots then return nil end
+        local used = ops.slots(d.id)
+        if used == nil then return "village_slots_unknown" end
+        if used >= (ops.max_roads or 2) then return "village_full" end
+        return nil
+    end
     local provider = {}
     function provider:nearby(pos, radius, limit)
         local records, info = adapter:nearby({x=pos.x,y=pos.y,z=pos.z}, math.min(radius, 512), math.min(limit, 50))
@@ -67,20 +76,7 @@ function destinations.new(ops)
         local out={}; for _,b in ipairs(r.buildings) do out[#out+1]=b.bounds end; return out
     end
     local function clear_endpoint(terrain, x, z)
-        local c=terrain.get_column(x,z)
-        if type(c)~="table" or c.status~="ok" or type(c.ground_y)~="number" then return nil end
-        local y=c.ground_y
-        local floor=ops.access.get_node({x=x,y=y,z=z})
-        local surface_kind=floor and ops.surface.classify(floor,false)
-        if not surface_kind or surface_kind.kind~="natural" or protected({x=x,y=y,z=z}) then return nil end
-        for dy=1,3 do
-            local p={x=x,y=y+dy,z=z}; local n=ops.access.get_node(p)
-            if not n or n.name~="air" or protected(p) then return nil end
-        end
-        local below={x=x,y=y-1,z=z}; local n=ops.access.get_node(below)
-        local classified=n and ops.surface.classify(n,false)
-        if not classified or classified.kind~="natural" or protected(below) then return nil end
-        return {requested={x=x,y=y+0.5,z=z},ground={x=x,y=y,z=z},resolved={x=x,y=y,z=z}}
+        return ops.ground.clear({access = ops.access, surface = ops.surface, protected = protected}, terrain, x, z)
     end
     local function walking_patch(terrain,x,z,y)
         local dirs={{0,-1},{-1,0},{1,0},{0,1}}
@@ -168,7 +164,34 @@ function destinations.new(ops)
                     end
                 end
             end
-            table.sort(candidates,function(a,b) return a.dist==b.dist and (a.x==b.x and a.z<b.z or a.x<b.x) or a.dist<b.dist end)
+            -- #113: keep an arrival off a side that already carries a departure or arrival, and prefer the side
+            -- facing the incoming road. Both only reorder; they never remove a candidate.
+            local function side_of(x,z)
+                local dx,dz=x-r.bell.x,z-r.bell.z
+                if math.abs(dx)>=math.abs(dz) then return dx>=0 and "E" or "W" end
+                return dz>=0 and "N" or "S"
+            end
+            -- Sides carrying a departure or another arrival are tried last.
+            local avoid={}
+            if ops.slots then
+                local used,info=ops.slots(r.id)
+                if used and type(info)=="table" then
+                    for letter in pairs(info.served or {}) do avoid[letter]=true end
+                    for _,claim in ipairs(info.claims or {}) do
+                        local cx,cz=tostring(claim.id):match("/arrival:(%-?%d+):%-?%d+:(%-?%d+)$")
+                        if cx then avoid[side_of(tonumber(cx),tonumber(cz))]=true end
+                    end
+                end
+            end
+            local prefer=context.start and side_of(context.start.x,context.start.z)
+            for _,c in ipairs(candidates) do
+                local side=side_of(c.x,c.z)
+                c.rank=(avoid[side] and 2 or 0)+(side==prefer and 0 or 1)
+            end
+            table.sort(candidates,function(a,b)
+                if a.rank~=b.rank then return a.rank<b.rank end
+                return a.dist==b.dist and (a.x==b.x and a.z<b.z or a.x<b.x) or a.dist<b.dist
+            end)
             for _,p in ipairs(candidates) do
                 local sx=context.start.x+4*math.floor((p.x-context.start.x)/4+0.5)
                 local sz=context.start.z+4*math.floor((p.z-context.start.z)/4+0.5)
