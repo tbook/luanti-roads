@@ -497,7 +497,9 @@ function build.new(plan,ops,done)
                     return finish(fail(plan.version==3 and 'seam_changed' or 'stale_plan','preserved node changed at '..p.x..','..p.y..','..p.z))
                 end
             else
-            local melted_snow=p.kind=='replaceable' and p.material=='mcl_core:snow'
+            -- A replaceable plant or snow layer that vanished after the survey (melted,
+            -- popped off, eaten) is harmless where the plan clears that very node anyway.
+            local melted_snow=p.kind=='replaceable'
                 and entry.kind=='air' and clears[p.x..':'..p.y..':'..p.z]
             local grass_changed=p.kind=='natural' and entry.kind=='natural'
                 and p.material=='mcl_core:dirt_with_grass_snow' and entry.material=='mcl_core:dirt_with_grass'

@@ -149,18 +149,24 @@ function departures.new_resolver(ops)
         local ok, value = pcall(ops.access.is_protected, p, ops.owner)
         return not ok or value ~= false
     end
-    local env = {access = ops.access, surface = ops.surface, protected = protected}
+    local env = {access = ops.access, surface = ops.surface, protected = protected, load_area = ops.load_area}
     return function(terrain, descriptor, target)
         local d = descriptor.direction
-        local start
+        local start, notes = nil, {}
         for _, step in ipairs(departures.RETRY_STEPS) do
             local x, z = descriptor.anchor.x + d.x * step, descriptor.anchor.z + d.z * step
             if not inside_any(descriptor.rects or {}, x, z) then
-                start = ops.ground.clear(env, terrain, x, z)
+                local why
+                start, why = ops.ground.clear(env, terrain, x, z)
                 if start then break end
+                notes[#notes + 1] = "(" .. x .. "," .. z .. "): " .. tostring(why)
+            else
+                notes[#notes + 1] = "(" .. x .. "," .. z .. "): inside a building"
             end
         end
         if not start then
+            if ops.log then pcall(ops.log, "warning", "[roads] village " .. tostring(descriptor.village_id) .. " "
+                .. tostring(descriptor.exit_id) .. " start rejected " .. table.concat(notes, "; ")) end
             return err("blocked_departure", "no clear natural ground at the " .. descriptor.exit_id
                 .. " edge of village " .. tostring(descriptor.village_id), {position = copy(descriptor.anchor)})
         end

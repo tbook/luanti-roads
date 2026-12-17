@@ -241,7 +241,8 @@ do
         towns_present=function() return type(rawget(_G,"towns_api"))=="table" end})
     local departure_service,departure_error=outward.new({jobs=controller,towns=departure_adapter,store=store,now=now,after=ops.after,
         world_config=world_config,survey=survey,start_survey=ops.start_survey,
-        exit_endpoints=village_departures.new_resolver({access=access,surface=surface,ground=natural_ground,owner=outward.OWNER}),
+        exit_endpoints=village_departures.new_resolver({access=access,surface=surface,ground=natural_ground,owner=outward.OWNER,log=function(l,m) core.log(l,m) end,
+            load_area=function(a,b) return core.load_area(a,b) end}),
         new_planner=ops.new_planner,compose=ops.compose,start_build=ops.start_build,wrap_terrain=towns_adapter.wrap_terrain,
         save_interval=outward_ops.save_interval,growth=growth_service.hooks,log=outward_ops.log})
     if not departure_service then error("[roads] cannot initialize village departures: "..tostring(departure_error.reason)) end

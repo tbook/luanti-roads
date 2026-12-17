@@ -141,7 +141,9 @@ function auto.new(ops)
         record_side(id, letter, {outcome = tostring(summary.state),
             code = summary.error and summary.error.code and tostring(summary.error.code) or nil,
             reason = summary.error and short(summary.error.reason) or nil})
-        if summary.state ~= "built" then
+        if summary.state == "built" then
+            log("action", "[roads] village " .. id .. " departure " .. letter .. " built")
+        else
             log("warning", "[roads] village " .. id .. " departure " .. letter .. " " .. tostring(summary.state)
                 .. (summary.error and (": " .. tostring(summary.error.code) .. ": " .. tostring(summary.error.reason)) or ""))
         end
