@@ -252,3 +252,171 @@ test('an interrupted building departure still counts across a restart', function
     assert(served.E and served.E.status == 'uncertain')
     assert(assert(slots('v1:0,0,0')) == 1)
 end)
+
+------------------------------------------------------------- automatic step
+local auto_module = dofile('src/village_departures_auto.lua')
+local outward_fixture = dofile('tests/outward_fixture.lua')
+local function auto_for(w, options)
+    options = options or {}
+    local clock = {t = 100}
+    local proxy = setmetatable({}, {__index = function(_, name)
+        return function(_, ...)
+            if name == 'start' and options.on_start then options.on_start() end
+            return w.svc[name](w.svc, ...)
+        end
+    end})
+    local logs = {}
+    local a, e = auto_module.new({enabled = options.enabled ~= false, now = function() return clock.t end, storage = options.storage or w.h.storage,
+        serialize = outward_fixture.serialize, deserialize = outward_fixture.deserialize,
+        connected = function() return options.players or {'alice'} end,
+        sample = function() return options.position or {x = 5.4, y = 1, z = 3.2} end,
+        villages = options.villages or w.villages, service = proxy, slots = slots_of(w),
+        slot_busy = function() return w.h.jobs.active ~= nil end, departures = departures,
+        log = function(level, message) logs[#logs + 1] = level .. ': ' .. message end})
+    assert(a, e and e.reason)
+    local self = {auto = a, clock = clock, logs = logs}
+    function self.run(seconds)
+        for _ = 1, seconds do
+            clock.t = clock.t + 1
+            a:step()
+            w.h.run()
+        end
+    end
+    return self
+end
+local function doc_of(w) return outward_fixture.deserialize(w.h.storage.data['village_departures/v1']) end
+local function side_letters(w)
+    local letters = {}
+    for letter, side in pairs(doc_of(w).villages['v1:0,0,0'].sides) do letters[#letters + 1] = letter .. ':' .. tostring(side.outcome) end
+    table.sort(letters); return table.concat(letters, ',')
+end
+
+test('a nearby player starts both sides once; repeats and restarts add nothing', function()
+    local w = world(); local a = auto_for(w)
+    a.run(40)
+    local axis = departures.axis_for('v1:0,0,0')
+    local expected = axis == 'EW' and 'E:built,W:built' or 'N:built,S:built'
+    assert(side_letters(w) == expected, side_letters(w))
+    local served = assert(w.svc:served('village:v1:0,0,0'))
+    local n = 0; for _ in pairs(served) do n = n + 1 end
+    assert(n == 2)
+    w.h.builds = 0
+    a.run(700)                       -- repeated activation: settled, nothing new
+    assert(w.h.builds == 0)
+    -- Restart: new stores, new services, new automatic step over the saved document.
+    w.h.restart(); w.service()
+    local again = auto_for(w)
+    again.run(40)
+    assert(w.h.builds == 0 and side_letters(w) == expected)
+    -- Every started side left an adoptable verified seed.
+    for _, entry in pairs(served) do
+        local op = assert(w.h.outward:operation(entry.op_id))
+        assert(op.growth and op.growth.state == 'verified')
+    end
+end)
+
+test('exploration drives activation: far players, no players and disabled start nothing', function()
+    local w = world()
+    auto_for(w, {position = {x = 200, y = 1, z = 0}}).run(30)
+    auto_for(w, {players = {}}).run(30)
+    auto_for(w, {enabled = false}).run(30)
+    assert(w.h.builds == 0 and w.h.storage.data['village_departures/v1'] == nil)
+    auto_for(w, {position = {x = 40, y = 1, z = 0}}).run(30)   -- 40 nodes: inside 48
+    assert(w.h.builds >= 1)
+end)
+
+test('an incoming road on one side leaves a single departure on the opposite side', function()
+    local w = world(); add_claim(w, 12)   -- arrival on the east
+    local a = auto_for(w); a.run(60)
+    assert(side_letters(w) == 'W:built', side_letters(w))
+    local w2 = world()
+    assert(w2.h.growth_store:update(function(d)
+        d.claims['village:v1:0,0,0/arrival:0:1:-12'] = {kind = 'village_arrival', road_id = 'incoming', state = 'pending'}; return true
+    end))
+    auto_for(w2).run(60)
+    assert(side_letters(w2) == 'N:built', side_letters(w2))
+    -- Two incoming roads fill the village: no departure at all.
+    local w3 = world(); add_claim(w3, 12); add_claim(w3, -12)
+    auto_for(w3).run(60)
+    assert(w3.h.builds == 0 and w3.h.storage.data['village_departures/v1'] == nil)
+end)
+
+test('the attempt is saved before the service starts and a saved attempt is never repeated', function()
+    local w = world()
+    local seen
+    local a = auto_for(w, {on_start = function()
+        local saved = doc_of(w).villages['v1:0,0,0']
+        local count = 0; for _, side in pairs(saved.sides) do count = count + side.attempts end
+        seen = (seen or 0) + 1
+        assert(count == seen, 'attempt ' .. seen .. ' not saved before start; saved ' .. count)
+    end})
+    a.run(40)
+    assert(seen == 2)
+    -- A crash between the save and the start: the document has the attempt, no operation exists.
+    local crashed = world()
+    local saved_doc = {schema = 1, villages = {['v1:0,0,0'] = {axis = 'EW', sides = {E = {attempts = 1}, W = {attempts = 1}}}}}
+    crashed.h.storage.data['village_departures/v1'] = outward_fixture.serialize(saved_doc)
+    auto_for(crashed).run(40)
+    assert(crashed.h.builds == 0 and crashed.h.surveys == 0)
+    -- A save that fails starts nothing.
+    local failing = world()
+    failing.h.storage.fail_set = function(key) return key == 'village_departures/v1' end
+    auto_for(failing).run(40)
+    assert(failing.h.builds == 0 and failing.h.surveys == 0)
+end)
+
+test('a blocked departure is reported once with its reason and not retried', function()
+    local w = world()
+    local plan = departures.plan_sides(w.record, nil, {})
+    local first = plan.sides[1]
+    local start = departures.start_point(w.record, first)
+    local d = departures.DIRS[first]
+    for _, step in ipairs({0, 4, 8}) do w.h.set(start.x + d.x * step, 0, start.z + d.z * step, {name = 'mcl_core:water_source', param2 = 0}) end
+    local a = auto_for(w); a.run(40)
+    local saved = doc_of(w).villages['v1:0,0,0'].sides[first]
+    assert(saved.outcome == 'failed' and saved.code == 'blocked_departure' and saved.reason:find('edge of village'), tostring(saved.reason))
+    local surveys = w.h.surveys
+    a.run(900)
+    assert(w.h.surveys == surveys, 'a blocked side must not be retried')
+    local status = a.auto:status('v1:0,0,0')
+    assert(status.village.sides[first].code == 'blocked_departure' and status.used >= 0)
+    -- The other side still departed.
+    assert(side_letters(w):find(departures.OPPOSITE[first] .. ':built'))
+end)
+
+test('absent Living Villages and an unreadable document are quiet and non-destructive', function()
+    local w = world()
+    local none = village_adapter.new(function() return nil end)
+    auto_for(w, {villages = none}).run(40)
+    assert(w.h.builds == 0 and w.h.surveys == 0)
+    local broken = world()
+    broken.h.storage.data['village_departures/v1'] = 'garbage'
+    local a = auto_for(broken); a.run(40)
+    assert(a.auto:status().unreadable and broken.h.builds == 0)
+    assert(broken.h.storage.data['village_departures/v1'] == 'garbage')
+    local future = world()
+    future.h.storage.data['village_departures/v1'] = outward_fixture.serialize({schema = 2, villages = {}})
+    assert(auto_for(future).auto:status().unreadable)
+end)
+
+test('/roads_village shows every side, its outcome and blocked reasons', function()
+    local commands = dofile('src/commands.lua')
+    local w = world()
+    local first = departures.plan_sides(w.record, nil, {}).sides[1]
+    local start, d = departures.start_point(w.record, first), departures.DIRS[first]
+    for _, step in ipairs({0, 4, 8}) do w.h.set(start.x + d.x * step, 0, start.z + d.z * step, {name = 'mcl_core:water_source', param2 = 0}) end
+    local a = auto_for(w); a.run(40)
+    local registered = {}
+    local engine = {register_chatcommand = function(name, def) registered[name] = def end, get_player_by_name = function() end}
+    assert(commands.register(engine, w.h.jobs, surface, function() return {} end, nil, nil, nil, {auto = a.auto}))
+    local def = assert(registered.roads_village)
+    assert(def.privs.server and def.description:find('roads_village_departures', 1, true))
+    local ok, text = def.func('admin', '')
+    assert(ok and text:find('enabled', 1, true) and text:find('blocked_departure', 1, true) and text:find('built', 1, true), text)
+    ok, text = def.func('admin', 'status v1:0,0,0')
+    assert(ok and text:find('Roads using this village: 1 of 2', 1, true) and text:find('edge of village', 1, true), text)
+    ok, text = def.func('admin', 'status nowhere')
+    assert(ok and text:find('no departure has been started', 1, true))
+    assert(not def.func('admin', 'bogus'))
+    assert(not commands.register(engine, w.h.jobs, surface, function() return {} end, nil, nil, nil, {}))
+end)

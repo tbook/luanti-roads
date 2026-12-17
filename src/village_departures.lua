@@ -110,6 +110,7 @@ end
 -- `served` map from outward:served, uncertain ones included because they may have
 -- written) plus incoming destination claims that are not released.
 local LIVE = {pending = true, held = true, uncertain = true}
+departures.LIVE = LIVE
 function departures.slots_used(served, claims)
     local used = 0
     for _ in pairs(served or {}) do used = used + 1 end

@@ -398,6 +398,39 @@ function commands.growth_inspect(r)
     return table.concat(lines," ")
 end
 
+-- Presentation of the village departure state (src/village_departures_auto.lua status).
+local function side_text(letter,side)
+    local text=letter..": "
+    if side.attempts==0 then return text.."not started" end
+    if side.outcome=="built" then return text.."built ("..tostring(side.op_id)..")" end
+    if side.outcome then
+        return text..side.outcome..(side.code and (" ("..side.code..")") or "")..(side.reason and (" - "..side.reason) or "")
+    end
+    return text..(side.live or "started")..(side.op_id and (" ("..side.op_id..")") or "")
+end
+local function village_text(id,v)
+    local parts={}
+    for _,letter in ipairs({"N","E","S","W"}) do
+        if v.sides[letter] then parts[#parts+1]=side_text(letter,v.sides[letter]) end
+    end
+    return "Village "..tostring(id)..(v.axis and (" axis "..v.axis) or "")..": "..(#parts>0 and table.concat(parts,"; ") or "no side started").."."
+end
+function commands.village_summary(s)
+    if type(s)~="table" then return "Village departures are not available." end
+    local state=s.unreadable and ("DISABLED, stored state unreadable: "..tostring(s.unreadable))
+        or (s.setting and "enabled" or "disabled by the roads_village_departures setting")
+    local lines={string.format("Village departures: %s. %d village(s) recorded, %d queued.",state,s.villages or 0,s.queued or 0)}
+    if s.current then lines[#lines+1]="In progress: village "..tostring(s.current.id).." side "..tostring(s.current.letter).."." end
+    if s.last_error then lines[#lines+1]="Last problem: "..tostring(s.last_error.code)..": "..tostring(s.last_error.reason).."." end
+    if s.id then
+        if s.village then lines[#lines+1]=village_text(s.id,s.village)
+        else lines[#lines+1]="Village "..s.id..": no departure has been started." end
+        if s.used then lines[#lines+1]="Roads using this village: "..s.used.." of 2 (incoming arrivals count)." end
+    end
+    for _,e in ipairs(s.list or {}) do lines[#lines+1]=village_text(e.id,e.village) end
+    return table.concat(lines," ")
+end
+
 -- Presentation of the automatic outward-start state (src/outward_auto.lua status).
 function commands.auto_summary(s)
     if type(s)~="table" then return "Automatic outward roads are not available." end
@@ -445,7 +478,7 @@ end
 -- outward (optional) = {service, towns, policy, seed=function() -> string, auto=automatic starts (optional)};
 -- without it /roads_outward is not registered and status/cancel stay manual.
 -- growth (optional) = {service}; without it /roads_grow is not registered.
-function commands.register(engine,controller,surface,world_config,preview_renderer,outward,growth)
+function commands.register(engine,controller,surface,world_config,preview_renderer,outward,growth,village)
     if type(engine)~="table" or type(engine.register_chatcommand)~="function"
         or type(controller)~="table" or type(surface)~="table"
         or type(surface.player_feet)~="function" or type(world_config)~="function" then
@@ -458,6 +491,9 @@ function commands.register(engine,controller,surface,world_config,preview_render
     end
     if growth~=nil and (type(growth)~="table" or type(growth.service)~="table") then
         return nil,"growth command dependencies are incomplete"
+    end
+    if village~=nil and (type(village)~="table" or type(village.auto)~="table") then
+        return nil,"village departure command dependencies are incomplete"
     end
     -- Settlement each player last requested, so /roads_status can report it after the run ends (memory only).
     local last_outward={}
@@ -872,6 +908,17 @@ function commands.register(engine,controller,surface,world_config,preview_render
                 local report,err=service:inspect(id,name)
                 if not report then return false,failure(err) end
                 return true,commands.growth_inspect(report)
+            end})
+    end
+    if village then
+        engine.register_chatcommand("roads_village",{params="[status [village-id]]",
+            description="Show village departures: the two roads that may leave each completed Living Villages village, one per side, and why any side is blocked. Departures start automatically when a player explores near a village unless the roads_village_departures setting is false.",
+            privs={server=true},
+            func=function(name,param)
+                local action,id=tostring(param or ""):match("^%s*(%S*)%s*(%S*)%s*$")
+                if action=="" then action="status" end
+                if action~="status" then return false,"invalid_request: usage /roads_village [status [village-id]]" end
+                return true,commands.village_summary(village.auto:status(id~="" and id or nil))
             end})
     end
     register("roads_build","Build your planned road",function(name)

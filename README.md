@@ -56,6 +56,18 @@ terrain, protection and pre-write checks; village discovery is not a global
 reservation of every building. Bell-published villages can still have buildings
 whose placement never completes.
 
+### Village departures (enabled by default)
+
+Setting `roads_village_departures` (boolean, default `true`) lets a completed Living
+Villages village originate roads when a player explores within 48 nodes of its bell:
+two roads leave in opposite directions along one axis, and a road arriving from
+another settlement counts as one of the two. They are ordinary outward roads that growth
+extends. A side with no clear natural ground at the village edge is reported as
+`blocked_departure` and not forced. Existing villages are backfilled when a player
+first nears them. `/roads_village [status [village-id]]` shows each side. With the
+setting off, nothing departs and incoming roads are not capped. See
+`docs/road_growth_design.md` (#113).
+
 ### Automatic outward roads for new towns (disabled by default)
 
 Setting `roads_outward_automatic` (boolean, default `false`) lets Roads detect a
