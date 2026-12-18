@@ -197,3 +197,23 @@ do
     assert(not ok and err.code=='seam_changed')
 end
 print('ok - seam request overlays an exact shaped surface')
+
+do
+    local function attach(a,connector)
+        return seam.check_goal_attachment({goal_attachment=a,provenance={goal={connector=connector}}})
+    end
+    local ok,err,set=attach({version=1,kind='bridge',headings={2}})
+    assert(ok and err==nil and set[2] and not set[0])
+    assert(select(3,attach(nil))==nil)
+    for _,bad in ipairs({{version=1,kind='bridge',headings={0,2}},{version=1,kind='bridge',headings={1}},
+        {version=1,kind='bridge',headings={}},{version=2,kind='bridge',headings={0}},
+        {version=1,headings={0}},{version=1,kind='bridge',headings={8}}}) do
+        ok,err=attach(bad); assert(not ok and err.code=='seam_changed')
+    end
+    -- With a connector the existing published-exit rule still applies (compose rejects it for bridges).
+    ok,err=attach({version=1,kind='bridge',headings={0}},{origin='published_exit'}); assert(ok)
+    ok,err=attach({version=1,kind='bridge',headings={0}},{origin='other'}); assert(not ok)
+    -- Village attachments are unchanged.
+    ok,_,set=attach({version=1,kind='village',headings={0,1,2}}); assert(ok and set[1])
+end
+print('ok - bridge goal attachment')

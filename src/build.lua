@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Load existing mapblocks in small batches, then validate and write without yielding.
 local build={}
-local seam,raster,dock_geometry
+local seam,raster,dock_geometry,bridge_geometry
 -- Two-node plants cleared as a pair. Keys are canonical materials (surface.lua).
 local TALL_TOP={['mcl_flowers:double_fern']='mcl_flowers:double_fern_top',
     ['mcl_flowers:double_grass']='mcl_flowers:double_grass_top'}
@@ -39,6 +39,7 @@ function build.clear_trunks(plan,ops)
 end
 function build.set_seam_dependencies(s,r) seam,raster=s,r end
 function build.set_dock_dependency(d) dock_geometry=d end
+function build.set_bridge_dependency(b) bridge_geometry=b end
 local function fail(code,reason) return {code=code,reason=reason} end
 local function diagnostic_value(value)
     if value==nil then return 'unknown' end
@@ -116,6 +117,9 @@ function build.new(plan,ops,done)
             return nil,fail('build_failed','invalid road shape or write')
         end
     end
+    if plan.version~=5 and (plan.bridge~=nil or (type(plan.request)=='table' and plan.request.bridge~=nil)) then
+        return nil,fail('build_failed','bridge requires version 5')
+    end
     local terminal=plan.version==4
     local direct=terminal and type(plan.dock)=='table' and type(plan.dock.geometry)=='table' and plan.dock.geometry.version==2
     local dock_evidence,dock_exact
@@ -134,16 +138,39 @@ function build.new(plan,ops,done)
     elseif plan.dock~=nil or (plan.request and plan.request.terminal_dock~=nil) then
         return nil,fail('build_failed','terminal dock requires version 4')
     end
+    -- Version 5 is a bridge: a growing, non-terminal road plan with deck writes.
+    local bridge=plan.version==5
+    local bridge_direct=false
+    local bridge_evidence
+    local bridge_exact={}
+    if bridge then
+        local g=type(plan.bridge)=='table' and plan.bridge.geometry
+        if not bridge_geometry or type(bridge_geometry.evidence)~='function'
+            or type(bridge_geometry.direct_join)~='function' or type(ops)~='table'
+            or type(ops.classify)~='function' or type(plan.request)~='table' or type(g)~='table'
+            or not equal(g,plan.request.bridge) or plan.dock~=nil or plan.request.terminal_dock~=nil then
+            return nil,fail('build_failed','invalid bridge dependencies or geometry')
+        end
+        local why
+        bridge_evidence,why=bridge_geometry.evidence(g,plan.survey_bounds,ops.classify)
+        if not bridge_evidence then return nil,fail('build_failed','invalid bridge evidence: '..tostring(why)) end
+        bridge_direct=g.kind=='direct'
+        for _,p in ipairs(bridge_evidence.expectations) do bridge_exact[p.x..':'..p.y..':'..p.z]=true end
+    elseif plan.bridge~=nil or (plan.request and plan.request.bridge~=nil) then
+        return nil,fail('build_failed','bridge requires version 5')
+    end
+    local approach_direct=direct or bridge_direct
     local e=plan.endpoints or {}
     local provenance=plan.request and plan.request.provenance or {}
     local has_connector=(e.start and e.start.connector) or (e.goal and e.goal.connector)
-    if (plan.version~=1 and plan.version~=2 and plan.version~=3 and plan.version~=4)
+    if (plan.version~=1 and plan.version~=2 and plan.version~=3 and plan.version~=4 and plan.version~=5)
         or (plan.version==1 and (plan.connector_version~=nil or has_connector))
         or (plan.version==2 and (plan.connector_version~=1 or not has_connector))
         or (plan.version==3 and (plan.seam_version~=1 or (e.start and e.start.connector)
             or plan.connector_version~=((e.goal and e.goal.connector) and 1 or nil)))
         or (plan.version==4 and (plan.seam_version~=1 or has_connector or plan.connector_version~=nil))
-        or (plan.version~=3 and plan.version~=4 and plan.seam_version~=nil)
+        or (plan.version==5 and (plan.seam_version~=1 or has_connector or plan.connector_version~=nil))
+        or (plan.version~=3 and plan.version~=4 and plan.version~=5 and plan.seam_version~=nil)
         or plan.connector or plan.connectors or e.connector or e.connectors
         or provenance.connector or provenance.connectors
         or (e.start and e.start.connectors) or (e.goal and e.goal.connectors)
@@ -171,7 +198,7 @@ function build.new(plan,ops,done)
             end
         end
     end
-    if plan.version==3 or terminal then
+    if plan.version==3 or terminal or bridge then
         local request=plan.request
         local patch=request and request.start_seam
         local ok=seam and raster and seam.validate(raster,patch)
@@ -182,8 +209,8 @@ function build.new(plan,ops,done)
             or e.start.origin~='growth_seam' or not equal(e,request.provenance)
             or request.start_heading~=patch.heading or not equal(request.start,patch.endpoint)
             or type(plan.parameters)~='table' or plan.parameters.road_material~='mcl_core:cobble'
-            or not dense_array(plan.centerline,1024) or #plan.centerline<(direct and 1 or 2)
-            or (direct and #plan.centerline~=1)
+            or not dense_array(plan.centerline,1024) or #plan.centerline<(approach_direct and 1 or 2)
+            or (approach_direct and #plan.centerline~=1)
             or not dense_array(plan.headings,1023) or #plan.headings~=#plan.centerline-1
             or not dense_array(plan.expectations,50000) or not dense_array(plan.writes,10000)
             or not equal(plan.centerline[1],request.start) or not equal(plan.centerline[#plan.centerline],request.goal) then
@@ -198,7 +225,8 @@ function build.new(plan,ops,done)
         end
         for _,p in ipairs(plan.writes) do
             if not valid_position(p) or written[key(p)] or not observed[key(p)]
-                or (p.kind~='road' and p.kind~='air' and p.kind~='fill' and not (terminal and p.kind=='dock'))
+                or (p.kind~='road' and p.kind~='air' and p.kind~='fill' and not (terminal and p.kind=='dock')
+                    and not (bridge and p.kind=='deck'))
                 or (p.kind=='fill' and (type(p.material)~='string' or p.material=='')) then
                 return nil,fail('build_failed','invalid or uninspected growth write')
             end
@@ -224,6 +252,41 @@ function build.new(plan,ops,done)
                 if not w or w.kind~='dock' or w.material~='mcl_core:wood' or w.name~=nil or w.param2~=nil then
                     return nil,fail('build_failed','missing or invalid dock deck write')
                 end
+            end
+        end
+        local bridge_columns,bridge_caps={},{}
+        local bridge_g,bridge_far
+        if bridge then
+            bridge_g=plan.bridge.geometry
+            local a=request.goal_attachment
+            local attached=type(a)=='table' and a.kind=='bridge' and a.version==1
+                and type(a.headings)=='table' and #a.headings==1 and a.headings[1]==bridge_g.heading
+            if not equal(request.goal,bridge_g.landing)
+                or (bridge_direct and (request.goal_attachment~=nil or not bridge_geometry.direct_join(bridge_g,patch)))
+                or (not bridge_direct and (not attached or plan.headings[#plan.headings]~=bridge_g.heading)) then
+                return nil,fail('build_failed','invalid bridge approach heading or landing')
+            end
+            for _,p in ipairs(bridge_evidence.expectations) do
+                local q=exact[key(p)]
+                if not q or not equal(q,p) then return nil,fail('build_failed','missing exact bridge evidence') end
+                exact[key(p)]=nil
+            end
+            for _,p in ipairs(bridge_evidence.deck) do
+                local k=key(p); deck[k]=true; bridge_columns[p.x..':'..p.z]=true
+                local w=written[k]
+                if not w or w.kind~='deck' or w.material~=bridge_g.material or w.name~=nil or w.param2~=nil then
+                    return nil,fail('build_failed','missing or invalid bridge deck write')
+                end
+            end
+            -- The far edge is the one lattice edge [P, P+4], recorded beside the approach.
+            bridge_far=plan.bridge.far
+            local P,P4=bridge_evidence.far[1],bridge_evidence.far[2]
+            if type(bridge_far)~='table' or not dense_array(bridge_far.centerline,2) or #bridge_far.centerline~=2
+                or not dense_array(bridge_far.headings,1) or #bridge_far.headings~=1
+                or bridge_far.headings[1]~=bridge_g.heading or not equal(bridge_far.centerline[1],P)
+                or not valid_position(bridge_far.centerline[2]) or bridge_far.centerline[2].x~=P4.x
+                or bridge_far.centerline[2].z~=P4.z then
+                return nil,fail('build_failed','invalid bridge far edge')
             end
         end
         for _,p in ipairs(patch.preserved) do
@@ -299,6 +362,42 @@ function build.new(plan,ops,done)
                 return nil,fail('build_failed','arrival transition conflicts with the road')
             end
             route_surfaces[k]=route_surfaces[k] or {x=p.x,y=p.y,z=p.z}
+        end
+        if bridge then
+            local dir,far_row=bridge_g.direction,bridge_g.length+2
+            local function at(row,side)
+                return (bridge_g.landing.x+dir.x*row-dir.z*side)..':'..(bridge_g.landing.z+dir.z*row+dir.x*side)
+            end
+            local edge=raster.segment(bridge_far.centerline[1],bridge_far.centerline[2])
+            if not edge or edge.grade>0.25 then return nil,fail('build_failed','invalid bridge far edge geometry') end
+            for _,p in ipairs(edge.columns) do
+                local k=p.x..':'..p.z
+                if route_surfaces[k] then return nil,fail('build_failed','bridge far edge overlaps approach') end
+                route_surfaces[k]=p
+            end
+            local roads={}
+            for k,q in pairs(route_surfaces) do roads[k]=q end
+            for _,p in ipairs(patch.surfaces) do roads[p.x..':'..p.z]=roads[p.x..':'..p.z] or p end
+            for side=-1,1 do
+                for _,row in ipairs({1,far_row}) do
+                    local k=at(row,side)
+                    bridge_caps[k]=true
+                    if not roads[k] or roads[k].y~=bridge_g.deck_y then
+                        return nil,fail('build_failed','bridge cap is missing or not at deck height')
+                    end
+                end
+            end
+            for _,p in ipairs(bridge_evidence.deck) do
+                if roads[p.x..':'..p.z] then return nil,fail('build_failed','bridge deck overlaps road') end
+            end
+            for _,p in ipairs(bridge_evidence.deck) do
+                for _,d in ipairs({{1,0},{-1,0},{0,1},{0,-1}}) do
+                    local k=(p.x+d[1])..':'..(p.z+d[2])
+                    if roads[k] and not bridge_caps[k] then
+                        return nil,fail('build_failed','bridge deck touches road beyond its caps')
+                    end
+                end
+            end
         end
         if terminal then
             local landing={}
@@ -376,6 +475,17 @@ function build.new(plan,ops,done)
             end
             if not supported then return nil,fail('build_failed','missing natural fill support') end
         end
+        if bridge then
+            for _,p in ipairs(bridge_evidence.deck) do
+                for y=p.y+1,p.y+3 do
+                    local entry,w=state(p,y)
+                    if not entry or not ((entry.kind=='air' and not w)
+                        or (entry.kind=='replaceable' and w and w.kind=='air')) then
+                        return nil,fail('build_failed','missing bridge headroom expectation or required write')
+                    end
+                end
+            end
+        end
         for _,p in ipairs(plan.writes) do
             local surface=route_surfaces[p.x..':'..p.z]
             local entry=observed[key(p)]
@@ -384,12 +494,18 @@ function build.new(plan,ops,done)
             local fern_top=surface and p.y==surface.y+4 and bottom
                 and bottom.kind=='replaceable' and TALL_TOP[bottom.material]
                 and entry.kind=='replaceable' and entry.material==TALL_TOP[bottom.material]
-            local deck_write=terminal and p.kind=='dock' and deck[key(p)]
-            if (not surface and not deck_write) or (surface and p.y<surface.y-1) or (surface and p.y>surface.y+3 and not fern_top)
+            local deck_write=(terminal and p.kind=='dock' or bridge and p.kind=='deck') and deck[key(p)]
+            local deck_clear=bridge and p.kind=='air' and bridge_columns[p.x..':'..p.z]
+                and p.y>bridge_g.deck_y and p.y<=bridge_g.deck_y+3 and entry.kind=='replaceable'
+            if bridge and p.kind=='road' and bridge_caps[p.x..':'..p.z]
+                and (p.name~=nil and p.name~='mcl_core:cobble' or (p.param2 or 0)~=0) then
+                return nil,fail('build_failed','bridge cap must be a full cobble block')
+            end
+            if (not surface and not deck_write and not deck_clear) or (surface and p.y<surface.y-1) or (surface and p.y>surface.y+3 and not fern_top)
                 or (surface and p.y==surface.y and p.kind~='road' and not deck_write)
                 or (surface and p.y<surface.y and p.kind~='fill')
                 or (surface and p.y>surface.y and p.kind~='air')
-                or (p.kind=='dock' and not deck_write)
+                or ((p.kind=='dock' or p.kind=='deck') and not deck_write)
                 or (transition_columns[p.x..':'..p.z] and (p.name~=nil or p.param2~=nil))
                 or observed[key(p)].protected~=false
                 or (not deck_write and entry.kind~='natural' and entry.kind~='air' and entry.kind~='replaceable') then
@@ -490,11 +606,11 @@ function build.new(plan,ops,done)
                 return finish(type(why)=='table' and why or fail('build_failed','construction guard rejected the plan'))
             end
         end
-        if terminal then
+        if terminal or bridge then
             if type(ops.access.get_natural_light)~='function' then
                 return finish(fail('build_failed','dock daylight check unavailable'))
             end
-            for _,p in ipairs(dock_evidence.light_checks) do
+            for _,p in ipairs((dock_evidence or bridge_evidence).light_checks) do
                 if ops.access.get_natural_light(p,0.5)~=15 then
                     return finish(fail('stale_plan','dock daylight changed or is unknown'))
                 end
@@ -506,22 +622,22 @@ function build.new(plan,ops,done)
         for _,p in ipairs(plan.writes) do
             if p.kind=='air' then clears[p.x..':'..p.y..':'..p.z]=true end
         end
-        local seam_index=(plan.version==3 or terminal) and seam.preserved_index(plan.request.start_seam.preserved) or nil
+        local seam_index=(plan.version==3 or terminal or bridge) and seam.preserved_index(plan.request.start_seam.preserved) or nil
         for _,p in ipairs(plan.expectations) do
             local node=ops.access.get_node(p)
             local meta=node and ops.access.has_metadata(p)
             local entry=ops.classify(node,meta)
             local timer=ops.has_timer(p)
-            if timer or (terminal and timer~=false) or (plan.version==3 and p.name~=nil and timer~=false) then
+            if timer or ((terminal or bridge) and timer~=false) or (plan.version==3 and p.name~=nil and timer~=false) then
                 return finish(fail(plan.version==3 and p.name~=nil and 'seam_changed' or 'stale_plan',
                     'a node timer is active or unknown in the construction footprint'))
             end
             local protected=ops.access.is_protected(p,plan.owner)
             if p.name ~= nil then
-                local is_dock=terminal and dock_exact[p.x..':'..p.y..':'..p.z]
+                local is_dock=(terminal and dock_exact or bridge and bridge_exact or {})[p.x..':'..p.y..':'..p.z]
                 local same_name=node and (node.name==p.name
                     or (not is_dock and seam~=nil and seam.canonical(node.name)==seam.canonical(p.name)))
-                if (plan.version~=2 and plan.version~=3 and not terminal) or not node
+                if (plan.version~=2 and plan.version~=3 and not terminal and not bridge) or not node
                     or (not (same_name and node.param2==p.param2)
                         and not (seam_index and seam_index[p.x..':'..p.y..':'..p.z]
                             and seam.matches_node(p,node,seam_index))) or meta~=p.has_metadata
