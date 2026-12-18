@@ -395,7 +395,9 @@ local function inspect_exit(read,desc,classify,access)
         for off=min,max do
             local p={x=x+lateral.x*off,y=entry.y,z=z+lateral.z*off}
             local node,why=read(p); if not node then return nil,why,p end
-            if node.name~=entry.name or node.param2~=entry.param2 then
+            -- A road exit is our own road, so any road full family may stand in its cobble profile.
+            local same=node.name==entry.name or desc.kind=='road' and materials.is_road_full(node.name) and materials.is_road_full(entry.name)
+            if not same or node.param2~=entry.param2 then
                 return nil,'published exit node changed',node
             end
             local ok,err,where=check_node(read,node,classify,access,retain)
@@ -619,7 +621,7 @@ function connectors.verify_arrival(plan,env)
     local function road_node(x,y,z)
         local node,why=read({x=x,y=y,z=z})
         if not node then return nil,why end
-        if not materials.is_default_full(node.name) or node.param2~=0 or node.has_metadata then return nil,'the walking surface is not a plain road block' end
+        if not materials.is_road_full(node.name) or node.param2~=0 or node.has_metadata then return nil,'the walking surface is not a plain road block' end
         for dy=1,3 do
             local air,why2=read({x=x,y=y+dy,z=z})
             if not air then return nil,why2 end

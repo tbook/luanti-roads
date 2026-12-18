@@ -45,6 +45,8 @@ local growth_registration = load('growth_registration')
 local access = surface.engine_access(core)
 local SID, EXIT = 'trial:0:0', '+x:200:0'
 local COBBLE, DIRT = 'mcl_core:cobble', 'mcl_core:dirt'
+-- Full road blocks: cobble, or a worn family (road_materials WEAR).
+local FULL_ROAD = {['mcl_core:cobble']=true, ['mcl_core:mossycobble']=true, ['mcl_core:andesite_smooth']=true, ['mcl_core:stonebrick']=true}
 local ORIGIN_X, CYCLE = 248, layout.CYCLE_LENGTH   -- seed endpoint x; nodes per continuation cycle
 local TOWNS = layout.towns(ORIGIN_X)
 local STEER = TOWNS.steer.exits[1]               -- the exit the road finally attaches to
@@ -98,7 +100,7 @@ local function walk_world(sx, sz, box)
             local n = core.get_node({x = x, y = y, z = z})
             if n.name ~= 'air' then
                 local height = n.name == 'mcl_stairs:slab_cobble' and y
-                    or (n.name == 'mcl_core:cobble' or n.name == 'mcl_stairs:stair_cobble') and y + 0.5
+                    or (FULL_ROAD[n.name] or n.name == 'mcl_stairs:stair_cobble') and y + 0.5
                 if not height then return nil end
                 for dy = 1, 3 do
                     if core.get_node({x = x, y = y + dy, z = z}).name ~= 'air' then return nil end

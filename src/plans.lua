@@ -311,6 +311,8 @@ function plans.compose(terrain, route, config)
     -- layout failure means all full.
     local shaped = {}
     local locked, fixed = {}, {}
+    -- Connector transition surfaces stay cobble: the attachment's recorded nodes expect cobble.
+    local plain = {}
     if terminal then
         for i=1,3 do local p=dock_evidence.deck[i]; locked[key(p.x,p.z)]=true end
     end
@@ -333,7 +335,7 @@ function plans.compose(terrain, route, config)
     if shaping then
         for _,endpoint in ipairs({pa,pb}) do
             if endpoint.connector then
-                for _,p in ipairs(endpoint.connector.transition.surfaces) do locked[key(p.x,p.z)] = true end
+                for _,p in ipairs(endpoint.connector.transition.surfaces) do locked[key(p.x,p.z)] = true; plain[key(p.x,p.z)] = true end
             end
         end
         local input = {}
@@ -357,7 +359,9 @@ function plans.compose(terrain, route, config)
         end
         if ok and type(layout) == 'table' then
             for _,q in ipairs(layout) do
-                if not materials.is_road_full(q.name) then shaped[key(q.x,q.z)] = {name=q.name, param2=q.param2} end
+                local name = q.name
+                if plain[key(q.x,q.z)] and materials.kind_of(name) == 'full' then name = materials.default.full end
+                if not materials.is_road_full(name) or name ~= materials.default.full then shaped[key(q.x,q.z)] = {name=name, param2=q.param2} end
             end
         end
     end
