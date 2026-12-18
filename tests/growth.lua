@@ -422,7 +422,7 @@ test('the nominal goal retains its full attempt search budget', function()
         end}
     end
     assert(h.run_cycle(road_id))
-    assert(allowance == 19000 and h.road(road_id).endpoint.z == 0)
+    assert(allowance == 15000 and h.road(road_id).endpoint.z == 0)
     assert(h.road(road_id).attempts[1].expansions >= 15000)
 end)
 

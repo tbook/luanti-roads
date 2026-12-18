@@ -17,7 +17,9 @@ local DEST_EXPANSIONS = 50000     -- per destination attempt
 local RESERVED_EXPANSIONS = 50000 -- never spent by destination attempts
 local DOCK_EXPANSIONS = 12000
 local DOCK_PER_CANDIDATE = 4000
-local LAND_FALLBACK_EXPANSIONS = RESERVED_EXPANSIONS - DOCK_EXPANSIONS
+local BRIDGE_EXPANSIONS = 8000    -- two candidates of 4000 each, taken from the land fallback
+local BRIDGE_PER_CANDIDATE = 4000
+local LAND_FALLBACK_EXPANSIONS = RESERVED_EXPANSIONS - DOCK_EXPANSIONS - BRIDGE_EXPANSIONS
 local MAX_ATTEMPTS = 4            -- 2 destination + 2 fallback
 local MAX_REJECTED = 8            -- rejected destinations kept in an attempt summary
 local MAX_CENTERLINE = 1024
@@ -148,7 +150,8 @@ function growth.new(ops)
             local entry = store:entry(id)
             local record, why = store:load_record(id)
             if not entry or not record then return nil, why or error_result("road_index_corrupt", "entry " .. id .. " vanished") end
-            local list, merr = columns_of(record.centerline, record.footprint and record.footprint.extra, record.dock and record.dock.version == 2)
+            local list, merr = columns_of(record.centerline, record.footprint and record.footprint.extra,
+                (record.dock and record.dock.version == 2) or (record.bridge and record.bridge.kind == "direct"))
             if not list then return nil, merr end
             local summary, serr = footprint_summary(list)
             if not summary then return nil, serr end
@@ -217,7 +220,9 @@ function growth.new(ops)
     -- Source surfaces exactly as seam.derive expects them: the swept raster of
     -- the whole plan plus connector transition surfaces.
     local function source_surfaces(plan)
-        local list, map = columns_of(plan.centerline, nil, plan.version == 4 and plan.dock and plan.dock.geometry.version == 2)
+        local list, map = columns_of(plan.centerline, nil, (plan.version == 4 and plan.dock and plan.dock.geometry.version == 2)
+            or (plan.version == 5 and type(plan.bridge) == "table" and type(plan.bridge.geometry) == "table"
+                and plan.bridge.geometry.kind == "direct"))
         if not list then return nil, map end
         local extra = {}
         for _, endpoint in pairs(plan.endpoints or {}) do
@@ -261,6 +266,32 @@ function growth.new(ops)
                         map[key] = p.y; list[#list + 1] = p; extra[#extra + 1] = p
                         if #list > MAX_COLUMNS then return nil, error_result("storage_budget", "dock footprint exceeds limit") end
                     end
+                end
+            end
+        end
+        if plan.version == 5 then
+            -- The deck and the far edge are footprint extras, never centerline.
+            local b = type(plan.bridge) == "table" and plan.bridge or {}
+            local g, far = b.geometry, b.far
+            local fp = ops.bridge_geometry and type(g) == "table" and ops.bridge_geometry.footprints(g)
+            if not fp or type(far) ~= "table" or type(far.centerline) ~= "table" or #far.centerline ~= 2
+                or not point(far.centerline[1]) or not point(far.centerline[2]) then
+                return nil, error_result("invalid_geometry", "invalid bridge geometry")
+            end
+            local edge = raster.segment(far.centerline[1], far.centerline[2])
+            if not edge then return nil, error_result("invalid_geometry", "bridge far edge cannot be rasterized") end
+            local added = {}
+            for _, p in ipairs(fp.deck) do added[#added + 1] = p end
+            for _, p in ipairs(edge.columns) do added[#added + 1] = p end
+            for _, p in ipairs(added) do
+                if not point(p) then return nil, error_result("invalid_geometry", "bridge column is invalid") end
+                local key = key2(p)
+                if map[key] ~= nil and map[key] ~= p.y then
+                    return nil, error_result("invalid_geometry", "bridge conflicts with approach height", {position = p})
+                end
+                if map[key] == nil then
+                    map[key] = p.y; list[#list + 1] = {x = p.x, y = p.y, z = p.z}; extra[#extra + 1] = {x = p.x, y = p.y, z = p.z}
+                    if #list > MAX_COLUMNS then return nil, error_result("storage_budget", "bridge footprint exceeds limit") end
                 end
             end
         end
@@ -348,6 +379,54 @@ function growth.new(ops)
             return a.z < b.z
         end)
         return result
+    end
+
+    -- Bounded post-build check of a bridge: every deck plank and its three
+    -- headroom nodes (at most 48 + 144), each observed before the writes. The
+    -- far edge and the next seam are verified separately through the seam.
+    local function bridge_verification(plan, snapshot)
+        local g = plan.bridge.geometry
+        local fp = ops.bridge_geometry.footprints(g)
+        if not fp then return nil, error_result("invalid_geometry", "invalid bridge geometry") end
+        local observed = {}
+        local function key(p) return p.x .. ":" .. p.y .. ":" .. p.z end
+        for _, p in ipairs(snapshot) do observed[key(p)] = true end
+        local deck, nodes = {}, {}
+        local function add(p, name)
+            if not observed[key(p)] then return false end
+            nodes[#nodes + 1] = {x = p.x, y = p.y, z = p.z, name = name, param2 = 0, has_metadata = false, protected = false}
+            return true
+        end
+        for _, p in ipairs(fp.deck) do
+            deck[key(p)] = true
+            if not add(p, g.material) then
+                return nil, error_result("invalid_geometry", "missing bridge deck observation", {position = p})
+            end
+            for dy = 1, 3 do
+                local q = {x = p.x, y = p.y + dy, z = p.z}
+                if not add(q, "air") then
+                    return nil, error_result("invalid_geometry", "missing bridge headroom observation", {position = q})
+                end
+            end
+        end
+        local written = {}
+        for _, w in ipairs(plan.writes) do
+            if w.kind == "deck" then
+                if not deck[key(w)] or w.material ~= g.material then
+                    return nil, error_result("invalid_geometry", "bridge write is not on the deck", {position = w})
+                end
+                written[key(w)] = true
+            end
+        end
+        for id in pairs(deck) do
+            if not written[id] then return nil, error_result("invalid_geometry", "bridge deck write is missing") end
+        end
+        table.sort(nodes, function(a, b)
+            if a.x ~= b.x then return a.x < b.x end
+            if a.y ~= b.y then return a.y < b.y end
+            return a.z < b.z
+        end)
+        return nodes
     end
 
     local function verify_terminal(nodes, owner)
@@ -577,7 +656,8 @@ function growth.new(ops)
     local function summarize(road_id, road)
         local act = self.active and self.active.road_id == road_id and self.active or nil
         local latest = road.attempts and road.attempts[#road.attempts] or nil
-        local view = act and {scan = act.scan, candidates = act.candidates, rejected = act.rejected, dock = act.dock} or latest or {}
+        local view = act and {scan = act.scan, candidates = act.candidates, rejected = act.rejected, dock = act.dock,
+            bridge = act.bridge} or latest or {}
         local timings
         if act then
             timings = copy(act.timings)
@@ -590,11 +670,13 @@ function growth.new(ops)
             retired = copy(road.retired), attempts = trimmed(road), next_seq = road.next_seq,
             stage = act and act.stage or nil, timings = timings, active = act ~= nil, explanation = CONSERVATIVE[road.state],
             scan = copy(view.scan), candidates = copy(view.candidates), rejected = copy(view.rejected), dock = copy(view.dock),
+            bridge = copy(view.bridge),
             result = latest and latest.result or nil, connected = copy(road.connected), completion = copy(road.completion),
             budgets = {chunks = MAX_CHUNKS, expansions = MAX_EXPANSIONS, destination_chunks = DEST_CHUNKS,
                 reserved_chunks = MAX_CHUNKS - DEST_CHUNKS, destination_expansions = DEST_EXPANSIONS,
                 reserved_expansions = RESERVED_EXPANSIONS, attempts = MAX_ATTEMPTS,
                 dock_expansions = DOCK_EXPANSIONS, dock_per_candidate = DOCK_PER_CANDIDATE,
+                bridge_expansions = BRIDGE_EXPANSIONS, bridge_per_candidate = BRIDGE_PER_CANDIDATE,
                 used_chunks = act and act.agg.chunks or nil, used_expansions = act and act.agg.expansions or nil}}
     end
     local function notify(road_id)
@@ -627,6 +709,7 @@ function growth.new(ops)
         if act.survey then pcall(act.survey.cancel, act.survey) end
         if act.search then pcall(act.search.cancel, act.search) end
         if act.dock_job then pcall(act.dock_job.cancel, act.dock_job) end
+        if act.bridge_job then pcall(act.bridge_job.cancel, act.bridge_job) end
         if act.builder then pcall(act.builder.cancel, act.builder) end
         act.survey, act.search, act.builder, act.terrain, act.plan = nil, nil, nil, nil, nil
     end
@@ -647,7 +730,8 @@ function growth.new(ops)
             from_revision = act.from_revision, outcome = outcome, code = err and err.code, reason = err and err.reason,
             result = result, scan = copy(act.scan), candidates = copy(act.candidates), rejected = copy(act.rejected),
             targets = copy(act.log), chunks = act.agg.chunks, expansions = act.agg.expansions,
-            dock = copy(act.dock or {ran = false, remaining_expansions = DOCK_EXPANSIONS})}
+            dock = copy(act.dock or {ran = false, remaining_expansions = DOCK_EXPANSIONS}),
+            bridge = copy(act.bridge or {ran = false, remaining_expansions = BRIDGE_EXPANSIONS})}
         while #road.attempts > store.LIMITS.attempts do table.remove(road.attempts, 1) end
     end
 
@@ -730,7 +814,7 @@ function growth.new(ops)
         act.stage, act.stage_at = stage, now
     end
 
-    local next_attempt, next_dock
+    local next_attempt, next_bridge, next_dock
 
     local function record_attempt(act, outcome, err)
         local a = act.attempt or {}
@@ -741,6 +825,17 @@ function growth.new(ops)
         act.outcomes[#act.outcomes + 1] = outcome
     end
     local function attempt_failed(act, err)
+        if act.attempt and act.attempt.kind == "bridge" then
+            act.bridge.routes[#act.bridge.routes + 1] = {landing = copy(act.attempt.candidate.landing), code = err.code,
+                reason = err.reason, expansions = act.attempt_expansions}
+            act.bridge.used_expansions = act.bridge.used_expansions + act.attempt_expansions
+            act.bridge.remaining_expansions = BRIDGE_EXPANSIONS - act.bridge.used_expansions
+            record_attempt(act, err.code, err)
+            if err.code ~= "bounded_no_route" and err.code ~= "expansion_budget" and err.code ~= "invalid_endpoint"
+                and err.code ~= "composition_failed" and err.code ~= "road_overlap" then return finish_zero(act, err) end
+            act.search = nil
+            return later(act, function() next_bridge(act) end, 0)
+        end
         if act.attempt and act.attempt.kind == "dock" then
             act.dock.routes[#act.dock.routes + 1] = {landing = copy(act.attempt.candidate.landing), code = err.code,
                 reason = err.reason, expansions = act.attempt_expansions}
@@ -783,6 +878,7 @@ function growth.new(ops)
             if good then good, rerr = verify_terminal(record.verification, act.owner) end
         else
             good, rerr = check_seam(record.next_seam, act.owner)
+            if good and record.bridge then good, rerr = verify_terminal(record.verification, act.owner) end
         end
         record.build = {writes = metrics and metrics.writes, pause_seconds = metrics and metrics.pause_seconds}
         if not good then
@@ -926,18 +1022,41 @@ function growth.new(ops)
         end
         -- Footprint of what is about to be built, and complete coverage of it.
         local terminal = type(plan) == "table" and plan.version == 4
-        if type(plan) ~= "table" or (plan.version ~= 3 and not terminal) or type(plan.centerline) ~= "table"
+        local bridge = type(plan) == "table" and plan.version == 5
+        -- A direct dock or bridge approach is the seam endpoint alone.
+        local minimum = 3
+        if terminal then minimum = plan.dock and plan.dock.geometry.version == 2 and 1 or 2 end
+        if bridge then
+            local g = type(plan.bridge) == "table" and plan.bridge.geometry
+            minimum = type(g) == "table" and g.kind == "direct" and 1 or 2
+        end
+        if type(plan) ~= "table" or (plan.version ~= 3 and not terminal and not bridge) or type(plan.centerline) ~= "table"
             or type(plan.writes) ~= "table" or type(plan.expectations) ~= "table"
-            or #plan.centerline < (terminal and (plan.dock and plan.dock.geometry.version == 2 and 1 or 2) or 3) then
+            or #plan.centerline < minimum then
             return attempt_failed(act, error_result("segment_too_short", "a continuation needs at least two edges to carry a seam"))
         end
-        if terminal and (type(plan.request) ~= "table" or not equal(plan.request.start_seam, act.patch)) then
+        if (terminal or bridge) and (type(plan.request) ~= "table" or not equal(plan.request.start_seam, act.patch)) then
             return attempt_failed(act, error_result("seam_changed", "terminal approach does not preserve the source seam"))
         end
+        if bridge and (not ops.bridge_geometry or type(plan.bridge.far) ~= "table"
+            or not act.attempt or act.attempt.kind ~= "bridge"
+            or not equal(plan.bridge.geometry.landing, act.attempt.candidate.landing)) then
+            return attempt_failed(act, error_result("invalid_geometry", "bridge plan does not match its candidate"))
+        end
+        -- A bridge candidate that cannot be committed (geometry, footprint size or
+        -- far-step seam) is this candidate's failure only; it happens before any
+        -- reservation or write, so the next candidate or the dock may still run.
+        local function candidate_failed(err)
+            if not bridge then return attempt_failed(act, err) end
+            local e = copy(err)
+            e.reason = (e.reason or e.code) .. " (" .. tostring(e.code) .. ")"
+            e.code = "composition_failed"
+            return attempt_failed(act, e)
+        end
         local list, extra = source_surfaces(plan)
-        if not list then return attempt_failed(act, extra) end
+        if not list then return candidate_failed(extra) end
         local summary, ferr = footprint_summary(list)
-        if not summary then return attempt_failed(act, ferr) end
+        if not summary then return candidate_failed(ferr) end
         if #extra > 0 then summary.extra = extra end
         local arrival, arrival_err = attachment_nodes(plan)
         if arrival_err then return attempt_failed(act, arrival_err) end
@@ -961,7 +1080,28 @@ function growth.new(ops)
         local snapshot, serr = capture_snapshot(plan)
         if not snapshot then return attempt_failed(act, serr) end
         local derived, verification, completion, derr
-        if terminal then
+        if bridge then
+            verification, derr = bridge_verification(plan, snapshot)
+            if not verification then return candidate_failed(derr) end
+            -- The next seam comes from the far step alone. Deck writes are
+            -- dropped and no deck column appears among its source surfaces.
+            local far = plan.bridge.far
+            local edge = raster.segment(far.centerline[1], far.centerline[2])
+            if not edge then return candidate_failed(error_result("invalid_geometry", "bridge far edge cannot be rasterized")) end
+            local writes = {}
+            for _, w in ipairs(plan.writes) do if w.kind ~= "deck" then writes[#writes + 1] = w end end
+            derived, derr = seam.derive(raster, {version = 5, centerline = copy(far.centerline), headings = copy(far.headings),
+                expectations = plan.expectations, writes = writes}, edge.columns, snapshot, ops.classify)
+            if not derived then return candidate_failed(derr) end
+            if act.bridge then
+                act.bridge.used_expansions = act.bridge.used_expansions + act.attempt_expansions
+                act.bridge.remaining_expansions = BRIDGE_EXPANSIONS - act.bridge.used_expansions
+                act.bridge.landing = copy(plan.bridge.geometry.landing)
+                act.bridge.far = copy(far.centerline[1])
+                act.bridge.routes[#act.bridge.routes + 1] = {landing = copy(plan.bridge.geometry.landing), code = "composed",
+                    expansions = act.attempt_expansions}
+            end
+        elseif terminal then
             verification, derr = terminal_verification(plan, snapshot)
             if not verification then return attempt_failed(act, derr) end
             local d = plan.dock.geometry
@@ -994,6 +1134,12 @@ function growth.new(ops)
                 deck_y = plan.dock.geometry.deck_y, first_water_row = plan.dock.geometry.first_water_row,
                 length = plan.dock.geometry.length, landing = copy(plan.dock.geometry.landing),
                 direction = copy(plan.dock.geometry.direction), arrival_heading = plan.dock.geometry.arrival_heading} or nil,
+            -- A bridge keeps only what identifies it; the deck is in footprint.extra.
+            bridge = bridge and {version = 1, kind = plan.bridge.geometry.kind, material = plan.bridge.geometry.material,
+                landing = copy(plan.bridge.geometry.landing), direction = copy(plan.bridge.geometry.direction),
+                heading = plan.bridge.geometry.heading, deck_y = plan.bridge.geometry.deck_y,
+                deck_start_row = plan.bridge.geometry.deck_start_row, length = plan.bridge.geometry.length,
+                far = copy(plan.bridge.far)} or nil,
             completion = completion,
             verification = verification,
             destination = act.attempt.kind == "destination" and {kind = act.attempt.descriptor.kind,
@@ -1343,7 +1489,7 @@ function growth.new(ops)
         end
         local left = 0
         for i = act.index, #act.list do if act.list[i].kind == "fallback" then left = left + 1 end end
-        return math.floor(math.max(0, math.min(remaining - DOCK_EXPANSIONS,
+        return math.floor(math.max(0, math.min(remaining - DOCK_EXPANSIONS - BRIDGE_EXPANSIONS,
             LAND_FALLBACK_EXPANSIONS - act.land_expansions)) / math.max(1, left))
     end
 
@@ -1354,13 +1500,13 @@ function growth.new(ops)
         act.claims = copy(act.base_claims)
         local a = act.list[act.index]
         act.attempt = a
-        if not a then return next_dock(act) end
+        if not a then return next_bridge(act) end
         local allowance = allowance_for(act, a)
         if allowance < 1 then
             local err = error_result("expansion_budget", "the cycle used its shared budget of " .. MAX_EXPANSIONS
                 .. " search expansions", {limit = MAX_EXPANSIONS, observed = act.agg.expansions})
             if a.kind == "destination" then return attempt_failed(act, err) end
-            return next_dock(act)
+            return next_bridge(act)
         end
         act.allowance = allowance
         if a.kind == "destination" then
@@ -1405,6 +1551,114 @@ function growth.new(ops)
         later(act, function() poll_survey(act) end, 0.1)
     end
 
+    -- Access wrapper for discovery: each 16x16 column tile of the completed
+    -- fallback survey is loaded from existing mapblocks the first time it is read
+    -- in a slice; a failed load marks the slice failed and reads as unknown.
+    local function loading_access(act)
+        local b = act.dock_terrain.bounds
+        local wrapped = {}
+        for k, v in pairs(access) do wrapped[k] = v end
+        wrapped.get_node = function(p)
+            local x, z = math.floor(p.x / 16) * 16, math.floor(p.z / 16) * 16
+            local key = x .. ':' .. z
+            if not act.dock_loaded[key] then
+                local loaded, result = pcall(ops.load_area, {x=x,y=b.min_y,z=z}, {x=x+15,y=b.max_y,z=z+15})
+                if not loaded or result == false then act.dock_load_failed = true; return nil end
+                act.dock_loaded[key] = true
+            end
+            return access.get_node(p)
+        end
+        return wrapped
+    end
+
+    -- Bridge fallback, tried after every ordinary attempt and before docks. It
+    -- reuses the completed fallback survey and obstacle mask, discovers sites in
+    -- bounded slices, and tries at most BRIDGE_EXPANSIONS of planner search. A
+    -- failed or exhausted bridge phase continues with the dock.
+    next_bridge = function(act)
+        if not act.bridge then
+            act.bridge = {ran = false, routes = {}, used_expansions = 0, remaining_expansions = BRIDGE_EXPANSIONS}
+            if not ops.bridge_candidates or not ops.bridge_geometry or not act.dock_terrain
+                or act.agg.expansions >= MAX_EXPANSIONS then
+                act.bridge.reason = not act.dock_terrain and "no completed fallback survey"
+                    or "bridge discovery unavailable or cycle exhausted"
+                return next_dock(act)
+            end
+            local ok, why = check_seam(act.patch, act.start_owner)
+            if not ok then return finish_zero(act, why) end
+            act.bridge.ran = true
+            local wrapped = loading_access(act)
+            local made, job, err = pcall(ops.bridge_candidates.new, act.dock_terrain, act.patch.endpoint,
+                act.road.preferred, wrapped, ops.classify, ops.has_timer, {}, act.patch, ops.bridge_geometry)
+            if not made or not job then
+                act.bridge.reason = "bridge discovery could not start"
+                return next_dock(act)
+            end
+            act.bridge_job = job
+            set_stage(act, "bridge_discovery")
+            local function slice()
+                act.dock_loaded = {}
+                local called, result = pcall(job.step, job, 1000)
+                if not called or act.dock_load_failed then
+                    return finish_zero(act, error_result("inspection_failed", "bridge inspection could not load or read terrain"))
+                end
+                act.bridge.sites = result.metrics.sites
+                act.bridge.observations = result.metrics.observations
+                if result.status == "running" then return later(act, slice, 0) end
+                act.bridge_job = nil
+                if result.status ~= "succeeded" then
+                    act.bridge.reason = "bridge discovery failed: " .. tostring(result.error and result.error.code)
+                    return next_dock(act)
+                end
+                act.bridge_candidates = result.candidates
+                act.bridge.qualified = #result.candidates
+                act.bridge.rejected = result.metrics.sites - #result.candidates
+                act.bridge_index = 0
+                return later(act, function() next_bridge(act) end, 0)
+            end
+            return later(act, slice, 0)
+        end
+        act.bridge_index = act.bridge_index + 1
+        local candidate = act.bridge_candidates and act.bridge_candidates[act.bridge_index]
+        if not candidate then return next_dock(act) end
+        local remaining = math.min(BRIDGE_PER_CANDIDATE, BRIDGE_EXPANSIONS - act.bridge.used_expansions,
+            MAX_EXPANSIONS - act.agg.expansions)
+        if remaining < 1 then return next_dock(act) end
+        local good, why = check_seam(act.patch, act.start_owner)
+        if not good then return finish_zero(act, why) end
+        act.attempt = {kind = "bridge", candidate = candidate}
+        act.attempt_chunks, act.attempt_expansions, act.goals = 0, 0, nil
+        act.attachment, act.joined, act.claims = nil, nil, copy(act.base_claims)
+        act.terrain, act.mask = act.dock_terrain, act.dock_mask
+        local start, goal = act.patch.endpoint, candidate.landing
+        local startp = {origin = "growth_seam", requested = {x = start.x, y = start.y + 0.5, z = start.z},
+            ground = copy(start), resolved = copy(start)}
+        if candidate.kind == "direct" then
+            local request = {start = copy(start), goal = copy(goal), start_heading = act.patch.heading,
+                start_seam = copy(act.patch), bridge = candidate, provenance = {start = startp,
+                    goal = {requested = {x = start.x, y = start.y + 0.5, z = start.z}, ground = copy(start), resolved = copy(start)}}}
+            return compose_route(act, {request = request, centerline = {copy(start)}, headings = {}, cost = 0, metrics = {},
+                parameters = {weights = copy(act.config.planner.weights), road_material = act.config.planner.road_material}})
+        end
+        -- The planner's arrival height at the landing must be the deck height.
+        local col = act.terrain.get_column(goal.x, goal.z)
+        if type(col) ~= "table" or col.status ~= "ok" or col.ground_y ~= goal.y then
+            return attempt_failed(act, error_result("invalid_endpoint", "bridge landing is not at deck height", {position = copy(goal)}))
+        end
+        local request = {start = copy(start), goal = copy(goal), start_heading = act.patch.heading, start_seam = copy(act.patch),
+            bridge = candidate, goal_attachment = {version = 1, kind = "bridge", headings = {candidate.heading}},
+            provenance = {start = startp, goal = {requested = {x = goal.x, y = goal.y + 0.5, z = goal.z},
+                ground = copy(goal), resolved = copy(goal)}}}
+        local config = {weights = act.config.planner.weights, road_material = act.config.planner.road_material,
+            max_expansions = remaining, seam_access = access, seam_has_timer = ops.has_timer}
+        local made, search, err = pcall(ops.new_planner, act.terrain, request, config)
+        if not made then return finish_zero(act, error_result("invalid_config", "bridge planner failed: " .. tostring(search))) end
+        if not search then return attempt_failed(act, err or error_result("invalid_config", "bridge planner could not start")) end
+        act.search, act.search_expansions = search, 0
+        set_stage(act, "bridge_search")
+        return search_slice(act)
+    end
+
     -- Reuse the first completed directional survey. Discovery loads existing
     -- mapblocks in small tiles, never emerges additional terrain. Its access
     -- wrapper is stable for the lifetime of the discovery cycle.
@@ -1418,19 +1672,7 @@ function growth.new(ops)
             local ok, why = check_seam(act.patch, act.start_owner)
             if not ok then return finish_zero(act, why) end
             act.dock.ran = true
-            local b = act.dock_terrain.bounds
-            local wrapped = {}
-            for k, v in pairs(access) do wrapped[k] = v end
-            wrapped.get_node = function(p)
-                local x, z = math.floor(p.x / 16) * 16, math.floor(p.z / 16) * 16
-                local key = x .. ':' .. z
-                if not act.dock_loaded[key] then
-                    local loaded, result = pcall(ops.load_area, {x=x,y=b.min_y,z=z}, {x=x+15,y=b.max_y,z=z+15})
-                    if not loaded or result == false then act.dock_load_failed = true; return nil end
-                    act.dock_loaded[key] = true
-                end
-                return access.get_node(p)
-            end
+            local wrapped = loading_access(act)
             act.dock_cycle = ops.dock_candidates.new_cycle()
             local made, job, err = pcall(ops.dock_candidates.new, act.dock_terrain, act.patch.endpoint,
                 act.road.preferred, wrapped, ops.classify, ops.has_timer, act.dock_cycle, act.patch)
@@ -1781,6 +2023,12 @@ function growth.new(ops)
             report.world.status = cmp.matches and "matches_intended" or "mismatch"
         else
             report.world.status = "intended_seam_invalid"
+        end
+        -- A bridge also saved its deck and headroom nodes.
+        if type(record.bridge) == "table" and type(record.verification) == "table" and #record.verification > 0 then
+            local cmp = compare_list(record.verification)
+            report.world.bridge = cmp
+            if not cmp.matches then report.world.status = "mismatch" end
         end
         -- A final attachment also saved the exact exit and transition nodes it relies on.
         local attached = record.attachment
