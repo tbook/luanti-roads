@@ -679,6 +679,17 @@ function growth.new(ops)
                 bridge_expansions = BRIDGE_EXPANSIONS, bridge_per_candidate = BRIDGE_PER_CANDIDATE,
                 used_chunks = act and act.agg.chunks or nil, used_expansions = act and act.agg.expansions or nil}}
     end
+    -- The latest segment's bridge, when it is one. Reads one segment record, so it
+    -- is used by status and inspect only, never by notify.
+    local function last_bridge(road)
+        if not road.last_segment_id then return nil end
+        local record = store:load_record(road.last_segment_id)
+        local b = record and type(record.bridge) == "table" and record.bridge or nil
+        if not b then return nil end
+        local far = type(b.far) == "table" and type(b.far.centerline) == "table" and b.far.centerline or nil
+        return {kind = b.kind, span = b.length, deck_y = b.deck_y, landing = copy(b.landing),
+            far_bank = far and copy(far[#far]) or nil}
+    end
     local function notify(road_id)
         if ops.notify then
             local road = store:road(road_id)
@@ -699,7 +710,9 @@ function growth.new(ops)
         end
         local road = store:road(road_id)
         if not road then return nil, error_result("unknown_road", "no growth road " .. tostring(road_id)) end
-        return summarize(road_id, road)
+        local report = summarize(road_id, road)
+        report.last_bridge = last_bridge(road)
+        return report
     end
 
     ------------------------------------------------------------ cycle
@@ -1993,6 +2006,7 @@ function growth.new(ops)
         local road = store:road(road_id)
         if not road then return nil, error_result("unknown_road", "no growth road " .. tostring(road_id)) end
         local report = summarize(road_id, road)
+        report.last_bridge = last_bridge(road)
         report.claims, report.claims_total = store:claims_of(road_id, 16)
         local ids = store:entry_ids()
         for _, sid in ipairs(road.segments) do

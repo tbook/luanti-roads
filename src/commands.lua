@@ -212,6 +212,11 @@ function commands.growth_summary(s,auto)
     elseif s.last_segment_id then
         lines[#lines+1]="Last segment "..tostring(s.last_segment_id).."."
     end
+    local lb=type(s.last_bridge)=="table" and s.last_bridge or nil
+    if lb then
+        lines[#lines+1]=string.format("Latest segment is a %s bridge: span %s, deck y=%s, landing %s, far bank %s.",
+            tostring(lb.kind),tostring(lb.span),tostring(lb.deck_y),fmt_point(lb.landing),fmt_point(lb.far_bank))
+    end
     for _,line in ipairs(commands.growth_destination_lines(s)) do lines[#lines+1]=line end
     local bridge=type(s.bridge)=="table" and s.bridge or nil
     if bridge and bridge.ran then

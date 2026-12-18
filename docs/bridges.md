@@ -208,9 +208,8 @@ bridge = {
 - Only straight crossings in the current or preferred direction are tried.
 - A Towns exclusion over the deck is caught only by the build guard. The cycle
   then ends with no writes instead of trying a dock, as docks do today.
-- An "end" join onto a road whose latest segment is a bridge is missed until
-  the next cycle. An optional fix is to consult `bridge.far` in
-  `road_destinations.lua:126-137`.
+- An "end" join onto a road whose latest segment is a bridge is offered in the same
+  cycle: `road_destinations.lua` reads `bridge.far` for the far step.
 - No railings, supports or decoration.
 
 ## Not yet verified in the engine
