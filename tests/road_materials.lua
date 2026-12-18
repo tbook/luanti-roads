@@ -197,7 +197,8 @@ do
         Taiga='stone_brick', ColdTaiga='stone_brick', MegaSpruceTaiga='stone_brick', IcePlains='stone_brick',
         IcePlainsSpikes='stone_brick', Swampland='mud_brick', MangroveSwamp='mud_brick',
         Jungle='mossy_cobble', BambooJungleEdgeM='mossy_cobble',
-        Plains='cobble', Forest='cobble', Savanna='cobble', ExtremeHills='cobble', MushroomIsland='cobble'}
+        ColdTaiga_beach='stone_brick', Taiga_beach='stone_brick', Jungle_shore='mossy_cobble',
+        MangroveSwamp_shore='mud_brick', Plains_beach='cobble', Plains='cobble', Forest='cobble', Savanna='cobble', ExtremeHills='cobble', MushroomIsland='cobble'}
     for name,id in pairs(want) do assert(materials.family_for_biome(name).id==id, name) end
     assert(materials.family_for_biome(nil)==materials.default and materials.family_for_biome(7)==materials.default)
 end
@@ -233,7 +234,7 @@ do
     local layout={}
     for x=0,59 do for z=0,2 do layout[#layout+1]={x=x,y=5,z=z,name=(x+z)%7==0 and 'mcl_stairs:slab_cobble' or 'mcl_core:cobble',param2=0} end end
     local out=assert(materials.skin(layout,biome_at))
-    assert(#out==#layout and calls<=3*11, 'lookups bounded per cell, got '..calls)
+    assert(#out==#layout and calls<=3*11*2, 'lookups bounded per cell, got '..calls)
     local again=assert(materials.skin(layout,biome_at))
     for i,q in ipairs(out) do assert(again[i].name==q.name and q.x==layout[i].x) end
     local function fam(q) return materials.family_of(q.name).id end
@@ -248,6 +249,31 @@ do
         if materials.kind_of(q.name)=='slab' then assert(q.name==materials.family(fam(q)).slab) end
     end
     assert(desert>0 and jungle>0 and mixed>0, 'border should mix both families')
+    -- Order independence: a different route prefix/order gives the same family per column,
+    -- even when the biome answer depends on y (so the first asker's y must not matter).
+    do
+        local function ybiome(x,y,z) return (x<30 and 'Desert' or 'Jungle') end
+        local function yvary(x,y,z) return (x+ (y>=5 and 0 or 0) <30) and 'Desert' or 'Jungle' end
+        local function tall(x,y,z) return y>=8 and 'Plains' or 'Swampland' end
+        local cols={}
+        for x=0,29 do cols[#cols+1]={x=x,y=(x%2==0) and 3 or 5,z=0,name='mcl_core:cobble',param2=0} end
+        local rev={}
+        for i=#cols,1,-1 do rev[#rev+1]=cols[i] end
+        local sub={}
+        for i=12,#cols do sub[#sub+1]=cols[i] end
+        local full=assert(materials.skin(cols,tall))
+        local back=assert(materials.skin(rev,tall))
+        local part=assert(materials.skin(sub,tall))
+        local byx={}
+        for _,q in ipairs(full) do byx[q.x]=q.name end
+        for _,q in ipairs(back) do assert(byx[q.x]==q.name,'reverse order differs at '..q.x) end
+        for _,q in ipairs(part) do assert(byx[q.x]==q.name,'prefix differs at '..q.x) end
+        -- Same cell, different y band: sampled at the band's middle, not the asker's y.
+        local seen={}
+        materials.skin({{x=0,y=8,z=0,name='mcl_core:cobble',param2=0},{x=1,y=15,z=0,name='mcl_core:cobble',param2=0}},
+            function(x,y,z) seen[y]=true; return 'Plains' end)
+        assert(seen[12] and not seen[8] and not seen[15])
+    end
     -- No biome source: unchanged cobble behaviour, including wear.
     local plain=assert(materials.skin(layout))
     local ref=assert(materials.skin(layout,function() return 'Plains' end))

@@ -1,12 +1,14 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Pure road material families. A road is recognised by block name, so every
 -- check that used to compare against the cobble names goes through here. Skinning
--- builds cobble, with a share of full blocks worn to other families (see WEAR);
--- the other families are listed so recognition and skinning have one table.
+-- picks a family from the biome under each column (see BIOME_RULES; desert maps
+-- to smooth red sandstone) and wears a share of cobble full blocks to other
+-- families (see WEAR); all families are listed so recognition and skinning share
+-- one table.
 --
 -- Each non-cobble family's `full` block is not painted onto the open surface by
--- worldgen (checked against VoxeLibre: village paths use smooth sandstone, so it
--- is not a family). Stone brick, mossy stone brick and mossy cobble do appear in
+-- worldgen (checked against VoxeLibre). Plain smooth sandstone is deliberately
+-- not a family because VoxeLibre desert village paths use it. Stone brick, mossy stone brick and mossy cobble do appear in
 -- structures such as strongholds, igloos, ruined portals, dungeons and village
 -- buildings; that is accepted because they are rare on open ground. Cobble is the
 -- existing exception: surface.lua already treats it as ground so a road can cross
@@ -141,20 +143,24 @@ function materials.family_for_biome(name)
 end
 
 -- Biome sampling is bounded: the biome is asked once per BLEND_CELL x BLEND_CELL
--- cell (at the cell centre, at the height of the first column to ask) and cached,
+-- cell and height band (at the cell centre, at the band's middle y, so the answer
+-- is a pure function of (cell, band) whatever order columns arrive in) and cached,
 -- plus at most the neighbouring cell across the nearest cell edge. A column mixes
 -- its own cell's family with that neighbour's, the neighbour's share falling
 -- linearly from 1/2 at the shared edge to 0 at the cell centre, so a border fades
 -- over about one cell width. `biome_at(x, y, z)` returns a biome name or nil.
 materials.BLEND_CELL = 6
+materials.BLEND_BAND = 8
 function materials.family_sampler(biome_at)
     local cache = {}
     local N = materials.BLEND_CELL
+    local B = materials.BLEND_BAND
     local function cell_family(cx, cz, y)
-        local k = cx .. ':' .. cz
+        local band = math.floor(y / B)
+        local k = cx .. ':' .. cz .. ':' .. band
         local f = cache[k]
         if not f then
-            local ok, name = pcall(biome_at, cx * N + math.floor(N / 2), y, cz * N + math.floor(N / 2))
+            local ok, name = pcall(biome_at, cx * N + math.floor(N / 2), band * B + math.floor(B / 2), cz * N + math.floor(N / 2))
             f = materials.family_for_biome(ok and name or nil)
             cache[k] = f
         end
