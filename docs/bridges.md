@@ -212,12 +212,83 @@ bridge = {
   cycle: `road_destinations.lua` reads `bridge.far` for the far step.
 - No railings, supports or decoration.
 
-## Not yet verified in the engine
+## Engine trial results (#139)
 
-- Whether light 15 at `deck_y+4` alone would prove open sky under leaves. Until
-  checked, use the dock's conservative rule (all air to the window top).
-- Whether lava 2–4 nodes below the deck can ignite planks in VoxeLibre. The
-  lava read is cheap insurance either way.
+Disposable worlds only (`tools/bridge_trial/`, flat mapgen, seed 120, VoxeLibre
+in Luanti server mode, no player). Ground is a dirt top at y=0 over stone. Each
+run grows the seed road to a direct seam at (248, 0, 0) heading +x, cuts a gap
+across the whole survey width starting at row 2 (x=250), then runs the real
+`/roads_grow extend` twice. Rules above are unchanged by these results; the
+relaxations below are proposals that need a code ticket.
+
+| Case | Gap | Span | Cycle 1 | Far bank row F, next endpoint | Cycle 2 |
+|---|---|---|---|---|---|
+| river | x=250..255, water y=-4..-1 (surface 1 below the deck), steep stone banks, bed y=-5 | 6 | direct bridge, deck_y 0, 18 planks, 39 writes | x=256, endpoint (261,0,0) | ordinary growth, endpoint (357,0,0), 288 writes, no bridge |
+| chasm | x=250..258, dry, floor y=-21 | 9 | direct bridge, 27 planks, 48 writes | x=259, endpoint (264,0,0) | ordinary growth, endpoint (360,0,0), 288 writes, no bridge |
+| wide | river, x=250..269 | 20 | no bridge (57 sites, 0 qualified); dock fallback built a terminal dock | none | n/a |
+
+Checks made from world nodes, all passing:
+- Every deck column (span x 3) is `mcl_core:wood` at deck_y, with air for 3 nodes
+  above, and no plank at z=+-2.
+- Both ends are flush: row 0, row 1 (the approach cap) and rows F, F+1 are
+  `mcl_core:cobble` at deck_y with air above, so no step exists at either end.
+- A breadth-first walk over road, deck and slab nodes, allowing steps of at most
+  0.5 (no jump), reaches every deck column and the new endpoint from the seed
+  road, and after cycle 2 reaches the cycle 2 endpoint. (This is a node oracle,
+  not a person walking. The river and chasm bridges were also walked by hand in
+  copies of the trial worlds and both are walkable.)
+- Cycle 2 starts from the far-bank endpoint and is ordinary growth (bridge
+  discovery not run); the road stays `open`.
+
+Budgets observed (cycle 1, direct bridge):
+
+| Case | Sites | Bridge observations | Bridge expansions | Total expansions | Ordinary fallbacks before the bridge | Cycle time |
+|---|---|---|---|---|---|---|
+| river (span 6) | 57 (56 rejected, 1 qualified) | 1006 | 0 | 2 | 2 fallbacks, 1 expansion each | 10.2 s |
+| chasm (span 9) | 57 (56 rejected, 1 qualified) | 1374 | 0 | 2 | same | 9.0 s |
+| wide (span 20) | 57 (0 qualified) | 2110 | 0 | 2 | same, then dock (130,048 dock observations, 196 sites) | 16.5 s |
+
+A direct bridge needs no planner search (its approach is the seam point), so
+`BRIDGE_EXPANSIONS` was never touched. Observations scale at about 150 per deck
+row for the one site that walks the gap; all other sites fail on their first
+column. The maximum engine-step interval was 1.0 to 2.0 s, the same stall class
+as the dock trial's survey step. Not exercised here: routed bridges (the planner
+path to a landing), uneven or diagonal banks, and v7 terrain.
+
+### Answers to the open questions
+
+- **Light and leaves.** A single `mcl_core:leaves` node 15 nodes above the deck
+  window cuts natural light at the column below to 14 (a trunk node also gives
+  14; open sky 15). Light 15 at `deck_y+4` therefore does prove that no leaf or
+  trunk lies above in VoxeLibre. It does not prove the column is air, because
+  nodes with `sunlight_propagates` (saplings, glass) keep 15. Proposal, not
+  implemented: replace the all-air-to-window-top read (about 27 reads per column
+  at the trial's window) with "air at `deck_y+4` and light 15 at `deck_y+4`",
+  accepting transparent roofs. The implementation keeps the conservative rule.
+- **Lava and planks.** With a 3x3 plank deck over nine lava sources, ignition
+  occurred only when lava was directly under the planks (d=1: fire after 42 s,
+  all planks burned by 240 s). Lava 2, 3 and 4 nodes below (one to three air
+  nodes between) never ignited the deck in 240 s, nor did a control deck with no
+  lava. VoxeLibre's lava ABM requires a flammable neighbour, so only d=1
+  ignites. Lava at `deck_y-1` is already rejected by rule 2 (lava classifies as
+  an obstacle), so crossing rule 3 (no lava at `deck_y-2..-4`) is not needed to
+  prevent ignition. It stays implemented as cheap insurance; dropping it would
+  save three reads per column.
+
+### Tuning proposals
+
+- `MAX_SPAN = 16`: keep. The trial crossed spans of 6 and 9 and rejected 20
+  cleanly, at 2110 observations. Raising it only makes sense with a user need.
+- `BRIDGE_MAX_OBSERVATIONS = 40000`: keep. A fully walked site costs about
+  2500 at span 16. The worst case is many sites that each walk the whole gap
+  (for example a long diagonal bank), which would exceed 40000 and fail the
+  job with `observation_budget`, discarding even a good direct candidate. If
+  playtests show this, make the direct site's result survive the budget error
+  before raising the cap.
+- `BRIDGE_EXPANSIONS = 8000` (two candidates of 4000): unmeasured, as no routed
+  bridge ran. The ordinary fallbacks ended in 1 expansion each in these
+  gap-spanning cases, so the 30k land allowance is not the limiting budget here.
+  Do not retune until a routed-bridge trial exists.
 
 ## Tickets
 
