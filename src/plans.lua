@@ -47,7 +47,8 @@ function plans.compose(terrain, route, config)
     if not integer(cap) or cap < 1 or cap > 10000 then
         return fail('invalid_config', 'max_writes must be an integer between 1 and 10000')
     end
-    if type(route) ~= 'table' or type(route.centerline) ~= 'table' or #route.centerline < ((route.request and route.request.terminal_dock and route.request.terminal_dock.version==2) and 1 or 2)
+    if type(route) ~= 'table' or type(route.centerline) ~= 'table' or #route.centerline < (((route.request and route.request.terminal_dock and route.request.terminal_dock.version==2)
+            or (route.request and type(route.request.bridge)=='table' and route.request.bridge.kind=='direct')) and 1 or 2)
         or type(route.headings) ~= 'table' or #route.headings ~= #route.centerline - 1
         or type(route.request) ~= 'table' or type(route.request.provenance) ~= 'table'
         or type(route.parameters) ~= 'table' or type(route.metrics) ~= 'table' or not finite(route.cost) then
@@ -58,7 +59,12 @@ function plans.compose(terrain, route, config)
     end
     local request = route.request
     local terminal=request.terminal_dock
-    local direct=terminal and terminal.version==2
+    local bridge=request.bridge
+    local bridge_direct=bridge~=nil and type(bridge)=='table' and bridge.kind=='direct'
+    local direct=(terminal and terminal.version==2) or bridge_direct
+    if bridge~=nil and terminal~=nil then
+        return fail('invalid_config','a request cannot carry both a terminal dock and a bridge')
+    end
     local dock_evidence
     if terminal~=nil then
         if type(config.dock_geometry)~='table' or type(config.dock_geometry.evidence)~='function'
@@ -68,6 +74,18 @@ function plans.compose(terrain, route, config)
         local why
         dock_evidence,why=config.dock_geometry.evidence(terminal,terrain.bounds,config.dock_classify)
         if not dock_evidence then return fail('composition_failed','invalid dock evidence: '..tostring(why)) end
+    end
+    local bridge_evidence
+    if bridge~=nil then
+        local g=config.bridge_geometry
+        if terminal~=nil or type(g)~='table' or type(g.evidence)~='function' or type(g.direct_join)~='function'
+            or type(config.bridge_classify)~='function' then
+            return fail('invalid_config','bridge evidence dependencies are required')
+        end
+        if type(bridge)~='table' then return fail('composition_failed','invalid bridge geometry') end
+        local why
+        bridge_evidence,why=g.evidence(bridge,terrain.bounds,config.bridge_classify)
+        if not bridge_evidence then return fail('composition_failed','invalid bridge evidence: '..tostring(why)) end
     end
     for _,name in ipairs({'start','goal'}) do
         local p = request.provenance[name]
@@ -85,15 +103,28 @@ function plans.compose(terrain, route, config)
         or (direct and (#route.centerline~=1 or #route.headings~=0))) then
         return fail('composition_failed','invalid terminal approach')
     end
+    if bridge then
+        local a=request.goal_attachment
+        local attached=type(a)=='table' and a.kind=='bridge' and a.version==1
+            and type(a.headings)=='table' and #a.headings==1 and a.headings[1]==bridge.heading
+        if not growth or pb.connector or not same(bridge.landing,b)
+            or (bridge_direct and (request.goal_attachment~=nil or #route.centerline~=1 or #route.headings~=0))
+            or (not bridge_direct and (not attached or route.headings[#route.headings]~=bridge.heading)) then
+            return fail('composition_failed','invalid bridge approach')
+        end
+    end
     local final_headings
     if growth then
         if not seam or pa.connector then return fail('invalid_endpoint','invalid growth seam dependencies') end
         local valid,err,overlay=seam.check_request(raster,request,terrain,config.seam_access,config.seam_has_timer)
         if not valid then return nil,err end
         terrain=overlay
-        if direct and (type(config.dock_geometry.direct_join)~='function'
+        if terminal and direct and (type(config.dock_geometry.direct_join)~='function'
             or not config.dock_geometry.direct_join(terminal,request.start_seam)) then
             return fail('composition_failed','invalid direct dock seam join')
+        end
+        if bridge_direct and not config.bridge_geometry.direct_join(bridge,request.start_seam) then
+            return fail('composition_failed','invalid direct bridge seam join')
         end
         valid,err,final_headings=seam.check_goal_attachment(request)
         if not valid then return nil,err end
@@ -201,6 +232,70 @@ function plans.compose(terrain, route, config)
             end
         end
     end
+    -- Bridge: the far edge [P, P+4] is evaluated on its own with no predecessor
+    -- (state.heading=nil), because the previous column lies over the gap. The
+    -- deck is never part of the centerline. It may touch road surfaces only at
+    -- the full-cobble caps of row 1 and row F.
+    local bridge_caps,bridge_far={},nil
+    if bridge then
+        local dir=bridge.direction
+        local function at(row,side)
+            return bridge.landing.x+dir.x*row-dir.z*side, bridge.landing.z+dir.z*row+dir.x*side
+        end
+        local far_row=bridge.length+2
+        for side=-1,1 do
+            for _,row in ipairs({1,far_row}) do
+                local x,z=at(row,side); bridge_caps[key(x,z)]=true
+            end
+        end
+        local P=bridge_evidence.far[1]
+        local edge=edges.evaluate(terrain,P,{i=0,j=0,heading=nil},bridge.heading,
+            {weights=route.parameters.weights,road_material=config.road_material})
+        if not edge.ok then
+            return fail('composition_failed','far edge rejected: '..tostring(edge.code)..': '..tostring(edge.reason),edge.position)
+        end
+        local approach=surfaces
+        local far={}
+        for _,p in ipairs(edge.segment.columns) do
+            local id=key(p.x,p.z)
+            if approach[id] then return fail('composition_failed','far edge overlaps approach',copy(p)) end
+            if #surface_list>=50000 then
+                return fail('composition_budget','surface allocation limit reached',copy(p),{limit=50000,observed=#surface_list+1})
+            end
+            local q=copy(p); far[id]=q; surface_list[#surface_list+1]=q
+        end
+        for id,q in pairs(far) do surfaces[id]=q end
+        -- P is the lattice point on the far bank at deck height; only P+4 may differ.
+        local c4=terrain.get_column(P.x+dir.x*4,P.z+dir.z*4)
+        local c0=terrain.get_column(P.x,P.z)
+        if type(c0)~='table' or c0.ground_y~=bridge.deck_y or type(c4)~='table' or c4.status~='ok' then
+            return fail('composition_failed','bridge far bank is not at deck height',copy(P))
+        end
+        bridge_far={centerline={{x=P.x,y=P.y,z=P.z},{x=P.x+dir.x*4,y=c4.ground_y,z=P.z+dir.z*4}},headings={bridge.heading}}
+        local roads={}
+        for id,q in pairs(surfaces) do roads[id]=q end
+        for _,p in ipairs(request.start_seam.surfaces) do roads[key(p.x,p.z)]=roads[key(p.x,p.z)] or p end
+        for side=-1,1 do
+            for _,row in ipairs({1,far_row}) do
+                local x,z=at(row,side)
+                local q=roads[key(x,z)]
+                if not q or q.y~=bridge.deck_y then
+                    return fail('composition_failed','bridge cap is missing or not at deck height',{x=x,y=bridge.deck_y,z=z})
+                end
+            end
+        end
+        for _,p in ipairs(bridge_evidence.deck) do
+            if roads[key(p.x,p.z)] then return fail('composition_failed','bridge deck overlaps road',p) end
+        end
+        for _,p in ipairs(bridge_evidence.deck) do
+            for _,d in ipairs({{1,0},{-1,0},{0,1},{0,-1}}) do
+                local k=key(p.x+d[1],p.z+d[2])
+                if roads[k] and not bridge_caps[k] then
+                    return fail('composition_failed','bridge deck touches road beyond its caps',p)
+                end
+            end
+        end
+    end
     table.sort(surface_list, sort_nodes)
     for _,p in ipairs(surface_list) do
         for _,d in ipairs({{1,0},{0,1}}) do
@@ -218,6 +313,7 @@ function plans.compose(terrain, route, config)
     if terminal then
         for i=1,3 do local p=dock_evidence.deck[i]; locked[key(p.x,p.z)]=true end
     end
+    for id in pairs(bridge_caps) do locked[id]=true end
     if growth then
         local exact = {}
         for _,n in ipairs(request.start_seam.preserved) do exact[n.x..':'..n.y..':'..n.z] = n end
@@ -431,6 +527,57 @@ function plans.compose(terrain, route, config)
             end
         end
     end
+    if bridge then
+        local function id(p) return p.x..':'..p.y..':'..p.z end
+        local expected,written={},{}
+        for i,p in ipairs(expectations) do
+            if expected[id(p)] then return fail('composition_failed','duplicate approach expectation',p) end
+            expected[id(p)]={index=i,node=p}
+        end
+        for _,p in ipairs(writes) do
+            if written[id(p)] then return fail('composition_failed','duplicate approach write',p) end
+            written[id(p)]=p
+        end
+        for _,p in ipairs(bridge_evidence.expectations) do
+            local old=expected[id(p)]
+            if old then
+                if old.node.name~=nil then return fail('composition_failed','bridge evidence overlaps preserved seam',p) end
+                local ok,c=pcall(config.bridge_classify,{name=p.name,param2=p.param2},false)
+                if not ok or type(c)~='table' or c.kind~=old.node.kind or c.material~=old.node.material
+                    or (old.node.node_param2~=nil and c.node_param2~=old.node.node_param2)
+                    or old.node.protected~=false then
+                    return fail('composition_failed','bridge and approach observations conflict',p)
+                end
+                expectations[old.index]=copy(p)
+            else
+                if #expectations>=50000 then return fail('composition_budget','expectation allocation limit reached',p) end
+                expectations[#expectations+1]=copy(p)
+                expected[id(p)]={index=#expectations,node=p}
+            end
+        end
+        local function add(p,kind,material)
+            if written[id(p)] then return fail('composition_failed','conflicting bridge write',p) end
+            if #writes>=cap then return fail('write_budget','deduplicated write limit exceeded',p) end
+            local w={x=p.x,y=p.y,z=p.z,kind=kind,material=material}
+            writes[#writes+1]=w; written[id(w)]=w
+            if kind=='air' then counts.clear_count=counts.clear_count+1 end
+            return true
+        end
+        for _,p in ipairs(bridge_evidence.deck) do
+            local ok,err=add(p,'deck',bridge.material)
+            if not ok then return nil,err end
+            -- Replaceable plants or snow above the deck are cleared like road headroom.
+            for y=p.y+1,p.y+3 do
+                local e=expected[p.x..':'..y..':'..p.z]
+                local ok2,c=pcall(config.bridge_classify,{name=e.node.name,param2=e.node.param2},false)
+                if not ok2 or type(c)~='table' then return fail('composition_failed','bridge headroom is unclassified',e.node) end
+                if c.kind=='replaceable' then
+                    local ok3,err3=add({x=p.x,y=y,z=p.z},'air')
+                    if not ok3 then return nil,err3 end
+                end
+            end
+        end
+    end
     if #expectations>50000 then return fail('composition_budget','expectation allocation limit reached',nil,{limit=50000,observed=#expectations}) end
     table.sort(writes,sort_nodes); table.sort(expectations,sort_nodes)
     counts.write_count = #writes
@@ -443,8 +590,21 @@ function plans.compose(terrain, route, config)
     parameters.road_material = config.road_material
     -- Store only observations proven necessary for this geometry. Discovery
     -- includes entire columns, including potentially deep, irrelevant seabed.
-    local saved_request,saved_dock
-    if terminal then
+    local saved_request,saved_dock,saved_bridge
+    if bridge then
+        saved_bridge={}
+        for k,v in pairs(bridge) do if k~='observations' then saved_bridge[k]=copy(v) end end
+        saved_bridge.observations={}
+        for _,p in ipairs(bridge_evidence.expectations) do
+            local q=copy(p)
+            local c=config.bridge_classify({name=q.name,param2=q.param2},false)
+            q.kind,q.material=c.kind,c.material
+            saved_bridge.observations[#saved_bridge.observations+1]=q
+        end
+        saved_request={}
+        for k,v in pairs(request) do if k~='bridge' then saved_request[k]=copy(v) end end
+        saved_request.bridge=copy(saved_bridge)
+    elseif terminal then
         saved_dock={}
         for k,v in pairs(terminal) do if k~='observations' then saved_dock[k]=copy(v) end end
         saved_dock.observations={}
@@ -458,11 +618,12 @@ function plans.compose(terrain, route, config)
         for k,v in pairs(request) do if k~='terminal_dock' then saved_request[k]=copy(v) end end
         saved_request.terminal_dock=copy(saved_dock)
     else saved_request=copy(request) end
-    return {version=terminal and 4 or growth and 3 or has_connector and 2 or 1, seam_version=growth and 1 or nil,
+    return {version=bridge and 5 or terminal and 4 or growth and 3 or has_connector and 2 or 1, seam_version=growth and 1 or nil,
         connector_version=has_connector and 1 or nil, planner_version=1, raster_version=1, owner=terrain.owner,
         request=saved_request, endpoints=copy(request.provenance), survey_bounds=copy(terrain.bounds),
         centerline=copy(route.centerline), headings=copy(route.headings), parameters=parameters,
         cost=route.cost, metrics=metrics, writes=writes, expectations=expectations,
-        dock=terminal and {geometry=saved_dock} or nil}
+        dock=terminal and {geometry=saved_dock} or nil,
+        bridge=bridge and {geometry=saved_bridge,far=bridge_far} or nil}
 end
 return plans

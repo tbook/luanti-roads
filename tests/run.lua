@@ -378,6 +378,7 @@ dofile("tests/bridge_geometry.lua")
 dofile("tests/bridge_candidates.lua")
 dofile("tests/dock_construction.lua")
 dofile("tests/direct_dock_construction.lua")
+dofile("tests/bridge_construction.lua")
 
 dofile("tests/forest.lua")
 dofile("tests/connectors.lua")

@@ -456,7 +456,8 @@ end
 
 -- Optional final-attachment constraint of a growth request: the final heading
 -- must be one of one to three listed headings, and the goal must carry a
--- published-exit connector. Returns true, nil, set (a heading set, or nil when
+-- published-exit connector, except that a village or one-heading bridge attachment
+-- needs no connector. Returns true, nil, set (a heading set, or nil when
 -- the request has no such constraint) or nil, error.
 function seam.check_goal_attachment(request)
     local a=request.goal_attachment
@@ -466,14 +467,17 @@ function seam.check_goal_attachment(request)
         if connector~=nil then return changed('a growth goal connector needs a goal attachment') end
         return true,nil,nil
     end
-    local village=a and a.kind=='village' and connector==nil
+    local village=type(a)=='table' and a.kind=='village' and connector==nil
+    -- A routed bridge ends at its landing with exactly one cardinal heading.
+    local bridge=type(a)=='table' and a.kind=='bridge' and connector==nil
+        and array(a.headings,3) and #a.headings==1
     if type(a)~='table' or a.version~=1 or not array(a.headings,3) or #a.headings==0
-        or (not village and (type(connector)~='table' or connector.origin~='published_exit')) then
+        or (not village and not bridge and (type(connector)~='table' or connector.origin~='published_exit')) then
         return changed('invalid goal attachment')
     end
     local set={}
     for _,h in ipairs(a.headings) do
-        if not integer(h) or h<0 or h>7 or set[h] then return changed('invalid goal attachment headings') end
+        if not integer(h) or h<0 or h>7 or set[h] or (bridge and h%2~=0) then return changed('invalid goal attachment headings') end
         set[h]=true
     end
     return true,nil,set
