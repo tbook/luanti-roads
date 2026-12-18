@@ -684,4 +684,19 @@ test('no-landing errors name a blocking Towns exclusion and keep terrain detail 
     -- The same exit with no exclusion at all is still accepted.
     assert(sloped(spec))
 end)
+test('inspect_published_exit: a road exit accepts worn full blocks, a settlement exit does not',function()
+    local function env(access) return {access=access,load=function() end,classify=surface.classify,owner='roads:growth'} end
+    -- Road exit (our own road): a mossy cobble block stands in its cobble profile.
+    local access,overrides,desc=fixture.exit({x=1,z=0,p2=1},'flat',2)
+    desc.kind='road'
+    assert(connectors.inspect_published_exit(desc,env(access)),'the untouched road exit inspects')
+    overrides['2:1:0']={name='mcl_core:mossycobble',param2=0}
+    local ok,err=connectors.inspect_published_exit(desc,env(access))
+    assert(ok,tostring(err and err.reason))
+    -- Settlement exit (no kind): the same worn block is a changed published node.
+    access,overrides,desc=fixture.exit({x=1,z=0,p2=1},'flat',2)
+    overrides['2:1:0']={name='mcl_core:mossycobble',param2=0}
+    ok,err=connectors.inspect_published_exit(desc,env(access))
+    assert(not ok and err.reason=='published exit node changed',tostring(err and err.reason))
+end)
 print('ok - '..count..' connector inspection tests')

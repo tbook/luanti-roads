@@ -160,9 +160,12 @@ test('a village brick floor does not verify as an attached cobble road',function
     local top=p.x..':'..p.y..':'..p.z
     nodes[mid]='mcl_core:cobble'; nodes[top]='mcl_core:cobble'
     local ok,e=att:verify({endpoint=p}); assert(ok,tostring(e and e.reason))
-    nodes[mid]='mcl_core:stonebrick'
+    -- Our own planned road may wear: any road family is accepted at mid and top.
+    nodes[mid]='mcl_core:mossycobble'; nodes[top]='mcl_core:mossycobble'
+    ok,e=att:verify({endpoint=p}); assert(ok,tostring(e and e.reason))
+    nodes[mid]='mcl_core:dirt'
     ok,e=att:verify({endpoint=p}); assert(not ok and e.code=='attachment_unverified' and e.reason:find('level road'))
-    nodes[mid]='mcl_core:cobble'; nodes[top]='mcl_stairs:slab_stonebrick'
+    nodes[mid]='mcl_core:cobble'; nodes[top]='mcl_core:dirt'
     ok,e=att:verify({endpoint=p}); assert(not ok and e.code=='attachment_unverified' and e.reason:find('arrival surface'))
     nodes[top]='mcl_stairs:slab_cobble'
     ok,e=att:verify({endpoint=p}); assert(ok,tostring(e and e.reason))

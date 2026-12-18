@@ -234,7 +234,7 @@ function destinations.new(ops)
             if ops.load then ops.load({x=w.x,y=w.y-1,z=w.z},{x=w.x,y=w.y+3,z=w.z}) end
             local middle={x=(w.x+endpoint.x)/2,y=w.y,z=(w.z+endpoint.z)/2}
             local mid=ops.access.get_node(middle)
-            if not mid or not materials.is_default_full(mid.name) or protected(middle) then
+            if not mid or not materials.is_road_full(mid.name) or protected(middle) then
                 return err("attachment_unverified","the walking patch has no level road connection",{position=middle})
             end
             local floor=ops.access.get_node(w); local floor_kind=floor and ops.surface.classify(floor,false)
@@ -252,7 +252,7 @@ function destinations.new(ops)
             end
             local p={x=endpoint.x,y=endpoint.y,z=endpoint.z}
             local top=ops.access.get_node(p)
-            if not top or not materials.is_default_road(top.name) or protected(p) then
+            if not top or not materials.is_road(top.name) or protected(p) then
                 return err("attachment_unverified","arrival surface is missing, changed or protected")
             end
             for dy=1,3 do

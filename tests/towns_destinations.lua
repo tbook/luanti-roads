@@ -63,6 +63,11 @@ test('a published flat width-2 exit is reached by a real walkable arrival and it
     assert(reached['120:0'] and reached['120:-1'], 'the walking path reaches the exit rows')
     local record = assert(h.growth_store:load_record(road.last_segment_id))
     assert(record.attachment and record.attachment.kind == 'published_exit' and #record.attachment.nodes > 0)
+    -- Connector transition surfaces stay cobble (plans.lua plain set): the recorded road blocks are cobble.
+    local materials = dofile('src/road_materials.lua')
+    for _, n in ipairs(record.attachment.nodes) do
+        if materials.is_road_full(n.name) then assert(n.name == 'mcl_core:cobble', n.name) end
+    end
     local report = assert(h.growth:inspect(road_id, 'admin'))
     assert(report.world.status == 'matches_intended' and report.world.attachment.matches)
 end)
