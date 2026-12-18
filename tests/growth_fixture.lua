@@ -11,6 +11,7 @@ local plans = dofile('src/plans.lua')
 local build = dofile('src/build.lua')
 local surface = dofile('src/surface.lua')
 local dock_geometry = dofile('src/dock_geometry.lua')
+local bridge_geometry = dofile('src/bridge_geometry.lua')
 local outward = dofile('src/outward.lua')
 local outward_store = dofile('src/outward_store.lua')
 local growth = dofile('src/growth.lua')
@@ -20,6 +21,7 @@ local fx = dofile('tests/outward_fixture.lua')
 assert(edges.set_raster(raster)); assert(planner.set_edges(edges)); assert(plans.set_dependencies(raster, edges))
 planner.set_seam_dependencies(seam, raster); plans.set_seam_dependency(seam); build.set_seam_dependencies(seam, raster)
 build.set_dock_dependency(dock_geometry)
+build.set_bridge_dependency(bridge_geometry)
 local SID, EAST = 'auto:3:-2', '+x:0:0'
 local STONE, COBBLE = 'mcl_core:stone', 'mcl_core:cobble'
 local function copy(v)
@@ -177,6 +179,7 @@ local function harness(options)
     local function compose(terrain, route, c)
         if h.compose_script then return h.compose_script(terrain,route,c) end
         c.dock_geometry, c.dock_classify = dock_geometry, surface.classify
+        c.bridge_geometry, c.bridge_classify = bridge_geometry, surface.classify
         local plan, err = plans.compose(terrain, route, c)
         if plan and h.compose_override then return h.compose_override(plan) end
         return plan, err
@@ -196,6 +199,7 @@ local function harness(options)
             world_config = function() return config end,
             survey = h.survey, start_survey = h.start_survey, new_planner = new_planner, compose = compose,
             dock_candidates = options.dock_candidates,
+            bridge_candidates = options.bridge_candidates, bridge_geometry = options.bridge_candidates and bridge_geometry or nil,
             start_build = h.start_build, save_interval = function() return 5.3 end, towns = options.growth_towns,
             wrap_terrain = options.growth_towns and (options.wrap_terrain or function(t) return t end) or nil,
             find_operation = function(id) return outward_service and outward_service:operation(id) end,

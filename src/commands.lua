@@ -213,6 +213,17 @@ function commands.growth_summary(s,auto)
         lines[#lines+1]="Last segment "..tostring(s.last_segment_id).."."
     end
     for _,line in ipairs(commands.growth_destination_lines(s)) do lines[#lines+1]=line end
+    local bridge=type(s.bridge)=="table" and s.bridge or nil
+    if bridge and bridge.ran then
+        lines[#lines+1]=string.format("Bridge fallback: %d sites, %d qualified, %d rejected, %d observations; %d of %d search expansions remain%s.",
+            bridge.sites or 0, bridge.qualified or 0, bridge.rejected or 0, bridge.observations or 0,
+            bridge.remaining_expansions or 0, 8000, bridge.reason and ("; "..bridge.reason) or "")
+        for _,r in ipairs(bridge.routes or {}) do
+            lines[#lines+1]="Bridge landing "..fmt_point(r.landing)..": "..tostring(r.code)
+                ..(r.reason and (" - "..r.reason) or "").." ("..tostring(r.expansions or 0).." expansions)."
+        end
+        if bridge.far then lines[#lines+1]="Bridge landing "..fmt_point(bridge.landing)..", far bank "..fmt_point(bridge.far).."." end
+    end
     local dock=type(s.dock)=="table" and s.dock or nil
     if dock then
         lines[#lines+1]=string.format("Dock fallback: %s; %d sites, %d qualified, %d rejected, %d observations; %d of %d search expansions remain%s.",

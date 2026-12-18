@@ -313,11 +313,11 @@ test('destination attempts reserve bounded land and dock allowances', function()
     assert(h.run_cycle(road_id))
     assert(#h.allowances == 4)
     assert(h.allowances[1] == 50000 and h.allowances[2] == 50000, 'each destination attempt is capped at 50,000')
-    assert(h.allowances[3] == 19000 and h.allowances[4] == 19000, 'land fallback shares 38,000')
+    assert(h.allowances[3] == 15000 and h.allowances[4] == 15000, 'land fallback shares 30,000')
     local road = h.road(road_id)
     assert(road.state == 'stopped' and road.stop.code == 'expansion_budget' and h.builds == 0)
     assert(#road.stop.attempted == 4 and road.stop.attempted[1].kind == 'destination' and road.stop.attempted[4].kind == 'fallback')
-    assert(road.attempts[1].expansions == 138000)
+    assert(road.attempts[1].expansions == 130000)
 
     -- Unspent destination allowance does not enlarge the bounded land share.
     h = harness()
@@ -326,8 +326,8 @@ test('destination attempts reserve bounded land and dock allowances', function()
     install_attachment(h, {reject = 'scripted'})
     failing_planner(h, 'bounded_no_route')
     assert(h.run_cycle(road_id))
-    assert(#h.allowances == 2 and h.allowances[1] == 19000
-        and h.allowances[2] == 38000 - 10,
+    assert(#h.allowances == 2 and h.allowances[1] == 15000
+        and h.allowances[2] == 30000 - 10,
         'the second fallback attempt takes everything the first left')
     local stop = h.road(road_id).stop
     assert(stop.code == 'bounded_no_route' and #stop.attempted == 4 and h.surveys == 2)
@@ -351,7 +351,7 @@ test('a destination that exhausts its own allowance does not end the cycle: fall
     local road = h.road(road_id)
     assert(road.state == 'open' and road.endpoint.x == 144 and h.builds == 1)
     assert(road.attempts[1].targets[1].outcome == 'expansion_budget' and road.attempts[1].result == 'directional')
-    assert(h.allowances[1] == 50000 and h.allowances[2] == 19000 and #h.allowances == 2, 'fallback searched on')
+    assert(h.allowances[1] == 50000 and h.allowances[2] == 15000 and #h.allowances == 2, 'fallback searched on')
     assert(road.attempts[1].expansions >= 50000, 'the spent work still counts toward the cycle')
 end)
 
