@@ -2,6 +2,7 @@
 -- Pure composition of a route against the same immutable terrain snapshot.
 local plans = {}
 local raster, edges, seam, shapes
+local materials=dofile((debug.getinfo(1,'S').source:match('^@(.*)[/\\]') or '.')..'/road_materials.lua')
 -- Two-node plants cleared as a pair. Keys are canonical materials (surface.lua).
 local TALL_TOP = {['mcl_flowers:double_fern']='mcl_flowers:double_fern_top',
     ['mcl_flowers:double_grass']='mcl_flowers:double_grass_top'}
@@ -320,10 +321,10 @@ function plans.compose(terrain, route, config)
         for _,p in ipairs(request.start_seam.surfaces) do
             locked[key(p.x,p.z)] = true
             local n = exact[p.x..':'..p.y..':'..p.z]
-            if n and n.name ~= 'mcl_core:cobble' then fixed[key(p.x,p.z)] = n end
+            if n and not materials.is_road_full(n.name) then fixed[key(p.x,p.z)] = n end
         end
     end
-    local shaping = config.shapes ~= false and config.road_material == 'mcl_core:cobble'
+    local shaping = config.shapes ~= false and config.road_material == materials.default.full
         and type(shapes) == 'table' and type(shapes.layout) == 'function'
     if not shaping and next(fixed) then
         -- Full blocks beside a fixed slab or stair could leave a step above half a node.
@@ -340,7 +341,7 @@ function plans.compose(terrain, route, config)
             local col = terrain.get_column(p.x,p.z)
             local entry = type(col) == 'table' and col.status == 'ok' and type(col.band) == 'table'
                 and col.band[p.y-col.ground_y]
-            if type(entry) ~= 'table' or entry.kind == 'natural' and entry.material == 'mcl_core:cobble' then
+            if type(entry) ~= 'table' or entry.kind == 'natural' and materials.is_road_full(entry.material) then
                 locked[key(p.x,p.z)] = true
             end
             local f = fixed[key(p.x,p.z)]
@@ -348,6 +349,7 @@ function plans.compose(terrain, route, config)
             if f then input[i].name = f.name; input[i].param2 = f.param2 end
         end
         local ok, layout = pcall(shapes.layout, input)
+        if ok and type(layout) == 'table' then ok, layout = pcall(materials.skin, layout) end
         if not (ok and type(layout) == 'table') and next(fixed) then
             -- Full blocks beside a fixed slab or stair could leave a step above
             -- half a node, so a failed layout cannot fall back here.
@@ -355,7 +357,7 @@ function plans.compose(terrain, route, config)
         end
         if ok and type(layout) == 'table' then
             for _,q in ipairs(layout) do
-                if q.name ~= 'mcl_core:cobble' then shaped[key(q.x,q.z)] = {name=q.name, param2=q.param2} end
+                if not materials.is_road_full(q.name) then shaped[key(q.x,q.z)] = {name=q.name, param2=q.param2} end
             end
         end
     end
@@ -371,7 +373,7 @@ function plans.compose(terrain, route, config)
     end
     local function write(p,y,kind,material,entry)
         local noop = kind == 'air' and entry.kind == 'air'
-            or kind == 'road' and entry.material == config.road_material and entry.kind == 'natural'
+            or kind == 'road' and (entry.material == config.road_material or materials.is_road_full(entry.material)) and entry.kind == 'natural'
             or kind == 'fill' and entry.material == material and entry.kind == 'natural'
         if noop then return true end
         if #writes >= cap then return false end
@@ -413,7 +415,7 @@ function plans.compose(terrain, route, config)
             elseif y>r then kind='air'
             elseif r>g and y>g then kind='fill'; material=col.fill_material or col.material end
             local noop=kind=='air' and entry.kind=='air'
-                or kind=='road' and entry.kind=='natural' and entry.material==config.road_material
+                or kind=='road' and entry.kind=='natural' and (entry.material==config.road_material or materials.is_road_full(entry.material))
                 or kind=='road' and exact and entry.kind=='natural' and entry.material==seam.canonical(exact.name)
                     and (entry.node_param2 or 0)==exact.param2
                 or kind=='fill' and entry.kind=='natural' and entry.material==material

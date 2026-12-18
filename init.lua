@@ -3,6 +3,7 @@ local modname=core.get_current_modname()
 local modpath=core.get_modpath(modname)
 local function load(path) return dofile(modpath.."/"..path) end
 
+local road_materials=load("src/road_materials.lua")
 local raster=load("src/raster.lua")
 local edges=load("src/edges.lua")
 local planner=load("src/planner.lua")
@@ -58,8 +59,8 @@ local function world_config()
     local world,err=voxelibre.world_config(core,vars,survey.ENGINE_COORD_LIMIT)
     if not world then return nil,err end
     return {world=world,
-        planner={weights={slope=4,turn=2,cut=1,fill=1},road_material="mcl_core:cobble"},
-        composition={road_material="mcl_core:cobble",shapes=true},
+        planner={weights={slope=4,turn=2,cut=1,fill=1},road_material=road_materials.default.full},
+        composition={road_material=road_materials.default.full,shapes=true},
     }
 end
 

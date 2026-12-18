@@ -2,6 +2,7 @@
 -- Read-only terminal dock discovery. Call step from the caller's existing
 -- scheduled work loop; no mapblocks are loaded or emerged here.
 local dock = {}
+local materials=dofile((debug.getinfo(1,'S').source:match('^@(.*)[/\\]') or '.')..'/road_materials.lua')
 local MAX_OBSERVATIONS, MAX_SITES, MAX_RESULTS = 200000, 256, 3
 local function integer(n) return type(n)=='number' and n==math.floor(n) and math.abs(n)<=31000 end
 local function copy(t) if type(t)~='table' then return t end local r={} for k,v in pairs(t) do r[k]=copy(v) end return r end
@@ -73,7 +74,7 @@ function dock.new(terrain, endpoint, outward, access, classify, has_timer, cycle
             if row>1 then direct=false; break end
             if row==1 and math.abs(side)<=1 then
                 local n=nodes[p.x..':'..p.y..':'..p.z]
-                if p.y~=endpoint.y or not n or n.name~='mcl_core:cobble' or (n.param2 or 0)~=0 then direct=false; break end
+                if p.y~=endpoint.y or not n or not materials.is_road_full(n.name) or (n.param2 or 0)~=0 then direct=false; break end
                 fronts[side]=true
             end
         end

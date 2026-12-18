@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Pure geometry only. This does not validate terrain or authorize construction.
 local dock = {}
+local materials=dofile((debug.getinfo(1,'S').source:match('^@(.*)[/\\]') or '.')..'/road_materials.lua')
 local LIMIT = 31000
 local function integer(n)
     return type(n) == 'number' and n == math.floor(n) and math.abs(n) <= LIMIT
@@ -190,7 +191,7 @@ function dock.direct_join(candidate, patch)
         local x,z = candidate.landing.x+dx-dz*side,candidate.landing.z+dz+dx*side
         local id=x..':'..z
         local p,n=surfaces[id],nodes[x..':'..candidate.landing.y..':'..z]
-        if not p or p.y ~= candidate.landing.y or not n or n.name ~= 'mcl_core:cobble'
+        if not p or p.y ~= candidate.landing.y or not n or not materials.is_road_full(n.name)
             or (n.param2 or 0) ~= 0 then return nil, 'direct dock requires a full road cap' end
         front[id]=true
     end

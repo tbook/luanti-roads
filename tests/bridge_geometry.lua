@@ -263,6 +263,9 @@ for _, d in ipairs(DIRECTIONS) do
     local c = candidate(d, 4)
     accepted(c, 'direct evidence')
     assert(geometry.direct_join(c, join_patch(c)), 'direct join must accept the full cap')
+    local brick = join_patch(c)
+    for _, q in ipairs(brick.preserved) do q.name = 'mcl_core:stonebrick' end
+    assert(geometry.direct_join(c, brick), 'direct join must accept another family full cap')
     local bad = join_patch(c); bad.preserved[1].name = 'mcl_stairs:slab_cobble'
     assert(not geometry.direct_join(c, bad), 'slab cap must be rejected')
     bad = join_patch(c); bad.preserved[2].param2 = 1

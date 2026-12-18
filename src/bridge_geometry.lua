@@ -3,6 +3,7 @@
 -- Version 1 plain bridge: a flat 3-wide deck from row 2 to row F-1, where row F
 -- is the first far-bank row. See docs/bridges.md (Geometry and Crossing rule).
 local bridge = {}
+local materials=dofile((debug.getinfo(1,'S').source:match('^@(.*)[/\\]') or '.')..'/road_materials.lua')
 local LIMIT = 31000
 local MAX_SPAN = 16
 local MAX_EXPECTATIONS = 50000
@@ -216,7 +217,7 @@ function bridge.direct_join(candidate, patch)
         local z = candidate.landing.z + dz + dx * side
         local id = x .. ':' .. z
         local p, n = surfaces[id], nodes[key(x, candidate.landing.y, z)]
-        if not p or p.y ~= candidate.landing.y or not n or n.name ~= 'mcl_core:cobble'
+        if not p or p.y ~= candidate.landing.y or not n or not materials.is_road_full(n.name)
             or (n.param2 or 0) ~= 0 then return nil, 'direct bridge requires a full road cap' end
         front[id] = true
     end

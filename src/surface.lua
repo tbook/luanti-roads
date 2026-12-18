@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Read-only VoxeLibre adapter. No engine calls occur after snapshot creation.
 local surface = {}
+local materials=dofile((debug.getinfo(1,'S').source:match('^@(.*)[/\\]') or '.')..'/road_materials.lua')
 local classes = {}
 local walkable_leaves = {}
 -- Seasons variants and sweet berry growth stages classify as the node they
@@ -23,6 +24,9 @@ allow("natural", {"mcl_core:stone", "mcl_core:dirt", "mcl_core:dirt_with_grass",
     "mcl_core:stone_with_gold", "mcl_core:stone_with_redstone", "mcl_core:stone_with_redstone_lit",
     "mcl_core:stone_with_lapis", "mcl_core:stone_with_emerald", "mcl_core:stone_with_diamond",
     "mcl_copper:stone_with_copper"})
+-- Road family full blocks classify like cobble: an existing road is ground a new road may join or cross.
+-- Their slabs and stairs are obstacles, as cobble ones are.
+for _, family in ipairs(materials.families) do allow("natural", {family.full}) end
 local leaves = {"mcl_core:leaves", "mcl_core:darkleaves", "mcl_core:jungleleaves",
     "mcl_core:acacialeaves", "mcl_core:spruceleaves", "mcl_core:birchleaves",
     "mcl_mangrove:mangroveleaves"}

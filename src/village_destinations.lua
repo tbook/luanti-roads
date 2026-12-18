@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
+local materials=dofile((debug.getinfo(1,'S').source:match('^@(.*)[/\\]') or '.')..'/road_materials.lua')
 -- Roads destination attachment for published Living Villages records.
 local destinations = {}
 local KIND = "village"
@@ -233,7 +234,7 @@ function destinations.new(ops)
             if ops.load then ops.load({x=w.x,y=w.y-1,z=w.z},{x=w.x,y=w.y+3,z=w.z}) end
             local middle={x=(w.x+endpoint.x)/2,y=w.y,z=(w.z+endpoint.z)/2}
             local mid=ops.access.get_node(middle)
-            if not mid or mid.name~="mcl_core:cobble" or protected(middle) then
+            if not mid or not materials.is_default_full(mid.name) or protected(middle) then
                 return err("attachment_unverified","the walking patch has no level road connection",{position=middle})
             end
             local floor=ops.access.get_node(w); local floor_kind=floor and ops.surface.classify(floor,false)
@@ -251,8 +252,7 @@ function destinations.new(ops)
             end
             local p={x=endpoint.x,y=endpoint.y,z=endpoint.z}
             local top=ops.access.get_node(p)
-            if not top or (top.name~="mcl_core:cobble" and top.name~="mcl_stairs:slab_cobble"
-                and top.name~="mcl_stairs:stair_cobble") or protected(p) then
+            if not top or not materials.is_default_road(top.name) or protected(p) then
                 return err("attachment_unverified","arrival surface is missing, changed or protected")
             end
             for dy=1,3 do

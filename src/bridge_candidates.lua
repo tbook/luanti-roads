@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
+local materials=dofile((debug.getinfo(1,'S').source:match('^@(.*)[/\\]') or '.')..'/road_materials.lua')
 -- Read-only resumable bridge discovery, the bridge counterpart of
 -- dock_candidates.lua. Each site reads only the nodes the crossing rule names
 -- (docs/bridges.md, Crossing rule and Discovery). Call step from the caller's
@@ -71,7 +72,7 @@ local function direct_direction(endpoint, patch)
         if row > 1 then return nil end
         if row == 1 and math.abs(side) <= 1 then
             local n = nodes[p.x .. ':' .. p.y .. ':' .. p.z]
-            if p.y ~= endpoint.y or not n or n.name ~= 'mcl_core:cobble' or (n.param2 or 0) ~= 0 then return nil end
+            if p.y ~= endpoint.y or not n or not materials.is_road_full(n.name) or (n.param2 or 0) ~= 0 then return nil end
             fronts[side] = true
         end
     end

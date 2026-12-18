@@ -86,6 +86,13 @@ for _,d in ipairs({{1,0,0},{0,1,2},{-1,0,4},{0,-1,6}}) do for _,rise in ipairs({
     while #stale_queue>0 do table.remove(stale_queue,1)() end
     assert(stale_outcome and stale_outcome.code=='stale_plan' and stale_writes==0)
     nodes[key(water)]=original_water
+    -- A stored plan names its road material: cobble stays valid, a non-road block does not.
+    local stored=plan.parameters.road_material
+    assert(stored=='mcl_core:cobble')
+    plan.parameters.road_material='mcl_core:stone'
+    assert(not build.new(plan,{after=function() end,load=function() end,now=function() return 0 end,access=access,
+        has_timer=timer,classify=surface.classify,write=function() end},function() end))
+    plan.parameters.road_material=stored
     local queue,writes,outcome={}, {},nil
     local job,build_error=build.new(plan,{after=function(_,f) queue[#queue+1]=f end,load=function() end,
         now=function() return 0 end,access=access,has_timer=timer,classify=surface.classify,
