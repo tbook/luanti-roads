@@ -101,11 +101,77 @@ local function scramble(h)
     h = (h + math.floor(h / 4096)) % HASH_MOD
     return h
 end
-function materials.wear_hash(x, z)
+local function salted_hash(x, z, salt)
     x, z = math.floor(x), math.floor(z)
     local h = scramble(x % HASH_MOD)
     h = scramble((h + z % HASH_MOD) % HASH_MOD)
-    return scramble((h + 7919) % HASH_MOD)
+    return scramble((h + salt) % HASH_MOD)
+end
+function materials.wear_hash(x, z) return salted_hash(x, z, 7919) end
+-- Border mixing must not be correlated with wear. A different final salt alone
+-- is not enough (the two came out mutually exclusive), so the blend hash also
+-- samples the field at a shifted column and runs one more scramble round.
+local BLEND_SALT = 104729
+-- Mixes two families at a column: returns b with probability t, else a. t<=0 is
+-- always a and t>=1 always b. Deterministic in (x, z); shared with any future
+-- paving that fades between two materials.
+function materials.blend(a, b, t, x, z)
+    if t <= 0 then return a end
+    if t >= 1 then return b end
+    return scramble(salted_hash(x + 40009, z + 90001, BLEND_SALT)) / HASH_MOD < t and b or a
+end
+
+-- Biome to family. VoxeLibre biome names are matched by lowercase substring in
+-- order, first hit wins (so MangroveSwamp is swamp, not anything later). No match,
+-- or an unknown biome, is cobble. Desert uses smooth red sandstone because
+-- VoxeLibre desert villages already pave paths with smooth sandstone.
+materials.BIOME_RULES = {
+    {'desert', 'smooth_red_sandstone'}, {'mesa', 'smooth_red_sandstone'},
+    {'taiga', 'stone_brick'}, {'iceplains', 'stone_brick'},
+    {'swamp', 'mud_brick'}, {'mangrove', 'mud_brick'},
+    {'jungle', 'mossy_cobble'},
+}
+function materials.family_for_biome(name)
+    if type(name) ~= 'string' then return materials.default end
+    name = name:lower()
+    for _, rule in ipairs(materials.BIOME_RULES) do
+        if name:find(rule[1], 1, true) then return by_id[rule[2]] end
+    end
+    return materials.default
+end
+
+-- Biome sampling is bounded: the biome is asked once per BLEND_CELL x BLEND_CELL
+-- cell (at the cell centre, at the height of the first column to ask) and cached,
+-- plus at most the neighbouring cell across the nearest cell edge. A column mixes
+-- its own cell's family with that neighbour's, the neighbour's share falling
+-- linearly from 1/2 at the shared edge to 0 at the cell centre, so a border fades
+-- over about one cell width. `biome_at(x, y, z)` returns a biome name or nil.
+materials.BLEND_CELL = 6
+function materials.family_sampler(biome_at)
+    local cache = {}
+    local N = materials.BLEND_CELL
+    local function cell_family(cx, cz, y)
+        local k = cx .. ':' .. cz
+        local f = cache[k]
+        if not f then
+            local ok, name = pcall(biome_at, cx * N + math.floor(N / 2), y, cz * N + math.floor(N / 2))
+            f = materials.family_for_biome(ok and name or nil)
+            cache[k] = f
+        end
+        return f
+    end
+    return function(x, y, z)
+        local cx, cz = math.floor(x / N), math.floor(z / N)
+        local own = cell_family(cx, cz, y)
+        -- Offset from the cell centre; the larger axis picks the nearer edge.
+        local ox, oz = x + 0.5 - (cx * N + N / 2), z + 0.5 - (cz * N + N / 2)
+        local nx, nz, d = cx, cz, 0
+        if math.abs(ox) >= math.abs(oz) then nx = cx + (ox < 0 and -1 or 1); d = math.abs(ox)
+        else nz = cz + (oz < 0 and -1 or 1); d = math.abs(oz) end
+        local other = cell_family(nx, nz, y)
+        if other == own then return own end
+        return materials.blend(own, other, 0.5 * (1 - d / (N / 2)), x, z)
+    end
 end
 -- Family a full block at (x, z) wears to, or nil when it stays cobble.
 function materials.wear_family(x, z)
@@ -125,15 +191,19 @@ end
 
 -- Skinning: the node name for one layout column. The answer depends only on
 -- (x, z) and kind (no randomness) so rebuilds and repairs reproduce the same
--- blocks. Only full blocks may wear; slabs and stairs stay cobble.
-function materials.skin_node(x, y, z, kind, param2)
-    local f = materials.default
-    if kind == 'full' then f = materials.wear_family(x, z) or f end
+-- blocks. `base` is the biome family (default cobble). Slabs and stairs use it.
+-- Wear only replaces cobble full blocks: a biome family is already a deliberate
+-- look, and wearing it to cobble-family blocks would undo that.
+function materials.skin_node(x, y, z, kind, param2, base)
+    local f = base or materials.default
+    if kind == 'full' and f == materials.default then f = materials.wear_family(x, z) or f end
     return f[kind], param2
 end
 -- Maps a road_shapes.layout result to skinned nodes in the same order.
-function materials.skin(layout)
+-- `biome_at(x, y, z)` (optional) names the biome; without it the road is cobble.
+function materials.skin(layout, biome_at)
     local result = {}
+    local sample = biome_at and materials.family_sampler(biome_at)
     for i, q in ipairs(layout) do
         local kind = materials.kind_of(q.name)
         if not kind then return nil, 'layout contains a non-road node' end
@@ -141,7 +211,8 @@ function materials.skin(layout)
             -- A fixed (preserved) node keeps its own family.
             result[i] = {x=q.x, y=q.y, z=q.z, name=q.name, param2=q.param2}
         else
-            local name, param2 = materials.skin_node(q.x, q.y, q.z, kind, q.param2)
+            local name, param2 = materials.skin_node(q.x, q.y, q.z, kind, q.param2,
+                sample and sample(q.x, q.y, q.z))
             if not name then return nil, 'family has no node for shape' end
             result[i] = {x=q.x, y=q.y, z=q.z, name=name, param2=param2}
         end

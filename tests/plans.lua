@@ -371,6 +371,31 @@ test('long roads wear some full writes while slabs and stairs stay cobble', func
     assert(worn < full, 'most full blocks stay cobble')
     assert(shaped > 0, 'the stepped fixture must produce shaped writes')
 end)
+test('compose skins by the injected biome lookup and stays reproducible', function()
+    local materials = dofile('src/road_materials.lua')
+    local t = fixture.rectangle(-4,140,-4,4,0)
+    for x=0,140 do for z=-4,4 do
+        t:set_column(x,z,(x>=6 and 1 or 0)+(x>=10 and 1 or 0)+(x>=60 and 1 or 0)+(x>=64 and 1 or 0))
+    end end
+    local r = cobble_route(t,{x=0,y=0,z=0},{x=120,y=4,z=0})
+    local function biome_at(x) return x < 60 and 'Swampland' or 'Plains' end
+    local function cfg() return {road_material='mcl_core:cobble', biome_at=function(x,y,z) return biome_at(x) end} end
+    local p = assert(plans.compose(t,r,cfg()))
+    local q = assert(plans.compose(t,r,cfg()))
+    assert(p.parameters.road_material == 'mcl_core:cobble')
+    local mud, cobble = 0, 0
+    for i,w in ipairs(p.writes) do
+        assert(w.name == q.writes[i].name and w.param2 == q.writes[i].param2)
+        if w.kind == 'road' then
+            local f = w.name and materials.family_of(w.name)
+            if f and f.id == 'mud_brick' then mud = mud + 1; assert(w.x < 70) end
+            if w.x > 70 then assert(not f or f.id ~= 'mud_brick') end
+            if not w.name or (f and f.id == 'cobble') then cobble = cobble + 1 end
+        end
+    end
+    assert(mud > 0 and cobble > 0, 'both families appear')
+    assert(select(1, plans.compose(t,r,{road_material='mcl_core:cobble'})))
+end)
 test('stair stamping writes each orientation onto unlocked road writes only', function()
     -- Stub layout: every unlocked column becomes a stair facing `facing`; locked
     -- columns stay full. The locked set comes from what compose actually passed.
