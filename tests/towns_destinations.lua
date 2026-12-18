@@ -534,6 +534,8 @@ test('verification rejects a broken road, a changed exit and a wrong final headi
     local keep = h.access.get_node({x = mid.x, y = mid.y, z = mid.z})
     expect_fail(function() h.set(mid.x, mid.y, mid.z, {name = 'air', param2 = 0}) end,
         function() h.set(mid.x, mid.y, mid.z, keep) end, 'road block')
+    expect_fail(function() h.set(mid.x, mid.y, mid.z, {name = 'mcl_core:stonebrick', param2 = 0}) end,
+        function() h.set(mid.x, mid.y, mid.z, keep) end, 'road block')
     expect_fail(function() h.set(mid.x, mid.y + 2, mid.z, {name = 'mcl_core:stone', param2 = 0}) end,
         function() h.set(mid.x, mid.y + 2, mid.z, {name = 'air', param2 = 0}) end, 'three clear nodes')
     expect_fail(function() h.set(117, 0, 0, {name = 'mcl_core:stone', param2 = 0}) end,

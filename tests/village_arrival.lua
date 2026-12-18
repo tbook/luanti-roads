@@ -151,6 +151,23 @@ test('local walking clearance: headroom, support, protection and walking space a
     assert(not got and why.code=='blocked_destination','an isolated endpoint without walking space is refused')
 end)
 
+test('a village brick floor does not verify as an attached cobble road',function()
+    local rec=base_record(); local d,desc=setup(rec)
+    local att=final(d,desc)
+    local arrival=assert(att:endpoint(flat,{start={x=-20,y=0,z=4}}))
+    local p,w=arrival.goal.resolved,arrival.walking_patch
+    local mid=((p.x+w.x)/2)..':'..p.y..':'..((p.z+w.z)/2)
+    local top=p.x..':'..p.y..':'..p.z
+    nodes[mid]='mcl_core:cobble'; nodes[top]='mcl_core:cobble'
+    local ok,e=att:verify({endpoint=p}); assert(ok,tostring(e and e.reason))
+    nodes[mid]='mcl_core:stonebrick'
+    ok,e=att:verify({endpoint=p}); assert(not ok and e.code=='attachment_unverified' and e.reason:find('level road'))
+    nodes[mid]='mcl_core:cobble'; nodes[top]='mcl_stairs:slab_stonebrick'
+    ok,e=att:verify({endpoint=p}); assert(not ok and e.code=='attachment_unverified' and e.reason:find('arrival surface'))
+    nodes[top]='mcl_stairs:slab_cobble'
+    ok,e=att:verify({endpoint=p}); assert(ok,tostring(e and e.reason))
+end)
+
 test('stale records, terrain and protection reject without success',function()
     local rec=base_record(); local d,desc=setup(rec)
     local att=final(d,desc)
@@ -180,4 +197,4 @@ test('stale records, terrain and protection reject without success',function()
     local _,why2=gone.attachments.village:resolve(desc,{mode='final',road_id='r'}); assert(why2.code=='stale_destination')
 end)
 
-print('ok - 10 village arrival tests')
+print('ok - 11 village arrival tests')

@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Exact, read-only validation of a bounded continuation patch.
 local seam = {}
+local materials=dofile((debug.getinfo(1,'S').source:match('^@(.*)[/\\]') or '.')..'/road_materials.lua')
 
 local function integer(n)
     return type(n)=='number' and n==n and n~=math.huge and n~=-math.huge
@@ -12,12 +13,7 @@ local function changed(reason, position)
 end
 
 -- Road nodes a seam may preserve; same allowlist as build.lua's write_shape_ok.
-local shaped_road={['mcl_core:cobble']={[0]=true},['mcl_stairs:slab_cobble']={[0]=true},
-    ['mcl_stairs:stair_cobble']={[0]=true,[1]=true,[2]=true,[3]=true}}
-local function road_node_ok(name,param2)
-    local allowed=type(name)=='string' and shaped_road[name]
-    return allowed and allowed[param2]==true or false
-end
+local function road_node_ok(name,param2) return materials.shape_ok(name,param2) end
 local classify_node
 function seam.set_classify(f) classify_node=f end
 
@@ -398,7 +394,7 @@ function seam.check_request(raster, request, terrain, access, has_timer)
     for _,surface in ipairs(request.start_seam.surfaces) do
         local ok,col=pcall(terrain.get_column,surface.x,surface.z)
         local top_node=exact[key3(surface)]
-        local shaped=top_node and top_node.name~='mcl_core:cobble'
+        local shaped=top_node and not materials.is_road_full(top_node.name)
             and road_node_ok(top_node.name,top_node.param2)
         if not ok or type(col)~='table'
             or (col.status~='ok' and not (col.status=='structure' and shaped))

@@ -2,6 +2,7 @@
 -- Pure terrain-aware validation and cost for one rasterized lattice edge.
 local edges = {}
 local raster
+local materials=dofile((debug.getinfo(1,'S').source:match('^@(.*)[/\\]') or '.')..'/road_materials.lua')
 
 -- Two-node plants cleared as a pair. Keys are canonical materials (surface.lua).
 local TALL_TOP = {["mcl_flowers:double_fern"] = "mcl_flowers:double_fern_top",
@@ -109,7 +110,7 @@ local function validate_preserved(endpoint,c,raw,transition_columns)
         if not selected then return nil,'selected shaped node is not preserved' end
         offset_min,offset_max=o.min,o.max
     else
-        if not selected or (selected.name~='mcl_stairs:stair_cobble' and selected.name~='mcl_stairs:slab_cobble') then
+        if not selected or (not materials.is_road_stair(selected.name) and not materials.is_road_slab(selected.name)) then
             return nil,'selected shaped node is not preserved'
         end
         for _,sign in ipairs({-1,1}) do for n=1,5 do
@@ -133,9 +134,9 @@ local function validate_preserved(endpoint,c,raw,transition_columns)
         local node=get(x,y,z)
         if not node then return nil,'walking surface is not preserved' end
         local h1,h2
-        if node.name=='mcl_core:cobble' and node.param2==0 then h1,h2=y+.5,y+.5
-        elseif node.name=='mcl_stairs:slab_cobble' and node.param2==0 then h1,h2=y,y
-        elseif node.name=='mcl_stairs:stair_cobble' and (node.param2==facedir or node.param2==(facedir+2)%4) then
+        if materials.is_road_full(node.name) and node.param2==0 then h1,h2=y+.5,y+.5
+        elseif materials.is_road_slab(node.name) and node.param2==0 then h1,h2=y,y
+        elseif materials.is_road_stair(node.name) and (node.param2==facedir or node.param2==(facedir+2)%4) then
             if node.param2==facedir then h1,h2=y,y+.5 else h1,h2=y+.5,y end
         else return nil,'unsupported preserved walking surface' end
         if first.y~=h1 or last.y~=h2 or (previous and math.abs(previous-h1)>.5) then
@@ -158,7 +159,7 @@ local function validate_preserved(endpoint,c,raw,transition_columns)
             for depth=1,32 do
                 local support=get(sx,y-depth,sz)
                 if not support then return nil,'preserved support is incomplete' end
-                if support.name~='mcl_core:cobble' then
+                if not materials.is_road_full(support.name) then
                     if not natural_support[support.name] then return nil,'preserved support is unsupported' end
                     supported=true; break
                 end
@@ -291,7 +292,7 @@ local function check_constraints(terrain, columns, constraints, material)
                     if y==r then kind='road' elseif y>r then kind='air'
                     elseif r>g and y>g then kind='fill'; write_material=col.fill_material or col.material end
                     local noop=kind=='air' and entry.kind=='air'
-                        or kind=='road' and entry.kind=='natural' and entry.material==material
+                        or kind=='road' and entry.kind=='natural' and (entry.material==material or materials.is_road_full(entry.material))
                         or kind=='fill' and entry.kind=='natural' and entry.material==write_material
                     local w=cap.writes[k]
                     if (kind and not noop) then
@@ -387,7 +388,8 @@ local function check_column(column, p, counts, road_material)
         return road.kind == "water" and "water" or road.kind == "unknown" and "unknown"
             or "structure", "road surface is occupied", p
     end
-    if not (road_material ~= nil and road.kind == "natural" and road.material == road_material) then
+    if not (road_material ~= nil and road.kind == "natural"
+        and (road.material == road_material or materials.is_road_full(road.material))) then
         local code, reason, pos = check_write(road, {x = p.x, y = r, z = p.z})
         if code then return code, reason, pos end
     end

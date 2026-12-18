@@ -75,6 +75,14 @@ for _,shape in ipairs({{'mcl_stairs:stair_cobble',3},{'mcl_stairs:slab_cobble',0
     assert(found.name==shape[1] and found.param2==shape[2])
     assert(seam.validate(raster,d))
 end
+-- Any road family's full, slab and stair nodes are accepted as seam road nodes.
+for _,shape in ipairs({{'mcl_core:stonebrick',0},{'mcl_stairs:stair_stonebrick',2},{'mcl_stairs:slab_mud_brick',0}}) do
+    road.name=shape[1]; road.param2=shape[2]
+    local d=assert(seam.derive(raster,plan,columns,snapshot,source_classify))
+    local found=recorded(d)
+    assert(found.name==shape[1] and found.param2==shape[2])
+    assert(seam.validate(raster,d))
+end
 for _,shape in ipairs({{'mcl_stairs:stair_cobble',4},{'mcl_stairs:slab_cobble_top',0},{'mcl_stairs:slab_cobble',1},
     {'mcl_core:cobble',1},{'mcl_core:stone',0},{nil,2}}) do
     road.name=shape[1]; road.param2=shape[2]

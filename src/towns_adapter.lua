@@ -7,7 +7,7 @@ local adapter = {}
 local SUPPORTED_VERSION = 1
 local DEFER_LIMIT = 180
 local TOWNS_LIST_MAX = 32 -- towns_api v1 returns at most this many settlements
-local full, slab, stair = "mcl_core:cobble", "mcl_stairs:slab_cobble", "mcl_stairs:stair_cobble"
+local materials=dofile((debug.getinfo(1,'S').source:match('^@(.*)[/\\]') or '.')..'/road_materials.lua')
 -- Facedirs match connectors.lua: +Z=0, +X=1, -Z=2, -X=3.
 local facedirs = {["0:1"]=0, ["1:0"]=1, ["0:-1"]=2, ["-1:0"]=3}
 
@@ -248,8 +248,8 @@ function adapter.new(get_api, now)
             if type(p) ~= "table" or not integer(p.y) or not integer(p.param2) then
                 return err("unsupported_exit", "exit profile entry is invalid")
             end
-            local good = (p.name == full and p.param2 == 0) or (p.name == slab and p.param2 == 0)
-                or (p.name == stair and (p.param2 == facedir or p.param2 == (facedir + 2) % 4))
+            local good = (materials.is_default_full(p.name) and p.param2 == 0) or (materials.is_default_slab(p.name) and p.param2 == 0)
+                or (materials.is_default_stair(p.name) and (p.param2 == facedir or p.param2 == (facedir + 2) % 4))
             if not good then return err("unsupported_exit", "exit node " .. tostring(p.name) .. " with param2 " .. p.param2 .. " is unsupported") end
             profile[i] = {y = p.y, name = p.name, param2 = p.param2}
         end

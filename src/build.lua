@@ -2,6 +2,7 @@
 -- Load existing mapblocks in small batches, then validate and write without yielding.
 local build={}
 local seam,raster,dock_geometry,bridge_geometry
+local materials=dofile((debug.getinfo(1,'S').source:match('^@(.*)[/\\]') or '.')..'/road_materials.lua')
 -- Two-node plants cleared as a pair. Keys are canonical materials (surface.lua).
 local TALL_TOP={['mcl_flowers:double_fern']='mcl_flowers:double_fern_top',
     ['mcl_flowers:double_grass']='mcl_flowers:double_grass_top'}
@@ -94,15 +95,13 @@ function build.validate_surface_steps(surfaces)
     return true
 end
 -- Shaped road writes: only these node names, with these param2 values.
--- Absent name means the ordinary cobble road (param2 0).
-local shaped_road={['mcl_core:cobble']={[0]=true},['mcl_stairs:slab_cobble']={[0]=true},
-    ['mcl_stairs:stair_cobble']={[0]=true,[1]=true,[2]=true,[3]=true}}
+-- Any road family is allowed (src/road_materials.lua). Absent name means the
+-- ordinary road block (param2 0).
 local function write_shape_ok(p)
     if p.kind~='road' then return p.name==nil and p.param2==nil end
     if p.name==nil then return p.param2==nil end
-    local allowed=shaped_road[p.name]
     local param2=p.param2 or 0
-    return allowed~=nil and type(param2)=='number' and param2==math.floor(param2) and allowed[param2]==true
+    return type(param2)=='number' and param2==math.floor(param2) and materials.shape_ok(p.name,param2)
 end
 function build.new(plan,ops,done)
     if type(plan)~='table' or type(plan.owner)~='string' or type(plan.writes)~='table'
@@ -208,7 +207,7 @@ function build.new(plan,ops,done)
             or not equal(e.start.resolved,request.start) or not equal(e.goal.resolved,request.goal)
             or e.start.origin~='growth_seam' or not equal(e,request.provenance)
             or request.start_heading~=patch.heading or not equal(request.start,patch.endpoint)
-            or type(plan.parameters)~='table' or plan.parameters.road_material~='mcl_core:cobble'
+            or type(plan.parameters)~='table' or not materials.is_road_full(plan.parameters.road_material)
             or not dense_array(plan.centerline,1024) or #plan.centerline<(approach_direct and 1 or 2)
             or (approach_direct and #plan.centerline~=1)
             or not dense_array(plan.headings,1023) or #plan.headings~=#plan.centerline-1
@@ -435,7 +434,7 @@ function build.new(plan,ops,done)
             -- An exact preserved seam node may be an allowlisted shaped road; it is never written.
             local q=preserved_nodes[key(p)]
             local shaped_seam=q~=nil and write_shape_ok({kind='road',name=q.name,param2=q.param2})
-            if not road or not ((road.kind=='natural' and road.material=='mcl_core:cobble' and not write)
+            if not road or not ((road.kind=='natural' and materials.is_road_full(road.material) and not write)
                 or (write and (write.kind=='road' or terminal and deck[key(p)] and write.kind=='dock')) or shaped_seam) then
                 return nil,fail('build_failed','missing road expectation or required write')
             end
@@ -498,8 +497,8 @@ function build.new(plan,ops,done)
             local deck_clear=bridge and p.kind=='air' and bridge_columns[p.x..':'..p.z]
                 and p.y>bridge_g.deck_y and p.y<=bridge_g.deck_y+3 and entry.kind=='replaceable'
             if bridge and p.kind=='road' and bridge_caps[p.x..':'..p.z]
-                and (p.name~=nil and p.name~='mcl_core:cobble' or (p.param2 or 0)~=0) then
-                return nil,fail('build_failed','bridge cap must be a full cobble block')
+                and (p.name~=nil and not materials.is_road_full(p.name) or (p.param2 or 0)~=0) then
+                return nil,fail('build_failed','bridge cap must be a full road block')
             end
             if (not surface and not deck_write and not deck_clear) or (surface and p.y<surface.y-1) or (surface and p.y>surface.y+3 and not fern_top)
                 or (surface and p.y==surface.y and p.kind~='road' and not deck_write)
@@ -521,7 +520,7 @@ function build.new(plan,ops,done)
             local function at(y) return nodes[p.x..':'..y..':'..p.z] end
             local road,support=at(p.y),at(p.y-1)
             local classified=support and ops.classify({name=support.name,param2=support.param2},false)
-            if not road or (road.name~='mcl_core:cobble' and not write_shape_ok({kind='road',name=road.name,param2=road.param2}))
+            if not road or (not materials.is_road_full(road.name) and not write_shape_ok({kind='road',name=road.name,param2=road.param2}))
                 or not classified or classified.kind~='natural' then
                 return nil,fail('build_failed','seam road or support requires construction')
             end

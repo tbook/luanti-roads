@@ -128,6 +128,15 @@ test('reject inconsistent centerline and nonconsecutive profile overlaps', funct
     p,e=plans.compose(t,r,{road_material='cobble'}); assert(not p and e.code=='composition_failed')
     assert(plans.set_dependencies(raster,edges))
 end)
+test('existing road of another family stays in place without a write', function()
+    local t=fixture.rectangle(-2,6,-2,2,0)
+    local a,b={x=0,y=0,z=0},{x=4,y=0,z=0}
+    local r=route(t,a,b)
+    t:set_node(2,0,0,{kind='natural',material='mcl_core:stonebrick',protected=true})
+    local p=assert(plans.compose(t,r,{road_material='mcl_core:cobble'}))
+    assert(not lookup(p.writes,2,0,0) and lookup(p.expectations,2,0,0).protected)
+    assert(lookup(p.writes,1,0,0))
+end)
 test('protected no-op road and differing protected material', function()
     local t=fixture.rectangle(-2,6,-2,2,0)
     local a,b={x=0,y=0,z=0},{x=4,y=0,z=0}

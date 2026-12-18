@@ -1,18 +1,21 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Pure, bounded candidate layout for rasterized road surfaces. This module is
 -- not wired into construction: callers must also handle survey, seam and plan
--- persistence before using its output in the world.
+-- persistence before using its output in the world. Names are the cobble family;
+-- road_materials.skin maps the layout to the family actually built.
 local shapes = {}
+local materials=dofile((debug.getinfo(1,'S').source:match('^@(.*)[/\\]') or '.')..'/road_materials.lua')
 
 local directions = {{1,0}, {0,1}, {-1,0}, {0,-1}}
 -- VoxeLibre stair facedir points toward its high half.
+local cobble = materials.default
 local candidates = {
-    {name='mcl_core:cobble', param2=0, kind='full'},
-    {name='mcl_stairs:slab_cobble', param2=0, kind='slab'},
-    {name='mcl_stairs:stair_cobble', param2=1, kind='stair', x=1, z=0},
-    {name='mcl_stairs:stair_cobble', param2=0, kind='stair', x=0, z=1},
-    {name='mcl_stairs:stair_cobble', param2=3, kind='stair', x=-1, z=0},
-    {name='mcl_stairs:stair_cobble', param2=2, kind='stair', x=0, z=-1},
+    {name=cobble.full, param2=0, kind='full'},
+    {name=cobble.slab, param2=0, kind='slab'},
+    {name=cobble.stair, param2=1, kind='stair', x=1, z=0},
+    {name=cobble.stair, param2=0, kind='stair', x=0, z=1},
+    {name=cobble.stair, param2=3, kind='stair', x=-1, z=0},
+    {name=cobble.stair, param2=2, kind='stair', x=0, z=-1},
 }
 local function integer(n)
     return type(n)=='number' and n==n and n~=math.huge and n~=-math.huge
@@ -64,8 +67,14 @@ function shapes.layout(columns)
         if map[id] then return nil,'duplicate surface column' end
         local q={x=p.x,y=p.y,z=p.z,locked=p.locked,domain={}}
         if p.name~=nil then
-            for i,c in ipairs(candidates) do
-                if c.name==p.name and c.param2==p.param2 then q.domain[i]=true end
+            -- Any road family's node maps to the cobble candidate of the same shape;
+            -- heights are family-agnostic and the fixed node name is kept below.
+            local kind=materials.kind_of(p.name)
+            if kind and materials.shape_ok(p.name,p.param2) then
+                for i,c in ipairs(candidates) do
+                    if c.kind==kind and c.param2==p.param2 then q.domain[i]=true end
+                end
+                q.fixed_name=p.name
             end
             if not next(q.domain) then return nil,'no candidate for fixed shape' end
         else
@@ -135,7 +144,7 @@ function shapes.layout(columns)
     local result={}
     for _,p in ipairs(list) do
         local i=next(p.domain); local c=candidates[i]
-        result[#result+1]={x=p.x,y=p.y,z=p.z,name=c.name,param2=c.param2}
+        result[#result+1]={x=p.x,y=p.y,z=p.z,name=p.fixed_name or c.name,param2=c.param2,fixed=p.fixed_name and true or nil}
     end
     return result
 end

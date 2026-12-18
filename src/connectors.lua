@@ -2,7 +2,8 @@
 -- Bounded inspection of the straight Towns stair and slab approach vocabulary.
 local connectors = {}
 local MAX_READS,MAX_LOAD_VOXELS,MAX_PAIR_CHECKS=30000,2000000,4096
-local stair, slab, full = 'mcl_stairs:stair_cobble', 'mcl_stairs:slab_cobble', 'mcl_core:cobble'
+local materials=dofile((debug.getinfo(1,'S').source:match('^@(.*)[/\\]') or '.')..'/road_materials.lua')
+local full=materials.default.full
 local directions={{x=1,z=0,p2=1},{x=0,z=1,p2=0},{x=-1,z=0,p2=3},{x=0,z=-1,p2=2}}
 local function round(n) return math.floor(n+0.5) end
 local function id(p) return p.x..':'..p.y..':'..p.z end
@@ -53,9 +54,9 @@ local function reader(terrain,access,load)
 end
 
 local function surface_height(node,d,half)
-    if node.name==full and node.param2==0 then return node.y+0.5 end
-    if node.name==slab and node.param2==0 then return node.y end
-    if node.name==stair and node.param2>=0 and node.param2<=3 then
+    if materials.is_road_full(node.name) and node.param2==0 then return node.y+0.5 end
+    if materials.is_road_slab(node.name) and node.param2==0 then return node.y end
+    if materials.is_road_stair(node.name) and node.param2>=0 and node.param2<=3 then
         if node.param2~=d.p2 and node.param2~=(d.p2+2)%4 then return nil end
         local high=(node.param2==d.p2 and half>0) or (node.param2~=(d.p2) and half<0)
         return node.y+(high and 0.5 or 0)
@@ -67,7 +68,7 @@ local function selected(read,feet)
     for _,y in ipairs({math.floor(feet.y),math.floor(feet.y-0.5)}) do
         local p={x=x,y=y,z=z}; local node,why=read(p)
         if not node then return nil,why,p end
-        if node.name==stair or node.name==slab then return node end
+        if materials.is_road_stair(node.name) or materials.is_road_slab(node.name) then return node end
     end
     return false
 end
@@ -93,7 +94,7 @@ local function check_node(read,node,classify,access,retain)
         local below; below,err=read({x=node.x,y=node.y-depth,z=node.z})
         if not below then return nil,err,node end
         ok,err,where=retain(below); if not ok then return nil,err,where end
-        if below.name~=full then
+        if not materials.is_road_full(below.name) then
             local kind=classify(below,false)
             if kind and kind.kind=='natural' then supported=true; break end
             return nil,'approach support is missing or unsupported',below
@@ -118,7 +119,7 @@ local function inspect_direction(terrain,read,feet,selection,d,classify,access)
         for y=near+1,near-1,-1 do
             local p={x=x,y=y,z=z}; local n,why=read(p)
             if not n then return nil,why,p end
-            if n.name==stair or n.name==slab or n.name==full then
+            if materials.is_road(n.name) then
                 if not surface_height(n,d,-1) then return nil,'unsupported or misoriented approach node',p end
                 found=n; break
             end
@@ -221,7 +222,7 @@ local function transition(terrain,c,landing)
                 or type(e.protected)~='boolean' then return nil end
             if y==p.y-1 and e.kind~='natural' then return nil end
             local kind=y==p.y and 'road' or y>p.y and 'air' or nil
-            local noop=kind=='road' and e.kind=='natural' and e.material==full
+            local noop=kind=='road' and e.kind=='natural' and materials.is_road_full(e.material)
                 or kind=='air' and e.kind=='air'
             if kind and not noop then
                 if e.protected then return nil end
@@ -618,7 +619,7 @@ function connectors.verify_arrival(plan,env)
     local function road_node(x,y,z)
         local node,why=read({x=x,y=y,z=z})
         if not node then return nil,why end
-        if node.name~=full or node.param2~=0 or node.has_metadata then return nil,'the walking surface is not a plain road block' end
+        if not materials.is_default_full(node.name) or node.param2~=0 or node.has_metadata then return nil,'the walking surface is not a plain road block' end
         for dy=1,3 do
             local air,why2=read({x=x,y=y+dy,z=z})
             if not air then return nil,why2 end
@@ -693,8 +694,8 @@ function connectors.endpoints(terrain,first,second,access,load,surface,edges)
     local b; b,why,where=selected(read,second); if b==nil then return fail(why,where) end
     if not a and not b then return surface.endpoints(terrain,first,second) end
     for _,node in ipairs({a or false,b or false}) do
-        if node and ((node.name==slab and node.param2~=0)
-            or (node.name==stair and (node.param2~=math.floor(node.param2) or node.param2<0 or node.param2>3))) then
+        if node and ((materials.is_road_slab(node.name) and node.param2~=0)
+            or (materials.is_road_stair(node.name) and (node.param2~=math.floor(node.param2) or node.param2<0 or node.param2>3))) then
             return fail('selected stair or slab has an unsupported orientation',node)
         end
     end
