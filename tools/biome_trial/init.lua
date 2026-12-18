@@ -43,7 +43,7 @@ local function build_across(bx)
     local sy, gy = ground_y(sx, z), ground_y(gx, z)
     if not sy or not gy or math.abs(sy - gy) > 24 then return nil, 'no dry ground at the ends' end
     local lo, hi = math.min(sy, gy) - 20, math.max(sy, gy) + 30
-    local bounds = {min_x = sx - 12, max_x = gx + 12, min_z = z - 12, max_z = z + 12, min_y = lo, max_y = hi}
+    local bounds = {min_x = sx - 24, max_x = gx + 24, min_z = z - 24, max_z = z + 24, min_y = lo, max_y = hi}
     core.load_area({x = bounds.min_x, y = lo, z = bounds.min_z}, {x = bounds.max_x, y = hi, z = bounds.max_z})
     local terrain, err = surface.inspect(bounds, 'roads_trial', access)
     if not terrain then return nil, err end
