@@ -311,6 +311,52 @@ test('an end-to-end join ends both unfinished roads and the target can no longer
     assert(text:find('connected', 1, true) and text:find('Connected to road '..b..' end to end', 1, true), text)
 end)
 
+-- Turns the target road's latest segment into a direct bridge whose far step is
+-- {P = (48,0,0), P4 = (52,far_y,0)}, and moves the road endpoint to P4.
+local function make_bridge(h, a, far_y)
+    local sid = h.road(a).last_segment_id
+    local record = assert(h.growth_store:load_record(sid))
+    local approach, headings = {}, {}
+    for x = 8, 44, 4 do approach[#approach + 1] = {x = x, y = 0, z = 0} end
+    for i = 1, #approach - 1 do headings[i] = 0 end
+    record.centerline, record.headings = approach, headings
+    record.bridge = {version = 1, kind = 'direct', material = 'mcl_core:wood', landing = {x = 44, y = 0, z = 0},
+        direction = {x = 1, z = 0}, heading = 0, deck_y = 0, deck_start_row = 2, length = 4,
+        far = {centerline = {{x = 48, y = 0, z = 0}, {x = 52, y = far_y, z = 0}}, headings = {0}}}
+    assert(h.growth_store:save_record(record))
+    assert(h.growth_store:update(function(d) d.roads[a].endpoint = {x = 52, y = far_y, z = 0}; return true end))
+    return sid
+end
+
+test('a bridge latest segment: status carries its span, deck, landing and far bank; the end join is offered from bridge.far', function()
+    local w = fx.setup()
+    local h = w.h
+    local a = w.target()
+    assert(h.growth:status(a).last_bridge == nil, 'a plain road has no bridge')
+    make_bridge(h, a, 0)
+    local s = assert(h.growth:status(a))
+    assert(s.last_bridge.kind == 'direct' and s.last_bridge.span == 4 and s.last_bridge.deck_y == 0)
+    assert(s.last_bridge.landing.x == 44 and s.last_bridge.far_bank.x == 52 and s.last_bridge.far_bank.z == 0)
+    local inspected = assert(h.growth:inspect(a, 'admin'))
+    assert(inspected.last_bridge and inspected.last_bridge.far_bank.x == 52)
+    local provider = w.dest.providers.road
+    local beyond = assert(provider:nearby({x = 80, y = 0, z = 0}, 512, 32))
+    local ends = {}
+    for _, item in ipairs(beyond.items) do if item.approach_id:match('#end:') then ends[#ends + 1] = item end end
+    assert(#ends == 1 and ends[1].approach_id:match('#end:e$') and ends[1].id == a, #beyond.items)
+    assert(ends[1].position.x == 52 and ends[1].direction.x == 1 and ends[1].position.z == 0)
+end)
+
+test('a bridge whose far step rises offers no end join', function()
+    local w = fx.setup()
+    local h = w.h
+    local a = w.target()
+    make_bridge(h, a, 1)
+    assert(h.road(a).endpoint.y == 1)
+    local beyond = assert(w.dest.providers.road:nearby({x = 80, y = 0, z = 0}, 512, 32))
+    for _, item in ipairs(beyond.items) do assert(not item.approach_id:match('#end:'), 'sloped far step offers no end') end
+end)
+
 test('both endpoints face each other: whichever road runs first joins and stops both, the other cannot start', function()
     for _, first in ipairs({'a', 'b'}) do
         local w = fx.setup()

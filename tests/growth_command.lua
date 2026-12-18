@@ -357,4 +357,18 @@ test('presentation is bounded: the latest four attempts, capped lists and the ex
     assert(commands.growth_summary(nil) == 'No growth road is recorded for this identifier.')
 end)
 
+test('a latest bridge segment is rendered as one line; a road without one renders none', function()
+    local base = {road_id = 'growth:v1:op', state = 'open', revision = 2, endpoint = {x = 52, y = 0, z = 0}, local_heading = 0,
+        preferred = {x = 1, z = 0}, segments = 2, source = {settlement_id = SID, exit_id = EAST}, origin_op_id = 'op',
+        last_segment_id = 'seg-last', attempts = {}, budgets = BUDGETS, active = false}
+    local with = {}
+    for k, v in pairs(base) do with[k] = v end
+    with.last_bridge = {kind = 'direct', span = 4, deck_y = 0, landing = {x = 44, y = 0, z = 0}, far_bank = {x = 52, y = 0, z = 0}}
+    local text = commands.growth_summary(with)
+    assert(text:find('Latest segment is a direct bridge: span 4, deck y=0, landing (44.0, 0.0, 0.0), far bank (52.0, 0.0, 0.0).', 1, true), text)
+    local plain = commands.growth_summary(base)
+    assert(not plain:find('bridge', 1, true), plain)
+    assert(plain:find('Last segment seg-last.', 1, true), plain)
+end)
+
 print('ok - '..count..' growth command tests')
