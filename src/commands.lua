@@ -217,7 +217,7 @@ function commands.growth_summary(s,auto)
     if bridge and bridge.ran then
         lines[#lines+1]=string.format("Bridge fallback: %d sites, %d qualified, %d rejected, %d observations; %d of %d search expansions remain%s.",
             bridge.sites or 0, bridge.qualified or 0, bridge.rejected or 0, bridge.observations or 0,
-            bridge.remaining_expansions or 0, 8000, bridge.reason and ("; "..bridge.reason) or "")
+            bridge.remaining_expansions or 0, tonumber(s.budgets and s.budgets.bridge_expansions) or 0, bridge.reason and ("; "..bridge.reason) or "")
         for _,r in ipairs(bridge.routes or {}) do
             lines[#lines+1]="Bridge landing "..fmt_point(r.landing)..": "..tostring(r.code)
                 ..(r.reason and (" - "..r.reason) or "").." ("..tostring(r.expansions or 0).." expansions)."

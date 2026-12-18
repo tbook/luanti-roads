@@ -1043,10 +1043,20 @@ function growth.new(ops)
             or not equal(plan.bridge.geometry.landing, act.attempt.candidate.landing)) then
             return attempt_failed(act, error_result("invalid_geometry", "bridge plan does not match its candidate"))
         end
+        -- A bridge candidate that cannot be committed (geometry, footprint size or
+        -- far-step seam) is this candidate's failure only; it happens before any
+        -- reservation or write, so the next candidate or the dock may still run.
+        local function candidate_failed(err)
+            if not bridge then return attempt_failed(act, err) end
+            local e = copy(err)
+            e.reason = (e.reason or e.code) .. " (" .. tostring(e.code) .. ")"
+            e.code = "composition_failed"
+            return attempt_failed(act, e)
+        end
         local list, extra = source_surfaces(plan)
-        if not list then return attempt_failed(act, extra) end
+        if not list then return candidate_failed(extra) end
         local summary, ferr = footprint_summary(list)
-        if not summary then return attempt_failed(act, ferr) end
+        if not summary then return candidate_failed(ferr) end
         if #extra > 0 then summary.extra = extra end
         local arrival, arrival_err = attachment_nodes(plan)
         if arrival_err then return attempt_failed(act, arrival_err) end
@@ -1072,17 +1082,17 @@ function growth.new(ops)
         local derived, verification, completion, derr
         if bridge then
             verification, derr = bridge_verification(plan, snapshot)
-            if not verification then return attempt_failed(act, derr) end
+            if not verification then return candidate_failed(derr) end
             -- The next seam comes from the far step alone. Deck writes are
             -- dropped and no deck column appears among its source surfaces.
             local far = plan.bridge.far
             local edge = raster.segment(far.centerline[1], far.centerline[2])
-            if not edge then return attempt_failed(act, error_result("invalid_geometry", "bridge far edge cannot be rasterized")) end
+            if not edge then return candidate_failed(error_result("invalid_geometry", "bridge far edge cannot be rasterized")) end
             local writes = {}
             for _, w in ipairs(plan.writes) do if w.kind ~= "deck" then writes[#writes + 1] = w end end
             derived, derr = seam.derive(raster, {version = 5, centerline = copy(far.centerline), headings = copy(far.headings),
                 expectations = plan.expectations, writes = writes}, edge.columns, snapshot, ops.classify)
-            if not derived then return attempt_failed(act, derr) end
+            if not derived then return candidate_failed(derr) end
             if act.bridge then
                 act.bridge.used_expansions = act.bridge.used_expansions + act.attempt_expansions
                 act.bridge.remaining_expansions = BRIDGE_EXPANSIONS - act.bridge.used_expansions

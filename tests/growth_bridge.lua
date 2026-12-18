@@ -172,6 +172,46 @@ do
     assert(s.bridge.ran and s.bridge.qualified == 0 and bridge_planners == 0 and s.bridge.remaining_expansions == 8000)
 end
 
+-- A candidate that cannot be committed fails only itself: the next candidate
+-- or the dock follows, with no writes from the failed one.
+do
+    local real = dofile('src/bridge_candidates.lua')
+    local function two(duplicate)
+        return {new = function(...)
+            local job = assert(real.new(...))
+            local step = job.step
+            job.step = function(...)
+                local r = step(...)
+                if r.status == 'succeeded' and duplicate then r.candidates[2] = r.candidates[1] end
+                return r
+            end
+            return job
+        end}
+    end
+    local function scenario(duplicate)
+        local h = fixture.harness({dock_candidates = dofile('src/dock_candidates.lua'), bridge_candidates = two(duplicate)})
+        local id = h.adopted(); h.writes = 0
+        local endpoint = h.road(id).endpoint
+        gap(h, endpoint, 2, 7); fail_ordinary(h)
+        local composed = 0
+        h.compose_override = function(plan)
+            composed = composed + 1
+            if composed == 1 then plan.bridge.far.centerline[2].x = nil end
+            return plan
+        end
+        assert(h.run_cycle(id))
+        return h, id, composed
+    end
+    local h, id, composed = scenario(true)
+    local s = assert(h.growth:status(id))
+    assert(s.state == 'open' and composed == 2 and h.builds == 1, tostring(s.stop and s.stop.code))
+    assert(s.bridge.routes[1].code == 'composition_failed' and s.bridge.routes[2].code == 'composed' and not s.dock.ran)
+    h, id, composed = scenario(false)
+    s = assert(h.growth:status(id))
+    assert(composed == 1 and h.builds == 0 and h.writes == 0 and s.state == 'stopped')
+    assert(s.bridge.routes[1].code == 'composition_failed' and s.dock.ran)
+end
+
 -- A cancelled cycle cancels the running bridge job; a changed seam stops before any search.
 do
     local cancelled = false
