@@ -41,9 +41,20 @@ end
 
 -- Heights of what a player can stand on (the growth trial's convention):
 -- slab y, full cube or stair y+0.5. Wood planks are full cubes.
+local FULL_ROAD = {['mcl_core:cobble']=true, ['mcl_core:mossycobble']=true, ['mcl_core:andesite_smooth']=true, ['mcl_core:stonebrick']=true}
 local function stand_height(name, y)
     if name == 'mcl_stairs:slab_cobble' then return y end
-    if name == 'mcl_core:cobble' or name == 'mcl_stairs:stair_cobble' or name == 'mcl_core:wood' then return y + 0.5 end
+    if FULL_ROAD[name] or name == 'mcl_stairs:stair_cobble' or name == 'mcl_core:wood' then return y + 0.5 end
+end
+-- Counts road surface nodes by name in a square around the seed endpoint (y-1..y+1).
+local function census(E, r, label)
+    local counts = {}
+    for x = E.x - r, E.x + r do for z = E.z - r, E.z + r do for y = E.y - 1, E.y + 1 do
+        local name = core.get_node({x = x, y = y, z = z}).name
+        if FULL_ROAD[name] or name == 'mcl_stairs:slab_cobble' or name == 'mcl_stairs:stair_cobble' then counts[name] = (counts[name] or 0) + 1 end
+    end end end
+    core.log('action', 'BRIDGE_TRIAL_SURFACE ' .. label .. ' ' .. core.serialize(counts))
+    return counts
 end
 local function standing(x, z, ymin, ymax)
     for y = ymax, ymin, -1 do
@@ -171,6 +182,7 @@ local function bridge_one(done, mod_storage)
         assert(s.grow('adopt ' .. source.op_id):find('is adopted from outward operation', 1, true))
         local seed_status = check(s.service:status(road_id))
         local E = seed_status.endpoint
+        census(E, 40, 'seed')
         local gx0, gx1 = E.x + 2, E.x + 1 + SPAN
         -- Row 1 (E.x+1) stays natural; the gap is rows 2..SPAN+1; the far bank follows.
         bridge_carve(kind, gx0, gx1, a, b)
@@ -234,7 +246,7 @@ local function bridge_one(done, mod_storage)
                     local n = core.get_node({x = x, y = deck_y, z = z}).name
                     local above = core.get_node({x = x, y = deck_y + 1, z = z}).name
                     ends[#ends + 1] = x .. ',' .. z .. ':' .. n
-                    assert(n == 'mcl_core:cobble' and above == 'air', 'end not flush road at ' .. x .. ',' .. deck_y .. ',' .. z .. ': ' .. n .. ' over ' .. above)
+                    assert(FULL_ROAD[n] and above == 'air', 'end not flush road at ' .. x .. ',' .. deck_y .. ',' .. z .. ': ' .. n .. ' over ' .. above)
                 end
             end
             -- Walk with no jump: reach the new endpoint from the seed road.

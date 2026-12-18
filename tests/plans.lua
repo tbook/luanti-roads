@@ -293,8 +293,12 @@ test('shaped roads change only road names and param2, never the write set', func
     end
     assert(named > 0, 'sloped fixture must produce shaped writes')
     -- The high side of each one-node rise is a bottom slab; the rising road is cobble elsewhere.
+    -- Full blocks may now wear (road_materials WEAR): any named full block is a road full block.
+    local materials = dofile('src/road_materials.lua')
     for _,w in ipairs(shaped.writes) do
-        if w.name then
+        if w.name and materials.kind_of(w.name) == 'full' then
+            assert(materials.is_road_full(w.name) and w.param2 == 0)
+        elseif w.name then
             assert(w.name == 'mcl_stairs:slab_cobble' and w.param2 == 0)
             assert((w.x == 6 and w.y == 1) or (w.x == 10 and w.y == 2))
         end
@@ -329,13 +333,43 @@ test('the route tail shapes like the rest of the route', function()
     local r = cobble_route(t,{x=0,y=0,z=0},{x=16,y=4,z=0})
     local p = assert(plans.compose(t,r,{road_material='mcl_core:cobble'}))
     local xs = {}
+    local materials = dofile('src/road_materials.lua')
     for _,w in ipairs(p.writes) do
-        if w.name then
+        if w.name and materials.kind_of(w.name) == 'full' then
+            assert(materials.is_road_full(w.name) and w.param2 == 0)
+        elseif w.name then
             assert(w.name == 'mcl_stairs:slab_cobble' and w.param2 == 0)
             xs[w.x] = true
         end
     end
     assert(xs[10] and xs[14], 'tail steps at x=10 and x=14 must be slabs')
+end)
+test('long roads wear some full writes while slabs and stairs stay cobble', function()
+    local materials = dofile('src/road_materials.lua')
+    local t = fixture.rectangle(-4,140,-4,4,0)
+    for x=0,140 do for z=-4,4 do
+        t:set_column(x,z,(x>=6 and 1 or 0)+(x>=10 and 1 or 0)+(x>=60 and 1 or 0)+(x>=64 and 1 or 0))
+    end end
+    local r = cobble_route(t,{x=0,y=0,z=0},{x=120,y=4,z=0})
+    local p = assert(plans.compose(t,r,{road_material='mcl_core:cobble'}))
+    local worn, full, shaped = 0, 0, 0
+    for _,w in ipairs(p.writes) do
+        if w.kind == 'road' then
+            -- An unnamed road write is the cobble full block.
+            if w.name == nil then full = full + 1
+            elseif materials.kind_of(w.name) == 'full' then
+                assert(materials.is_road_full(w.name) and w.param2 == 0)
+                full = full + 1
+                if w.name ~= 'mcl_core:cobble' then worn = worn + 1 end
+            else
+                assert(w.name == 'mcl_stairs:slab_cobble' or w.name == 'mcl_stairs:stair_cobble', w.name)
+                shaped = shaped + 1
+            end
+        end
+    end
+    assert(worn > 0, 'a long road must have worn full blocks')
+    assert(worn < full, 'most full blocks stay cobble')
+    assert(shaped > 0, 'the stepped fixture must produce shaped writes')
 end)
 test('stair stamping writes each orientation onto unlocked road writes only', function()
     -- Stub layout: every unlocked column becomes a stair facing `facing`; locked

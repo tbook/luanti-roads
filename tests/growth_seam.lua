@@ -406,6 +406,7 @@ do
         terrain:set_node(p.x,p.z,p.y,{kind='obstacle',material='mcl_stairs:slab_cobble',protected=false})
     end
     seam.set_classify(classify)
+    local materials=dofile('src/road_materials.lua')
     local road_shapes=dofile('src/road_shapes.lua')
     plans.set_shapes_dependency(road_shapes)
     local plan_config={road_material='mcl_core:cobble',seam_access=access,seam_has_timer=timer}
@@ -425,8 +426,12 @@ do
     for _,w in ipairs(plan.writes) do
         assert(not seam_xz[w.x..':'..w.z],'seam column must not be written')
         if w.name then
-            assert(w.name=='mcl_stairs:slab_cobble' or w.name=='mcl_stairs:stair_cobble')
-            shaped=shaped+1
+            -- A worn full road block (road_materials WEAR) is named but not shaped.
+            if materials.is_road_full(w.name) then assert(w.param2==0)
+            else
+                assert(w.name=='mcl_stairs:slab_cobble' or w.name=='mcl_stairs:stair_cobble')
+                shaped=shaped+1
+            end
         end
     end
     -- The plan builds: the exact slab seam is accepted as already in place.

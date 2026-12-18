@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Pure road material families. A road is recognised by block name, so every
--- check that used to compare against the cobble names goes through here. Only
--- the cobble family is ever built today; the other families are listed so
--- recognition and later skinning have one table to extend.
+-- check that used to compare against the cobble names goes through here. Skinning
+-- builds cobble, with a share of full blocks worn to other families (see WEAR);
+-- the other families are listed so recognition and skinning have one table.
 --
 -- Each non-cobble family's `full` block is not painted onto the open surface by
 -- worldgen (checked against VoxeLibre: village paths use smooth sandstone, so it
@@ -80,12 +80,55 @@ function materials.is_default_road(name)
     return name == materials.default.full or name == materials.default.slab or name == materials.default.stair
 end
 
--- Skinning: the node name for one layout column. x, y, z, kind and param2 are
--- the inputs a later chooser may use; the answer must depend only on them (no
--- randomness) so rebuilds and repairs reproduce the same blocks. Today every
--- column is cobble.
+-- Wear: a share of full road blocks is swapped for an older-looking family so
+-- every road looks hand-laid. Tune here only. `rate` is the fraction of full
+-- blocks that wear; `mix` weights pick the family for a worn block. Slabs and
+-- stairs always stay cobble.
+materials.WEAR = {rate=0.15, mix={
+    {id='mossy_cobble', weight=70},
+    {id='polished_andesite', weight=15},
+    {id='stone_brick', weight=15},
+}}
+
+-- Deterministic hash of a column (x, z) into [0, HASH_MOD). Pure Lua 5.1 and
+-- exact: every product stays below 2^53. Multiply-and-fold rounds are
+-- non-linear, so the output has no stripes or grid. y is never an input.
+local HASH_MOD = 16777216 -- 2^24
+local function scramble(h)
+    h = (h * 2654435 + 40503) % HASH_MOD
+    h = (h + math.floor(h / 65536)) % HASH_MOD
+    h = (h * 40503 + 9461) % HASH_MOD
+    h = (h + math.floor(h / 4096)) % HASH_MOD
+    return h
+end
+function materials.wear_hash(x, z)
+    x, z = math.floor(x), math.floor(z)
+    local h = scramble(x % HASH_MOD)
+    h = scramble((h + z % HASH_MOD) % HASH_MOD)
+    return scramble((h + 7919) % HASH_MOD)
+end
+-- Family a full block at (x, z) wears to, or nil when it stays cobble.
+function materials.wear_family(x, z)
+    local u = materials.wear_hash(x, z) / HASH_MOD
+    if u >= materials.WEAR.rate then return nil end
+    -- u is uniform on [0, rate), so v is uniform on [0, 1) for the mix pick.
+    local v = u / materials.WEAR.rate
+    local total = 0
+    for _, entry in ipairs(materials.WEAR.mix) do total = total + entry.weight end
+    local acc = 0
+    for _, entry in ipairs(materials.WEAR.mix) do
+        acc = acc + entry.weight / total
+        if v < acc then return by_id[entry.id] end
+    end
+    return by_id[materials.WEAR.mix[#materials.WEAR.mix].id]
+end
+
+-- Skinning: the node name for one layout column. The answer depends only on
+-- (x, z) and kind (no randomness) so rebuilds and repairs reproduce the same
+-- blocks. Only full blocks may wear; slabs and stairs stay cobble.
 function materials.skin_node(x, y, z, kind, param2)
     local f = materials.default
+    if kind == 'full' then f = materials.wear_family(x, z) or f end
     return f[kind], param2
 end
 -- Maps a road_shapes.layout result to skinned nodes in the same order.

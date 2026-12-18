@@ -67,12 +67,15 @@ do
         if q.x==0 then assert(q.name=='mcl_core:cobble' and not q.fixed) end
     end
     local sk=assert(materials.skin(out))
-    for i,q in ipairs(out) do assert(sk[i].name==q.name and sk[i].param2==q.param2) end
+    for i,q in ipairs(out) do
+        if q.fixed or materials.kind_of(q.name)~='full' then assert(sk[i].name==q.name and sk[i].param2==q.param2)
+        else assert(materials.is_road_full(sk[i].name)) end
+    end
     assert(not shapes.layout({{x=0,y=0,z=0,locked=true,name='mcl_stairs:slab_stonebrick',param2=2}}))
     assert(not shapes.layout({{x=0,y=0,z=0,locked=true,name='mcl_core:stone',param2=0}}))
 end
 
--- Skinning returns today's cobble layout, deterministically.
+-- Skinning keeps the layout's shapes; only full blocks may wear, deterministically.
 local columns={{x=0,y=0,z=0},{x=1,y=1,z=0},{x=2,y=2,z=0},{x=3,y=2,z=0},{x=0,y=0,z=1,locked=true}}
 local layout=assert(shapes.layout(columns))
 local skinned=assert(materials.skin(layout))
@@ -80,7 +83,9 @@ assert(#skinned==#layout)
 local kinds={}
 for i,q in ipairs(layout) do
     local s=skinned[i]
-    assert(s.x==q.x and s.y==q.y and s.z==q.z and s.name==q.name and s.param2==q.param2)
+    assert(s.x==q.x and s.y==q.y and s.z==q.z and s.param2==q.param2)
+    if q.fixed or materials.kind_of(q.name)~='full' then assert(s.name==q.name)
+    else assert(materials.is_road_full(s.name) and s.name==materials.skin_node(q.x,q.y,q.z,'full',q.param2)) end
     kinds[materials.kind_of(q.name)]=true
 end
 assert(kinds.full and kinds.slab)
@@ -125,4 +130,64 @@ assert(built('mcl_stairs:slab_mud_brick',0))
 assert(not built('mcl_stairs:slab_stonebrick',1))
 assert(not built('mcl_stairs:stair_stonebrick',4))
 assert(not built('mcl_core:stone',0))
+-- Wear: deterministic per column, independent of y, rate and mix near the table.
+do
+    local function wear_of(x,z) local f=materials.wear_family(x,z); return f and f.id or nil end
+    for _,c in ipairs({{0,0},{3,-7},{-1000,-1000},{123456,-98765}}) do
+        local a=materials.wear_hash(c[1],c[2])
+        assert(a==materials.wear_hash(c[1],c[2]) and a>=0 and a<16777216 and a==math.floor(a))
+        assert(materials.skin_node(c[1],0,c[2],'full',0)==materials.skin_node(c[1],9,c[2],'full',0))
+    end
+    local total,worn,by={}, 0, {}
+    local rows_ok=true
+    local N=200
+    local rowsig={}
+    for x=0,N-1 do
+        local line={}
+        local wc=0
+        for z=0,N-1 do
+            local id=wear_of(x,z)
+            total[#total+1]=id
+            line[#line+1]=id and '1' or '0'
+            if id then worn=worn+1; wc=wc+1; by[id]=(by[id] or 0)+1 end
+        end
+        local rate=wc/N
+        assert(rate>=0.05 and rate<=0.25, 'row '..x..' wear rate '..rate)
+        rowsig[x]=table.concat(line)
+    end
+    local rate=worn/(N*N)
+    assert(math.abs(rate-materials.WEAR.rate)<=0.015, 'wear rate '..rate)
+    assert(by.mossy_cobble/worn>0.65 and by.mossy_cobble/worn<0.75, 'mossy share '..by.mossy_cobble/worn)
+    assert(by.polished_andesite/worn>0.10 and by.polished_andesite/worn<0.20)
+    assert(by.stone_brick/worn>0.10 and by.stone_brick/worn<0.20)
+    -- Anti-stripe: columns obey the same bounds, and no two neighbouring rows repeat.
+    for z=0,N-1 do
+        local wc=0
+        for x=0,N-1 do if wear_of(x,z) then wc=wc+1 end end
+        assert(wc/N>=0.05 and wc/N<=0.25, 'column '..z..' wear rate '..wc/N)
+    end
+    for x=0,N-2 do assert(rowsig[x]~=rowsig[x+1], 'rows '..x..' and '..(x+1)..' repeat') end
+    -- Neighbour agreement along x is close to independence (0.85^2 + 0.15^2 = 0.745).
+    local same=0
+    for x=0,N-2 do for z=0,N-1 do
+        if (wear_of(x,z)~=nil)==(wear_of(x+1,z)~=nil) then same=same+1 end
+    end end
+    local agree=same/((N-1)*N)
+    assert(math.abs(agree-0.745)<0.02, 'neighbour agreement '..agree)
+    -- Only full blocks wear; slabs and stairs stay cobble for every column.
+    for x=0,N-1,7 do for z=0,N-1,5 do
+        assert(materials.skin_node(x,0,z,'slab',0)=='mcl_stairs:slab_cobble')
+        local name,p2=materials.skin_node(x,0,z,'stair',3)
+        assert(name=='mcl_stairs:stair_cobble' and p2==3)
+    end end
+    -- Stored shape params are passed through for full blocks too.
+    local _,p2=materials.skin_node(4,0,4,'full',0); assert(p2==0)
+    -- Fixed (preserved) nodes keep their name even when their column would wear.
+    local fixed=assert(materials.skin({{x=0,y=0,z=0,name='mcl_stairs:slab_stonebrick',param2=0,fixed=true}}))
+    assert(fixed[1].name=='mcl_stairs:slab_stonebrick')
+    -- Negative coordinates are fine and not a mirror of the positive quadrant.
+    assert(materials.wear_hash(-1,5)~=materials.wear_hash(1,5))
+    assert(materials.is_road_full(materials.skin_node(-17,0,-42,'full',0)))
+end
+
 print('ok - road materials')

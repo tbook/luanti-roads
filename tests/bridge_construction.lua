@@ -151,13 +151,15 @@ for _,d in ipairs({{1,0,0},{0,1,2},{-1,0,4},{0,-1,6}}) do
         end
     end
     local slabs=0
+    local materials=dofile('src/road_materials.lua')
     for _,w in ipairs(plan.writes) do
         if w.kind=='road' then
             local col=w.x..':'..w.z
             if w.name=='mcl_stairs:slab_cobble' then slabs=slabs+1 end
             for side=-1,1 do for _,row in ipairs({base+1,base+FAR}) do
                 local q=point(row,0,side)
-                if col==q.x..':'..q.z then assert(w.name==nil,'locked cap must be a full cobble write') end
+                -- A locked cap is a full road block: cobble, or a worn family (road_materials WEAR).
+                if col==q.x..':'..q.z then assert(w.name==nil or (materials.is_road_full(w.name) and w.param2==0),'locked cap must be a full road write') end
             end end
         end
     end
