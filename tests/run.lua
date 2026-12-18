@@ -375,6 +375,7 @@ dofile("tests/surface.lua")
 dofile("tests/dock_candidates.lua")
 dofile("tests/dock_geometry.lua")
 dofile("tests/bridge_geometry.lua")
+dofile("tests/bridge_candidates.lua")
 dofile("tests/dock_construction.lua")
 dofile("tests/direct_dock_construction.lua")
 

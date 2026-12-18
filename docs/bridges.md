@@ -92,13 +92,54 @@ columns. Each site stops at its first failing column. Full-column reads would
 cost far more than the 200,000-observation cycle budget across all sites.
 
 Sites:
-- The direct site first, when the seam is cardinal.
-- Then lateral offsets of L along the bank, in both directions, up to a small
-  bound. These find the narrowest crossing.
+- The direct site first, when the seam is cardinal. Its patch check is the dock's
+  direct check (full cobble cap at row 1 on sides -1..1, no surface beyond row 1).
+  Overlap is checked with `bridge.direct_join`.
+- Then routed landings ahead in the preferred outward direction, at forward
+  offsets 4..32 and lateral offsets -12..12 (multiples of 4, on the seam lattice).
 
-Rank by direct first, then shortest span, then distance from the endpoint. Return
-at most 3 candidates. Bridge discovery uses its own observation cap within the
-cycle's limits.
+Constants (top of `src/bridge_candidates.lua`): `BRIDGE_MAX_OBSERVATIONS = 40000`,
+`FORWARD_MIN/MAX/STEP = 4/32/4`, `LATERAL_MAX/STEP = 12/4`,
+`ROUTED_HEIGHT_RANGE = 4`, `MAX_RESULTS = 3`. The span limit is
+`bridge_geometry.MAX_SPAN`.
+
+Routed deck height: `deck_y` is the highest natural node in the landing column,
+searched from `endpoint.y + 4` down to `endpoint.y - 4`, skipping air and
+replaceable nodes. If the first solid node is not natural, or none is found, the
+site fails. The node at `deck_y+1` in the landing column must then be air or
+replaceable and unprotected, otherwise the site fails. This is one observation.
+It rejects a plateau that rises above the scan window. This is the simplest
+choice that matches the road surface at L. The planner's arrival height at L is
+not yet verified, so integration (#137) must check it.
+
+Each site walks outward row by row. The first row whose three far-bank nodes are
+natural at `deck_y`, with air or replaceable above, is F. Any other row must pass
+the crossing rule, and a failing node ends that site only. Rows past
+`MAX_SPAN + 1` that are not far bank end the site as too wide. Each site yields
+at most one candidate, with span F-2. Every candidate is checked by
+`bridge_geometry.evidence`, and `direct_join` also applies to the direct site.
+
+Cycle state: the token from `dock_candidates.new_cycle()` is accepted as an
+identity only. The bridge job keeps its own per-cycle node memo, bridge
+observation counter, and active flag. Dock and bridge jobs therefore do not share
+their counters, and a dock job does not block a bridge job. The bridge job takes
+`bridge_geometry` as a final argument, because src modules do not load each other.
+Dependencies (owner, access, classify, has_timer) and changed bounds are checked
+as in dock discovery.
+
+Candidate shape: `{version=1, kind='direct'|'routed', material='mcl_core:wood',
+width=3, deck_start_row=2, deck_y, landing={x,y,z}, direction={x,z}, heading,
+length=span, span, forward, lateral, observations}`. Observations are the nodes
+that `bridge_geometry.evidence` reads (the crossing rule nodes and light columns),
+copied from the job's reads.
+
+Ranking: direct first, then shortest span, then distance from the endpoint
+(forward squared plus lateral squared), then lateral, x and z. Discovery never
+stops early, so the ranking stays exact. Only the top 3 are kept.
+
+Failures: `observation_budget` fails the job with no candidates. Invalid
+configuration, dependency changes, and cancellation clear candidates as well.
+Unknown or unclassifiable nodes fail only their site.
 
 ## Plans and records
 
