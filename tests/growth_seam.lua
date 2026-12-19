@@ -441,6 +441,27 @@ do
     assert(build.new(plan,ops,function(e) outcome=e or 'ok' end))
     while #q>0 do table.remove(q,1)() end
     assert(outcome=='ok',type(outcome)=='table' and outcome.reason or tostring(outcome))
+    -- Thin snow has settled in the clearance of a slab seam column (#161): the
+    -- plan clears it with an air write and the exact seam still verifies and builds.
+    do
+        local s0={x=8,y=0,z=0}
+        local above={x=s0.x,y=s0.y+1,z=s0.z}
+        raw[key(above)]={name='mcl_core:snow',param2=0}
+        terrain:set_node(above.x,above.z,above.y,{kind='replaceable',material='mcl_core:snow',protected=false})
+        local snowy,serr=grow(0)
+        assert(snowy,serr and serr.reason)
+        local cleared
+        for _,w in ipairs(snowy.writes) do if key(w)==key(above) then cleared=w end end
+        assert(cleared and cleared.kind=='air','snow above a shaped seam must be cleared')
+        local q2,outcome2={},nil
+        local snow_ops={after=function(_,f) q2[#q2+1]=f end,load=function() end,now=function() return 0 end,
+            access=access,has_timer=timer,classify=classify,write=function() end}
+        assert(build.new(snowy,snow_ops,function(e) outcome2=e or 'ok' end))
+        while #q2>0 do table.remove(q2,1)() end
+        assert(outcome2=='ok',type(outcome2)=='table' and outcome2.reason or tostring(outcome2))
+        raw[key(above)]={name='air',param2=0}
+        terrain:set_node(above.x,above.z,above.y,{kind='air',protected=false})
+    end
     for x=9,20 do for z=-5,8 do
         local c=terrain:set_column(x,z,math.floor((x-8)/4))
         c.material='mcl_core:stone'

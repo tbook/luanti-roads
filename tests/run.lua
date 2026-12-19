@@ -399,6 +399,7 @@ dofile("tests/preview.lua")
 
 dofile("tests/build.lua")
 dofile("tests/seam.lua")
+dofile("tests/seasons_metadata.lua")
 dofile("tests/growth_seam.lua")
 dofile("tests/growth_seam_load.lua")
 dofile("tests/growth_geometry.lua")
