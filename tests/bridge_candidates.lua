@@ -406,8 +406,9 @@ do
     accepted(ragged(function(row, lat) return lat == -1 and (row == 6 or row == 7) end), 'ragged near bank, other side')
     accepted(ragged(function(row, lat) return lat == 0 and row >= 11 and row <= 13 end), 'ragged far bank')
     accepted(ragged(function(row, lat) return (lat == 1 and row <= 7) or (lat == -1 and row >= 12) end), 'both banks')
-    -- Two lanes of ground along the whole span are continuous with both banks.
-    accepted(ragged(function(row, lat) return lat ~= 0 end), 'two ground lanes along the span')
+    -- A slot narrower than the deck is not a gap, however long.
+    refused(ragged(function(row, lat) return lat ~= 0 end), '1-wide trench along the span')
+    refused(ragged(function(row, lat) return lat == 1 end), 'two-lane-wide notch')
     refused(ragged(function(row, lat) return lat == 1 and row == 9 end), 'isolated mid-span ground')
     refused(ragged(function(row, lat) return lat == 1 and (row == 6 or row == 9) end), 'near ground then isolated ground')
     refused(ragged(function(row, lat) return lat == 1 and row >= 7 and row <= 12 end), 'ground that stops short of the far bank')
@@ -438,6 +439,27 @@ do
     refused(ragged(function() return false end, function(r, l, y)
         if r == 8 and l == 1 and y == G - 1 then return 'mcl_flowers:double_grass' end
     end), 'bottom half without its top')
+    -- A direct bridge with ragged ground in row 2 of one lane.
+    do
+        local job = discover({dx=1, dz=0, gap=function(row, lat) return (row >= 2 and row < 8 and lat <= 2) and 'river' or nil end,
+            over=function(row, lat, y) if lat == 1 and (row == 2 or row == 3) and y <= G then return y == G and GRASS or STONE end end},
+            {patch=direct_patch(1, 0, 0)})
+        local c = job.candidates[1]
+        assert(c and c.kind == 'direct' and c.span == 6, 'direct bridge with a ragged row 2')
+        check_candidate(c, 'direct ragged')
+    end
+    -- A 1x1 pit in a flat plain is not a bridge site; a one-row gap across the deck is.
+    refused(discover({dx=1, dz=0, gap=function(row, lat) return (row == 6 and lat == 0) and 'river' or nil end}), '1x1 pit')
+    local row_gap = discover({dx=1, dz=0, gap=function(row) return row == 6 and 'river' or nil end})
+    assert(lateral0(row_gap) and lateral0(row_gap).span == 1, 'a one-row gap qualifies')
+    local seasons = function(r, l, y)
+        if r == 8 and l == 1 then
+            if y == G - 1 then return 'seasons:double_grass_spring' elseif y == G then return 'seasons:double_grass_top_spring' end
+        end
+    end
+    accepted(ragged(function() return false end, seasons), 'seasons paired plant under the deck')
+    refused(ragged(function() return false end, pair, function(x, y, z) return x == 8 and y == G - 1 and z == 1 end),
+        'protected bottom half of a paired plant')
     -- Square banks report no clears.
     assert(#assert(geometry.evidence(accepted(ragged(function() return false end), 'square'), BOUNDS, surface.classify)).clears == 0)
 end

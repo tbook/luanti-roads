@@ -248,7 +248,7 @@ function bridge.new(terrain, endpoint, outward, access, classify, has_timer, cyc
             if row > geometry.MAX_SPAN + 1 then return nil end
             -- Read deck_y first, so a row that is all ground or an isolated ground
             -- run ends the site before the taller columns are read.
-            local ground = {}
+            local ground, center_open = {}, false
             for side = -1, 1 do
                 local n = cell(row, side, 0)
                 if not n then return nil end
@@ -273,7 +273,9 @@ function bridge.new(terrain, endpoint, outward, access, classify, has_timer, cyc
                     use(l)
                 end
                 if not open_column(row, side) then return nil end
+                if side == 0 then center_open = s.kind == 'air' or s.kind == 'water' end
             end
+            track.cross(ground, center_open)
             for _, side in ipairs({-2, 2}) do
                 for dy = 0, 1 do
                     local q = cell(row, side, dy)
@@ -282,7 +284,7 @@ function bridge.new(terrain, endpoint, outward, access, classify, has_timer, cyc
                 end
             end
         end
-        if not far_row then return nil end
+        if not far_row or not track.crossed() then return nil end
 
         local span = far_row - 2
         local cand = {version = 1, kind = site.direct and 'direct' or 'routed', material = 'mcl_core:wood', width = 3,

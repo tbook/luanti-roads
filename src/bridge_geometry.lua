@@ -28,11 +28,21 @@ end
 -- may be ground from row 2 (near bank) and/or from some row through F-1 (far
 -- bank); a ground run that starts after an open row must reach F-1, so ground
 -- that ends before the far bank is isolated. A row of ground in all three lanes
--- is never a deck row. Returns true, or nil and a reason.
+-- is never a deck row. Returns a tracker: tracker(ground) checks a row and returns
+-- true, or nil and a reason. tracker.cross(ground, center_open) then records the
+-- row, where center_open means air or water at deck_y-1 in the centre column.
+-- tracker.crossed() is true once some row had no ground in any lane and an open
+-- centre column, so a pit or trench narrower than the deck is not a gap.
 function bridge.ground_tracker()
+    local crossed = false
     -- 0: ground since row 2, 1: open row seen, 2: ground run after an open row.
     local state = {[-1] = 0, [0] = 0, [1] = 0}
-    return function(ground)
+    local tracker = {}
+    function tracker.cross(ground, center_open)
+        if center_open and not (ground[-1] or ground[0] or ground[1]) then crossed = true end
+    end
+    function tracker.crossed() return crossed end
+    setmetatable(tracker, {__call = function(_, ground)
         if ground[-1] and ground[0] and ground[1] then return nil, 'bridge deck row is all ground' end
         for side = -1, 1 do
             if ground[side] then
@@ -43,7 +53,8 @@ function bridge.ground_tracker()
             end
         end
         return true
-    end
+    end})
+    return tracker
 end
 
 -- Plants standing at deck_y-1 stay, except the bottom half of a two-node plant:
@@ -197,8 +208,8 @@ function bridge.evidence(candidate, bounds, classify)
         return p, c
     end
 
-    local open = false
     local ground = {}
+    local center_open = {}
     for _, q in ipairs(footprint.inspect) do
         local p, c = read(q.x, q.y, q.z, q.rule == 'headroom')
         if not p then return nil, 'missing or unsafe bridge observation' end
@@ -218,7 +229,7 @@ function bridge.evidence(candidate, bounds, classify)
             -- A deck row counts as crossing a gap only when its centre column
             -- (side 0) is air or water beneath. A single open edge column does
             -- not qualify, so a narrow slot beside solid ground is ordinary ground.
-            if q.side == 0 and (p.kind == 'air' or p.kind == 'water') then open = true end
+            if q.side == 0 and (p.kind == 'air' or p.kind == 'water') then center_open[q.row] = true end
         elseif q.rule == 'lava' then
             if is_lava(p.name) then return nil, 'bridge lava below deck' end
         elseif q.rule == 'liquid' then
@@ -229,14 +240,19 @@ function bridge.evidence(candidate, bounds, classify)
             if p.kind ~= 'air' and p.kind ~= 'replaceable' then return nil, 'bridge far bank height mismatch' end
         end
     end
-    if not open then return nil, 'bridge has no gap beneath the deck' end
     local track = bridge.ground_tracker()
     for row = 2, candidate.length + 1 do
         local ok, reason = track(ground[row] or {})
         if not ok then return nil, reason end
+        track.cross(ground[row] or {}, center_open[row])
     end
+    if not track.crossed() then return nil, 'bridge has no gap beneath the deck' end
     local clears, cwhy = bridge.paired_clears(footprint.deck, function(x, y, z) return observations[key(x, y, z)] end, classify)
     if not clears then return nil, cwhy end
+    -- A cleared plant half is written, so it follows the rules for written nodes.
+    for _, c in ipairs(clears) do
+        if not read(c.x, c.y, c.z, true) then return nil, 'missing or unsafe bridge observation' end
+    end
 
     local tops = {}
     for _, d in ipairs(footprint.deck) do

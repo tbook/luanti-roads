@@ -65,8 +65,10 @@ Routing).
 5. No liquid at `deck_y` or `deck_y+1` on sides ±2. This stops flowing water
    spilling onto the deck.
 
-At least one deck row must have air or water at `deck_y-1` in its centre
-column. Otherwise the site is ordinary ground and needs no bridge.
+At least one deck row must have no natural ground at `deck_y` in any of its
+three lanes and air or water at `deck_y-1` in its centre column, both in the same
+row. Otherwise the site is ordinary ground (or a pit or trench narrower than the
+deck) and needs no bridge. Square banks always satisfy the ground half.
 
 ### Ragged banks and plants under the deck (#155)
 
@@ -80,7 +82,9 @@ is the far bank F, and at row 2 it rejects the site.
 
 The rule lives in `bridge_geometry.ground_tracker`, which discovery calls row by
 row and `bridge_geometry.evidence` calls over the candidate's observations, so
-the two cannot drift apart. The near landing itself is unchanged: in the #155
+the two cannot drift apart. The same tracker records which rows qualify as a
+crossing row (`tracker.cross`, `tracker.crossed`).
+The near landing itself is unchanged: in the #155
 fixture the landing cap's side lane sits two nodes below deck level and is still
 accepted by discovery, routing, composition and construction.
 
@@ -90,7 +94,9 @@ would be orphaned, so it is cleared: `bridge_geometry.paired_clears` lists those
 positions, `evidence.clears` returns them, composition writes `air` there,
 `build.lua` accepts exactly those writes below the deck, and the growth
 verification (`bridge_verification`) expects `air` at them. A bottom half whose
-node at `deck_y` is not its matching top rejects the site.
+node at `deck_y` is not its matching top rejects the site. The cleared half is
+a written node, so evidence holds it to the same protection, metadata and timer
+rules as the deck and headroom.
 
 ## Two ways to reach the near landing
 
@@ -240,7 +246,9 @@ bridge = {
   are left for later, if playtests show roads stopping at uneven chasms.
 - Ragged banks are accepted only where the ground is level with the deck
   (`deck_y`). Ground that rises above or falls below deck height in a deck lane
-  is not handled. Neither are diagonal decks.
+  is not handled. Neither are diagonal decks. A slot narrower than the deck (a
+1x1 pit, or a 1-wide trench along the travel direction) is not a crossing, however
+long.
 - Only straight crossings in the current or preferred direction are tried.
 - A Towns exclusion over the deck is caught only by the build guard. The cycle
   then ends with no writes instead of trying a dock, as docks do today.
@@ -298,10 +306,13 @@ but raises grass-topped ground to deck level in the near lane z=+1 (rows 2 and 3
 and the far lane z=-1 (rows F-2 and F-1), puts a double grass under the deck
 (bottom at `deck_y-1`) and a dandelion under it. Cycle 1 built a direct bridge
 with 18 planks (the ground nodes replaced), the double grass bottom was cleared
-to air, the dandelion stayed, both ends were flush cobble, the no-jump walk
+(air, or water that flowed in from the river, as it stands at water level in this
+fixture), the dandelion stayed, both ends were flush cobble, the no-jump walk
 reached every deck column and the new endpoint (261,0,0), and cycle 2 grew on
 from the far bank to (357,0,0). Result line `BRIDGE_TRIAL_PASS ragged`. The
-`river` case still passes.
+`river` case still passes. `tests/bridge_riverbank.lua` additionally replays
+the real riverbank nodes from the playtest (discovery, route, composition and the
+real builder) as a pure Lua test.
 
 ### Answers to the open questions
 

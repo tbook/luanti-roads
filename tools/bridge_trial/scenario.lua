@@ -258,7 +258,9 @@ local function bridge_one(done, mod_storage)
             assert(planks == SPAN * 3 and #bad == 0, 'deck mismatch: planks=' .. planks .. ' ' .. core.serialize(bad))
             if kind == 'ragged' then
                 -- The plank replaced the two-node plant's top half, so no bottom half remains.
-                assert(core.get_node(plant_bottom).name == 'air', 'orphan plant half: ' .. core.get_node(plant_bottom).name)
+                -- The cleared node is air, which adjacent water may then fill; either way no plant remains.
+                local left = core.get_node(plant_bottom).name
+                assert(left == 'air' or left == 'mcl_core:water_source' or left == 'mcl_core:water_flowing', 'orphan plant half: ' .. left)
                 assert(core.get_node(single_plant).name == 'mcl_flowers:dandelion', 'single plant disturbed')
             end
             -- Flush ends: the approach column (row 0, row 1) and the far bank rows are road at deck_y.

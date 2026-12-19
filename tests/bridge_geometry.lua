@@ -303,8 +303,19 @@ for _, d in ipairs(DIRECTIONS) do
     assert(#e.deck == 18 and #e.clears == 0)
     accepted(run({{7, 0}, {6, 0}, {7, 1}}), 'ragged far bank')
     accepted(run({{2, 1}, {3, 1}, {7, -1}}), 'ragged near and far banks')
-    -- Ground along the whole span in one lane is continuous with both banks.
-    accepted(run({{2, 1}, {3, 1}, {4, 1}, {5, 1}, {6, 1}, {7, 1}}), 'one lane of ground')
+    -- A notch narrower than the deck is not a gap: some row needs no ground in any
+    -- lane and an open centre column.
+    local NOGAP = 'bridge has no gap beneath the deck'
+    local lane = {}
+    for row = 2, 7 do lane[#lane + 1] = {row, 1} end
+    rejected(run(lane), NOGAP, 'two-lane-wide notch (one lane of ground)')
+    local trench = {}
+    for row = 2, 7 do trench[#trench + 1] = {row, 1}; trench[#trench + 1] = {row, -1} end
+    rejected(run(trench), NOGAP, '1-wide trench along the travel direction')
+    rejected(candidate(d, 1, {overrides=ground_ov({{2, 1}, {2, -1}})}), NOGAP, '1x1 pit')
+    accepted(candidate(d, 1), 'a one-row gap across all three lanes')
+    -- One open row suffices even beside ragged rows.
+    accepted(run({{2, 1}, {2, -1}, {3, 1}}), 'ragged rows then an open row')
     -- Isolated ground, ground that stops short, and ground that starts late of a bank.
     rejected(run({{4, 1}}), 'bridge deck has isolated ground', 'isolated mid-span ground')
     rejected(run({{2, 1}, {4, 1}}), 'bridge deck has isolated ground', 'near ground then isolated ground')
@@ -341,6 +352,17 @@ for _, d in ipairs(DIRECTIONS) do
     e = accepted(candidate(d, 6, {overrides=pair}), 'paired plant under the deck')
     assert(#e.clears == 1 and e.clears[1].y == DECK_Y - 1 and e.clears[1].x == LANDING.x + d[1] * 4 - d[2] * 1
         and e.clears[1].z == LANDING.z + d[2] * 4 + d[1] * 1, 'bottom half position')
+    -- Seasons variants of the pair are cleared too.
+    local seasons = {['4:1:' .. (DECK_Y - 1)] = {name='seasons:double_grass_spring'}, ['4:1:' .. DECK_Y] = {name='seasons:double_grass_top_spring'}}
+    e = accepted(candidate(d, 6, {overrides=seasons}), 'seasons paired plant under the deck')
+    assert(#e.clears == 1)
+    -- The cleared bottom half is written, so it must be unprotected, with no timer.
+    for _, field in ipairs({'protected', 'has_timer', 'has_metadata'}) do
+        local ov = {['4:1:' .. (DECK_Y - 1)] = {name='mcl_flowers:double_grass'}, ['4:1:' .. DECK_Y] = {name='mcl_flowers:double_grass_top'}}
+        ov['4:1:' .. (DECK_Y - 1)][field] = true
+        local e3 = geometry.evidence(candidate(d, 6, {overrides=ov}), BOUNDS, surface.classify)
+        assert(not e3, 'paired plant bottom with ' .. field .. ' must be rejected')
+    end
     local orphan = {['4:1:' .. (DECK_Y - 1)] = {name='mcl_flowers:double_grass'}}
     rejected(candidate(d, 6, {overrides=orphan}), 'bridge support invalid', 'bottom half without its top')
     local mismatch = {['4:1:' .. (DECK_Y - 1)] = {name='mcl_flowers:double_grass'}, ['4:1:' .. DECK_Y] = {name='mcl_flowers:double_fern_top'}}
