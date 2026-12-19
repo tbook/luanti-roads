@@ -40,10 +40,48 @@ local function observation(n)
 end
 local function distance2(c) return c.forward * c.forward + c.lateral * c.lateral end
 
+-- Forward-reachable landings (docs/bridges.md, Discovery). Route steps are 4
+-- nodes in a relative heading r (0 = deck direction, 2 = lateral positive).
+-- Diagonals add 4 to both forward and lateral. Each step changes heading by at
+-- most 1 and stays within 90 degrees of the deck. The first step is measured
+-- from the seam heading, and the last step must be in the deck direction.
+-- Returns a function(forward, lateral) -> boolean, or nil when the seam heading
+-- is not a valid 0..7 heading (every landing is then treated as reachable).
+local STEP = {[-2] = {0, -1}, [-1] = {1, -1}, [0] = {1, 0}, [1] = {1, 1}, [2] = {0, 1}}
+local LATERAL_BOUND = FORWARD_MAX / FORWARD_STEP
+local function reachable_set(seam, deck)
+    if not integer(seam) or seam < 0 or seam > 7 then return nil end
+    local start = (seam - deck) % 8
+    if start >= 5 then start = start - 8 end
+    local queue, seen, reached = {{0, 0, start}}, {[0 .. ':0:' .. start] = true}, {}
+    local head = 1
+    while queue[head] do
+        local i, j, r = queue[head][1], queue[head][2], queue[head][3]
+        head = head + 1
+        if r == 0 and i >= 1 then reached[i .. ':' .. j] = true end
+        for nr = -2, 2 do
+            local ni, nj = i + STEP[nr][1], j + STEP[nr][2]
+            local key = ni .. ':' .. nj .. ':' .. nr
+            if math.abs(nr - r) <= 1 and ni <= FORWARD_MAX / FORWARD_STEP
+                and math.abs(nj) <= LATERAL_BOUND and not seen[key] then
+                seen[key] = true
+                queue[#queue + 1] = {ni, nj, nr}
+            end
+        end
+    end
+    return function(forward, lateral)
+        return reached[(forward / FORWARD_STEP) .. ':' .. (lateral / LATERAL_STEP)] == true
+    end
+end
+bridge.reachable_set = reachable_set
+
+-- Landings that need a loop (not forward-reachable) rank after all others.
 -- Shortest span first, then nearest to the endpoint, then lateral, x and z.
 -- Direct candidates always rank first.
-local function ranks(a, c)
+local function ranks(a, c, loop)
     if (a.kind == 'direct') ~= (c.kind == 'direct') then return a.kind == 'direct' end
+    local la, lc = loop[a] == true, loop[c] == true
+    if la ~= lc then return lc end
     if a.span ~= c.span then return a.span < c.span end
     local da, dc = distance2(a), distance2(c)
     if da ~= dc then return da < dc end
@@ -131,14 +169,18 @@ function bridge.new(terrain, endpoint, outward, access, classify, has_timer, cyc
         sites[#sites + 1] = {x = endpoint.x, z = endpoint.z, forward = 0, lateral = 0, direct = true,
             dx = pdx, dz = pdz, heading = pheading}
     end
+    -- Computed once per job. Without a valid seam heading every landing is reachable.
+    local reachable = (type(patch) == 'table' and reachable_set(patch.heading, heading)) or function() return true end
     for forward = FORWARD_MIN, FORWARD_MAX, FORWARD_STEP do
         for lateral = -LATERAL_MAX, LATERAL_MAX, LATERAL_STEP do
             sites[#sites + 1] = {x = endpoint.x + dx * forward + lx * lateral, z = endpoint.z + dz * forward + lz * lateral,
-                forward = forward, lateral = lateral, direct = false, dx = dx, dz = dz, heading = heading}
+                forward = forward, lateral = lateral, direct = false, dx = dx, dz = dz, heading = heading,
+                needs_loop = not reachable(forward, lateral)}
         end
     end
 
     local state = {status = 'running', metrics = {sites = 0, observations = 0}, candidates = {}}
+    local loop = {}
     local cache = shared.cache
     shared.active = true
 
@@ -301,9 +343,12 @@ function bridge.new(terrain, endpoint, outward, access, classify, has_timer, cyc
             coroutine.yield('work')
             state.metrics.sites = state.metrics.sites + 1
             local cand = walk(site)
-            if cand then state.candidates[#state.candidates + 1] = cand end
+            if cand then
+                state.candidates[#state.candidates + 1] = cand
+                loop[cand] = site.needs_loop
+            end
         end
-        table.sort(state.candidates, ranks)
+        table.sort(state.candidates, function(a, c) return ranks(a, c, loop) end)
         for i = #state.candidates, MAX_RESULTS + 1, -1 do state.candidates[i] = nil end
         state.status = 'succeeded'
     end)
