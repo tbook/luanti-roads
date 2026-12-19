@@ -44,13 +44,26 @@ local function compatible(a,ca,b,cb,dx,dz)
     return true
 end
 
+-- Relaxed pairs: an ordinary locked full block may meet one unlocked column
+-- one node away in either direction, leaving a single full-block step at the
+-- join. The locked side must be a full candidate, so fixed slabs and stairs
+-- never take this exception. Symmetric in its two arguments.
+local function relaxed_pair(a,ca,b,cb)
+    local la,lb=a.locked==true,b.locked==true
+    if la==lb then return false end
+    local locked_candidate=la and ca or cb
+    return locked_candidate.kind=='full' and math.abs(a.y-b.y)<=1
+end
+
 -- Input: dense array of unique integer {x,y,z,locked?} columns. Locked
 -- columns remain full blocks. A locked column with name and param2 is instead
 -- fixed to that single candidate shape (slab or stair). Returns a deterministic
 -- array of node layouts, or nil and a reason. A bounded greedy choice can fail
 -- even if a solution exists, so failure must never be interpreted as proof of
--- impossibility.
-function shapes.layout(columns)
+-- impossibility. Options: relaxed=true also accepts relaxed_pair steps; the
+-- default strict layout is unchanged.
+function shapes.layout(columns,options)
+    local relaxed=type(options)=='table' and options.relaxed==true
     if type(columns)~='table' or #columns>50000 then return nil,'invalid or oversized surface' end
     local count=0
     for k in pairs(columns) do
@@ -106,7 +119,8 @@ function shapes.layout(columns)
                                     if work>4000000 then return nil,'layout work limit exceeded' end
                                     -- Two locked columns cannot change, so their step is accepted as
                                     -- ordinary full-block road (today's behavior).
-                                    if (p.locked and n.locked) or compatible(p,c,n,nc,d[1],d[2]) then supported=true; break end
+                                    if (p.locked and n.locked) or compatible(p,c,n,nc,d[1],d[2])
+                                        or (relaxed and relaxed_pair(p,c,n,nc)) then supported=true; break end
                                 end
                             end
                             if not supported then p.domain[i]=nil; changed=true end

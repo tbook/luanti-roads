@@ -57,6 +57,7 @@ for row=c.first_water_row,c.first_water_row+13 do for side=-4,4 do
     assert(seen[(c.landing.x+row)..':0:'..(c.landing.z+side)]=='mcl_core:water_source')
 end end
 local budget=run(1,0,'budget'); assert(budget.status=='failed' and budget.error.code=='observation_budget' and budget.metrics.observations==200000)
+assert(not budget.error.reason:find('%.lua'), budget.error.reason)
 local assembly=run(1,0,'assembly'); assert(#assembly.candidates>0)
 local mixed=run(1,0,'mixed'); assert(mixed.candidates[1].first_water_row==2)
 for _,mode in ipairs({'flow','clipped','unknown','river','levels','cliff'}) do local j=run(1,0,mode); assert(#j.candidates==0,mode) end

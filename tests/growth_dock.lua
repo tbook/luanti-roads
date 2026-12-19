@@ -166,4 +166,37 @@ do
     local line=assert(h.growth:preview(id)); assert(dofile('src/preview.lua').sample(line))
     assert(line[#line].x==status.completion.location.x)
 end
+-- A dock budget failure keeps the land route error as the stop reason; the
+-- budget is recorded in the dock details without a source path.
+local function budget_discovery(code, reason)
+    local budget = {}
+    function budget.new_cycle() return {} end
+    function budget.new()
+        calls = calls + 1
+        local job = {metrics={sites=12,observations=200000}}
+        function job:step() self.status='failed'; self.error={code=code,reason=reason}; return self end
+        function job:cancel() end
+        return job
+    end
+    return budget
+end
+do
+    local h=fixture.harness({dock_candidates=budget_discovery('observation_budget','observation_budget: dock observation budget exhausted')})
+    local id=h.adopted(); h.writes=0; calls=0; fail_land(h)
+    assert(h.run_cycle(id)); local status=assert(h.growth:status(id))
+    assert(calls==1 and h.writes==0 and status.state=='stopped')
+    assert(status.stop.code=='bounded_no_route', tostring(status.stop.code))
+    assert(status.dock.code=='observation_budget' and status.dock.observations==200000)
+    assert(status.dock.reason and not status.dock.reason:find('%.lua'), tostring(status.dock.reason))
+    local attempts=h.road(id).attempts
+    local last=attempts[#attempts]
+    assert(last.code=='bounded_no_route' and last.dock.code=='observation_budget')
+end
+do
+    local h=fixture.harness({dock_candidates=budget_discovery('inspection_failed','dock inspection broke')})
+    local id=h.adopted(); h.writes=0; calls=0; fail_land(h)
+    assert(h.run_cycle(id)); local status=assert(h.growth:status(id))
+    assert(calls==1 and h.writes==0 and status.state=='stopped')
+    assert(status.stop.code=='inspection_failed' and status.dock.code==nil)
+end
 print('ok - dock fallback lifecycle and cancellation')

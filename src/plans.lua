@@ -351,6 +351,9 @@ function plans.compose(terrain, route, config)
             if f then input[i].name = f.name; input[i].param2 = f.param2 end
         end
         local ok, layout = pcall(shapes.layout, input)
+        -- The strict half-node layout is preferred; a relaxed layout accepts one
+        -- full-block step at a locked join. It is tried only when strict finds none.
+        if ok and layout == nil then ok, layout = pcall(shapes.layout, input, {relaxed = true}) end
         if ok and type(layout) == 'table' then ok, layout = pcall(materials.skin, layout, config.biome_at) end
         if not (ok and type(layout) == 'table') and next(fixed) then
             -- Full blocks beside a fixed slab or stair could leave a step above

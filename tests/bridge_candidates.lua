@@ -218,6 +218,7 @@ do
     local chasm = {dx=1, dz=0, bounds=tall, gap=function(row) return row >= 6 and 'chasm' or nil end}
     local job, stats, cycle, access, terrain = discover(chasm)
     assert(job.status == 'failed' and job.error.code == 'observation_budget', 'budget: failed')
+    assert(not job.error.reason:find('%.lua'), 'budget: reason has no source path')
     assert(#job.candidates == 0, 'budget: no partial candidates')
     assert(job.metrics.observations == BUDGET and stats.reads() == BUDGET, 'budget: exact spend')
     local after = assert(bridge.new(terrain, endpoint(), {x=1, z=0}, access, surface.classify,

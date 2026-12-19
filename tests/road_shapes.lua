@@ -110,4 +110,30 @@ assert(select(2,shapes.layout({{x=0,y=0,z=0,locked=true,name='mcl_stairs:slab_co
 local fixed_pair=layout({{x=0,y=0,z=0,locked=true,name='mcl_core:cobble',param2=0},
     {x=1,y=1,z=0,locked=true,name='mcl_stairs:slab_cobble',param2=0}})
 assert(at(fixed_pair,0,0).name=='mcl_core:cobble' and at(fixed_pair,1,0).name=='mcl_stairs:slab_cobble')
+-- A recorded slab behind a full-block end, then a one-node drop past the locked
+-- join. The strict layout fails at the join; the relaxed layout accepts one
+-- full-block step there, keeps the fixed seam, and still slabs the later drop.
+local function relaxed(columns) return assert(shapes.layout(columns,{relaxed=true})) end
+local join_columns={{x=-3,y=15,z=0,locked=true,name='mcl_stairs:slab_cobble',param2=0},
+    {x=-2,y=15,z=0,locked=true},{x=-1,y=15,z=0,locked=true},{x=0,y=15,z=0,locked=true},
+    {x=1,y=14,z=0},{x=2,y=14,z=0},{x=3,y=13,z=0},{x=4,y=13,z=0}}
+local strict_join,strict_join_why=shapes.layout(join_columns)
+assert(strict_join==nil and strict_join_why=='no compatible layout found')
+local join=relaxed(join_columns)
+assert(at(join,-3,0).name=='mcl_stairs:slab_cobble' and at(join,-3,0).fixed==true)
+assert(at(join,-2,0).name=='mcl_core:cobble' and at(join,0,0).name=='mcl_core:cobble')
+assert(at(join,2,0).name=='mcl_stairs:slab_cobble')
+assert(at(join,4,0).name=='mcl_core:cobble')
+-- The relaxed pair never applies to a fixed slab: a rise beside it still fails.
+local slab_rise,slab_rise_why=shapes.layout({{x=0,y=14,z=0,locked=true,name='mcl_stairs:slab_cobble',param2=0},
+    {x=1,y=15,z=0}},{relaxed=true})
+assert(slab_rise==nil and slab_rise_why=='no compatible layout found')
+-- A two-node step beside a locked full block is not a relaxed pair.
+local two_step,two_step_why=shapes.layout({{x=0,y=15,z=0,locked=true},{x=1,y=13,z=0}},{relaxed=true})
+assert(two_step==nil and two_step_why=='no compatible layout found')
+-- A locked full block one node below an unlocked column lays out in relaxed mode.
+local below=relaxed({{x=0,y=14,z=0,locked=true},{x=1,y=15,z=0},{x=2,y=15,z=0,locked=true}})
+assert(at(below,0,0).name=='mcl_core:cobble' and at(below,2,0).name=='mcl_core:cobble')
+-- The default call keeps the strict behaviour.
+assert(not shapes.layout(join_columns,{relaxed=false}))
 print('ok - bounded road shape layout')

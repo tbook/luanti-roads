@@ -102,7 +102,7 @@ function dock.new(terrain, endpoint, outward, access, classify, has_timer, cycle
         if cache[key] then return cache[key] end
         local col={nodes={}}; cache[key]=col; state.metrics.columns=state.metrics.columns+1
         for y=b.max_y,b.min_y,-1 do
-            if shared.observations>=MAX_OBSERVATIONS then error('observation_budget') end
+            if shared.observations>=MAX_OBSERVATIONS then error('observation_budget: dock observation budget exhausted',0) end
             coroutine.yield('read')
             state.metrics.observations=state.metrics.observations+1
             shared.observations=shared.observations+1
