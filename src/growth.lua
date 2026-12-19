@@ -390,7 +390,7 @@ function growth.new(ops)
         if not fp then return nil, error_result("invalid_geometry", "invalid bridge geometry") end
         local observed = {}
         local function key(p) return p.x .. ":" .. p.y .. ":" .. p.z end
-        for _, p in ipairs(snapshot) do observed[key(p)] = true end
+        for _, p in ipairs(snapshot) do observed[key(p)] = p end
         local deck, nodes = {}, {}
         local function add(p, name)
             if not observed[key(p)] then return false end
@@ -407,6 +407,14 @@ function growth.new(ops)
                 if not add(q, "air") then
                     return nil, error_result("invalid_geometry", "missing bridge headroom observation", {position = q})
                 end
+            end
+        end
+        -- The bottom half of a two-node plant under a deck plank is cleared.
+        local clears, cwhy = ops.bridge_geometry.paired_clears(fp.deck, function(x, y, z) return observed[x .. ":" .. y .. ":" .. z] end, ops.classify)
+        if not clears then return nil, error_result("invalid_geometry", cwhy) end
+        for _, p in ipairs(clears) do
+            if not add(p, "air") then
+                return nil, error_result("invalid_geometry", "missing bridge plant observation", {position = p})
             end
         end
         local written = {}

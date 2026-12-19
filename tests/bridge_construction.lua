@@ -325,6 +325,76 @@ do
     local _,err2=run(env2,plan2,{dry=true}); assert(err2 and err2.code=='build_failed')
 end
 
+-- Ragged banks and a two-node plant under the deck (issue #155): ground at deck
+-- level in side lanes is replaced by planks, the plant's bottom half is cleared,
+-- and the preflight checks both independently.
+for _,routed in ipairs({false,true}) do
+for _,d in ipairs({{1,0,0},{0,1,2},{-1,0,4},{0,-1,6}}) do
+    local function ragged()
+        local env=setup(d,routed)
+        local function put(row,side,y,name)
+            local p=env.point(env.base+row,y,side)
+            for _,o in ipairs(env.candidate.observations) do
+                if key(o)==key(p) then
+                    local c=surface.classify({name=name,param2=0},false)
+                    o.name,o.kind,o.material=name,c.kind,c.material
+                end
+            end
+            env.nodes[key(p)]={name=name,param2=0}
+            return p
+        end
+        for _,rc in ipairs({{2,1},{3,1},{7,-1}}) do put(rc[1],rc[2],0,'mcl_core:dirt_with_grass'); put(rc[1],rc[2],-1,'mcl_core:dirt') end
+        put(5,0,-1,'mcl_flowers:double_grass'); put(5,0,0,'mcl_flowers:double_grass_top')
+        put(4,-1,-1,'mcl_flowers:dandelion')
+        -- A routed request carries its own copy of the candidate, taken at search time.
+        env.route.request.bridge=env.candidate
+        return env,put
+    end
+    local env,put=ragged()
+    local plan,why=plans.compose(env.terrain,env.route,env.config); assert(plan,why and why.reason)
+    local clear=env.point(env.base+5,-1,0)
+    local clears,decks=0,0
+    for _,w in ipairs(plan.writes) do
+        if w.kind=='air' and key(w)==key(clear) then clears=clears+1 end
+        if w.kind=='deck' then decks=decks+1 end
+        assert(not (w.y==-1 and key(w)~=key(clear) and w.kind~='fill' and w.kind~='road'),'only the plant half is written below the deck')
+    end
+    assert(clears==1 and decks==18,'one plant clear and a full flat deck '..clears..' '..decks)
+    local outcome,err,written=run(env,plan)
+    assert(not err and outcome=='ok',type(outcome)=='table' and outcome.reason or tostring(err and err.reason))
+    for row=2,FAR-1 do for side=-1,1 do
+        local w=written[key(env.point(env.base+row,0,side))]; assert(w and w.name=='mcl_core:wood','plank at row '..row)
+    end end
+    assert(written[key(clear)].name=='air' and env.nodes[key(clear)].name=='air','no orphan plant half')
+    assert(not written[key(env.point(env.base+4,-1,-1))],'a single plant stays')
+    -- A tampered plan without the plant clear, or with an unplanned write below the deck, is rejected.
+    local env2=ragged()
+    local plan2=assert(plans.compose(env2.terrain,env2.route,env2.config))
+    for i=#plan2.writes,1,-1 do if plan2.writes[i].kind=='air' and key(plan2.writes[i])==key(clear) then table.remove(plan2.writes,i) end end
+    local _,e2=run(env2,plan2,{dry=true}); assert(e2 and e2.code=='build_failed','missing plant clear')
+    local env3=ragged()
+    local plan3=assert(plans.compose(env3.terrain,env3.route,env3.config))
+    local other=env3.point(env3.base+4,-1,-1)
+    plan3.writes[#plan3.writes+1]={x=other.x,y=other.y,z=other.z,kind='air'}
+    local _,e3=run(env3,plan3,{dry=true}); assert(e3 and e3.code=='build_failed','unplanned write below the deck')
+    -- Ground that changed under a planned plank, or a protected ragged node, stops the build.
+    local ground=env.point(env.base+2,0,1)
+    local env4=ragged(); env4.nodes[key(ground)]={name='mcl_core:stone',param2=0}
+    local plan4=assert(plans.compose(env4.terrain,env4.route,env4.config))
+    env4.nodes[key(ground)]={name='mcl_core:dirt_with_grass',param2=0}
+    local protected={get_node=env4.access.get_node,has_metadata=env4.access.has_metadata,
+        get_natural_light=env4.access.get_natural_light,is_protected=function(p) return key(p)==key(ground) end}
+    local o4,_,_,w4=run(env4,plan4,{access=protected,dry=true})
+    assert(type(o4)=='table' and w4==0,'protected ragged node')
+    -- Compose refuses a protected ragged node outright.
+    local env5,put5=ragged()
+    for _,o in ipairs(env5.candidate.observations) do if key(o)==key(ground) then o.protected=true end end
+    local x5,e5=plans.compose(env5.terrain,env5.route,env5.config); assert(not x5 and e5.code=='composition_failed')
+    -- Isolated ground mid-span is not composed.
+    local env6,put6=ragged(); put6(5,1,0,'mcl_core:dirt_with_grass')
+    local x6,e6=plans.compose(env6.terrain,env6.route,env6.config); assert(not x6 and e6.code=='composition_failed')
+end end
+
 -- A far bank that is not at deck height is not a bridge.
 do
     local env=setup({1,0,0},false)

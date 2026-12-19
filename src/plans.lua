@@ -583,6 +583,11 @@ function plans.compose(terrain, route, config)
                 end
             end
         end
+        -- The lower half of a two-node plant under the deck loses its top to the plank.
+        for _,p in ipairs(bridge_evidence.clears) do
+            local ok,err=add(p,'air')
+            if not ok then return nil,err end
+        end
     end
     if #expectations>50000 then return fail('composition_budget','expectation allocation limit reached',nil,{limit=50000,observed=#expectations}) end
     table.sort(writes,sort_nodes); table.sort(expectations,sort_nodes)

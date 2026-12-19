@@ -28,7 +28,7 @@ local function bridge_carve(kind, x0, x1, a, b)
     local stone, water, air = core.get_content_id('mcl_core:stone'), core.get_content_id('mcl_core:water_source'), core.get_content_id('air')
     for z = a.z, b.z do for y = a.y, top do for x = x0, x1 do
         local id
-        if kind == 'river' or kind == 'wide' then
+        if kind == 'river' or kind == 'wide' or kind == 'ragged' then
             id = y >= 0 and air or (y >= -4 and water or stone)   -- surface y=-1, bed y=-5
         else
             id = y >= -20 and air or stone                         -- dry chasm, floor y=-21
@@ -166,10 +166,10 @@ end
 
 local function bridge_one(done, mod_storage)
     local kind = core.settings:get('roads_trial_bridge_case')
-    assert(kind == 'river' or kind == 'chasm' or kind == 'wide' or kind == 'probes', 'invalid bridge case')
+    assert(kind == 'river' or kind == 'chasm' or kind == 'wide' or kind == 'probes' or kind == 'ragged', 'invalid bridge case')
     bridge_fill(a, b)
     if kind == 'probes' then return bridge_probes(done) end
-    local SPAN = kind == 'river' and 6 or (kind == 'wide' and 20 or 9)
+    local SPAN = (kind == 'river' or kind == 'ragged') and 6 or (kind == 'wide' and 20 or 9)
     local trap = {mod_storage = mod_storage}
     local counters = {surveys = 0, builds = 0, writes = 0}
     local s = services(trap, counters)
@@ -186,6 +186,23 @@ local function bridge_one(done, mod_storage)
         local gx0, gx1 = E.x + 2, E.x + 1 + SPAN
         -- Row 1 (E.x+1) stays natural; the gap is rows 2..SPAN+1; the far bank follows.
         bridge_carve(kind, gx0, gx1, a, b)
+        local plant_bottom, single_plant
+        if kind == 'ragged' then
+            -- Banks not square to the road: ground juts to deck level in a side lane at each end
+            -- (near lane +1, far lane -1), a two-node plant stands under the deck, and a
+            -- single plant stands under it too.
+            local function ground(x, z)
+                for y = -4, -1 do core.set_node({x = x, y = y, z = z}, {name = 'mcl_core:stone'}) end
+                core.set_node({x = x, y = 0, z = z}, {name = 'mcl_core:dirt_with_grass'})
+            end
+            for _, x in ipairs({gx0, gx0 + 1}) do ground(x, 1) end
+            for _, x in ipairs({gx1 - 1, gx1}) do ground(x, -1) end
+            plant_bottom = {x = gx0 + 3, y = -1, z = 0}
+            core.set_node(plant_bottom, {name = 'mcl_flowers:double_grass'})
+            core.set_node({x = gx0 + 3, y = 0, z = 0}, {name = 'mcl_flowers:double_grass_top'})
+            single_plant = {x = gx0 + 4, y = -1, z = 1}
+            core.set_node(single_plant, {name = 'mcl_flowers:dandelion'})
+        end
         core.log('action', 'BRIDGE_TRIAL_SETUP ' .. core.serialize({case = kind, endpoint = E, heading = seed_status.local_heading,
             gap_x = {gx0, gx1}, span = SPAN, seed_state = seed_status.state}))
         counters.builds, counters.writes, counters.surveys = 0, 0, 0
@@ -239,6 +256,11 @@ local function bridge_one(done, mod_storage)
                 if core.get_node({x = x, y = deck_y, z = z}).name == 'mcl_core:wood' then bad[#bad + 1] = 'stray plank ' .. x .. ',' .. z end
             end end
             assert(planks == SPAN * 3 and #bad == 0, 'deck mismatch: planks=' .. planks .. ' ' .. core.serialize(bad))
+            if kind == 'ragged' then
+                -- The plank replaced the two-node plant's top half, so no bottom half remains.
+                assert(core.get_node(plant_bottom).name == 'air', 'orphan plant half: ' .. core.get_node(plant_bottom).name)
+                assert(core.get_node(single_plant).name == 'mcl_flowers:dandelion', 'single plant disturbed')
+            end
             -- Flush ends: the approach column (row 0, row 1) and the far bank rows are road at deck_y.
             local ends = {}
             for _, x in ipairs({E.x, E.x + 1, gx1 + 1, gx1 + 2}) do

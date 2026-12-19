@@ -229,6 +229,9 @@ function bridge.new(terrain, endpoint, outward, access, classify, has_timer, cyc
             return light(x, z)
         end
 
+        -- Ragged banks: natural ground at deck_y in a lane is a deck column when it
+        -- continues from the near bank or reaches the far bank (bridge_geometry).
+        local track = geometry.ground_tracker()
         local far_row
         for row = 2, geometry.MAX_SPAN + 2 do
             if row >= 3 then
@@ -243,15 +246,26 @@ function bridge.new(terrain, endpoint, outward, access, classify, has_timer, cyc
             end
             -- A row past the span limit that is not far bank is too wide a gap.
             if row > geometry.MAX_SPAN + 1 then return nil end
+            -- Read deck_y first, so a row that is all ground or an isolated ground
+            -- run ends the site before the taller columns are read.
+            local ground = {}
+            for side = -1, 1 do
+                local n = cell(row, side, 0)
+                if not n then return nil end
+                if n.kind == 'natural' then ground[side] = true
+                elseif n.kind ~= 'air' and n.kind ~= 'replaceable' then return nil end
+            end
+            if not track(ground) then return nil end
             for side = -1, 1 do
                 for dy = 0, 3 do
                     local n = cell(row, side, dy)
-                    if not n or (n.kind ~= 'air' and n.kind ~= 'replaceable')
+                    if not n or (n.kind ~= 'air' and n.kind ~= 'replaceable' and not (dy == 0 and ground[side]))
                         or n.protected or n.has_metadata or n.has_timer then return nil end
                     use(n)
                 end
                 local s = cell(row, side, -1)
-                if not s or (s.kind ~= 'air' and s.kind ~= 'water' and s.kind ~= 'natural') then return nil end
+                if not s or (s.kind ~= 'air' and s.kind ~= 'water' and s.kind ~= 'natural'
+                    and s.kind ~= 'replaceable') then return nil end
                 use(s)
                 for dy = 2, 4 do
                     local l = cell(row, side, -dy)

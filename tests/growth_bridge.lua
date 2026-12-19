@@ -156,6 +156,68 @@ for _, case in ipairs({{2, 7, 'direct'}, {10, 15, 'routed'}}) do
     h.restart(); assert(assert(h.growth:status(id)).state == 'open')
 end
 
+-- A ragged riverbank (issue #155): a 14-row river whose banks are not square to
+-- the road. Ground juts into the deck lanes at the near and far banks, a
+-- two-node plant stands under the deck at the far edge, and the near landing's
+-- side lane sits two nodes below deck level. Discovery, the route, composition,
+-- the independent builder and the post-build verification all accept it.
+do
+    local GRASS = {name = 'mcl_core:dirt_with_grass', param2 = 0}
+    local function ragged(options)
+        local h = fixture.harness({dock_candidates = dofile('src/dock_candidates.lua'),
+            bridge_candidates = dofile('src/bridge_candidates.lua')})
+        local id = h.adopted(); h.writes = 0
+        local endpoint = h.road(id).endpoint
+        local first, last = 14, 27
+        gap(h, endpoint, first, last)
+        for _, row in ipairs({14, 15}) do h.set(endpoint.x + row, 0, -1, GRASS) end   -- near bank, lane -1
+        for _, row in ipairs({26, 27}) do h.set(endpoint.x + row, 0, 1, GRASS) end    -- far bank, lane +1
+        h.set(endpoint.x + 27, -1, 0, {name = 'mcl_flowers:double_grass', param2 = 0})
+        h.set(endpoint.x + 27, 0, 0, {name = 'mcl_flowers:double_grass_top', param2 = 0})
+        if options.drop then   -- landing cap row, side lane: ground two nodes below deck level
+            h.set(endpoint.x + 13, 0, 1, {name = 'air', param2 = 0})
+            h.set(endpoint.x + 13, -1, 1, {name = 'air', param2 = 0})
+            h.set(endpoint.x + 13, -2, 1, GRASS)
+        end
+        if options.isolated then h.set(endpoint.x + 20, 0, 1, GRASS) end
+        fail_ordinary(h)
+        assert(h.run_cycle(id))
+        return h, id, endpoint
+    end
+    for _, drop in ipairs({false, true}) do
+        local h, id, endpoint = ragged({drop = drop})
+        local s = assert(h.growth:status(id))
+        assert(s.state == 'open', 'drop=' .. tostring(drop) .. ': ' .. tostring(s.stop and s.stop.code) .. ': ' .. tostring(s.stop and s.stop.reason))
+        assert(s.bridge.ran and s.bridge.qualified >= 1 and s.bridge.routes[1].code == 'composed' and h.builds == 1)
+        local record = assert(h.growth_store:load_record(s.last_segment_id))
+        local b = record.bridge
+        assert(b.kind == 'routed' and b.length == 14 and b.landing.x == endpoint.x + 12 and b.landing.z == 0)
+        for row = 14, 27 do for z = -1, 1 do
+            assert(h.nodes[(endpoint.x + row)..':0:'..z].name == 'mcl_core:wood', 'deck at row '..row..' lane '..z)
+        end end
+        -- The plank replaced the plant's top half, so its bottom half is cleared.
+        assert(h.nodes[(endpoint.x + 27)..':-1:0'].name == 'air', 'no orphan plant half')
+        assert(h.nodes[(endpoint.x + 20)..':-1:0'].name == 'mcl_core:water_source', 'nothing else is written below the deck')
+        local cleared = false
+        for _, p in ipairs(record.verification) do
+            if p.x == endpoint.x + 27 and p.y == -1 and p.z == 0 and p.name == 'air' then cleared = true end
+        end
+        assert(cleared, 'verification covers the cleared plant half')
+        local report = assert(h.growth:inspect(id, 'admin'))
+        assert(report.world.status == 'matches_intended' and report.world.bridge and report.world.bridge.matches)
+        h.set(endpoint.x + 27, -1, 0, {name = 'mcl_flowers:double_grass', param2 = 0})
+        assert(assert(h.growth:inspect(id, 'admin')).world.status == 'mismatch')
+    end
+    -- Ground that stops mid-span is not a deck column: the lateral-0 site is refused
+    -- and the bridge, if any, lands elsewhere.
+    local h, id, endpoint = ragged({isolated = true})
+    local s = assert(h.growth:status(id))
+    if s.state == 'open' then
+        local b = assert(h.growth_store:load_record(s.last_segment_id)).bridge
+        assert(b.landing.z ~= 0, 'isolated mid-span ground')
+    end
+end
+
 -- A gap that is too wide for a bridge falls through to the dock.
 do
     local h = fixture.harness({dock_candidates = dofile('src/dock_candidates.lua'),

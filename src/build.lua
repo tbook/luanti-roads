@@ -253,7 +253,7 @@ function build.new(plan,ops,done)
                 end
             end
         end
-        local bridge_columns,bridge_caps={},{}
+        local bridge_columns,bridge_caps,bridge_clears={},{},{}
         local bridge_g,bridge_far
         if bridge then
             bridge_g=plan.bridge.geometry
@@ -278,6 +278,11 @@ function build.new(plan,ops,done)
                 end
             end
             -- The far edge is the one lattice edge [P, P+4], recorded beside the approach.
+            for _,p in ipairs(bridge_evidence.clears) do
+                local w=written[key(p)]
+                if not w or w.kind~='air' then return nil,fail('build_failed','missing bridge plant clear write') end
+                bridge_clears[key(p)]=true
+            end
             bridge_far=plan.bridge.far
             local P,P4=bridge_evidence.far[1],bridge_evidence.far[2]
             if type(bridge_far)~='table' or not dense_array(bridge_far.centerline,2) or #bridge_far.centerline~=2
@@ -496,6 +501,7 @@ function build.new(plan,ops,done)
             local deck_write=(terminal and p.kind=='dock' or bridge and p.kind=='deck') and deck[key(p)]
             local deck_clear=bridge and p.kind=='air' and bridge_columns[p.x..':'..p.z]
                 and p.y>bridge_g.deck_y and p.y<=bridge_g.deck_y+3 and entry.kind=='replaceable'
+            deck_clear=deck_clear or (bridge and p.kind=='air' and bridge_clears[key(p)] and entry.kind=='replaceable')
             if bridge and p.kind=='road' and bridge_caps[p.x..':'..p.z]
                 and (p.name~=nil and not materials.is_road_full(p.name) or (p.param2 or 0)~=0) then
                 return nil,fail('build_failed','bridge cap must be a full road block')

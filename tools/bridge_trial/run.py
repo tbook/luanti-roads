@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run one bridge integration trial in a disposable VoxeLibre world.
 
-Cases: river (steep banks, water below), chasm (dry), wide (river wider than MAX_SPAN, must not
+Cases: river (steep banks, water below), ragged (river with ground jutting into the deck lanes and plants under the deck), chasm (dry), wide (river wider than MAX_SPAN, must not
 bridge), probes (lava under a plank deck and
 daylight under leaves; no road). The terrain is written as bounded, controlled geometry in a
 fresh flat or v7 world; the survey, growth service, bridge discovery, planner, composer and
@@ -21,7 +21,7 @@ HERE = Path(__file__).resolve().parent
 ap = argparse.ArgumentParser(description=__doc__)
 ap.add_argument('--luanti', default='/Applications/luanti.app/Contents/MacOS/luanti')
 ap.add_argument('--mg-name', choices=('flat', 'v7'), default='flat')
-ap.add_argument('--case', choices=('river', 'chasm', 'wide', 'probes'), required=True)
+ap.add_argument('--case', choices=('river', 'chasm', 'wide', 'probes', 'ragged'), required=True)
 ap.add_argument('--seed', default='120')
 ap.add_argument('--port', type=int, default=30126)
 args = ap.parse_args()

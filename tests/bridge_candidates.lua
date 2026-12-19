@@ -375,4 +375,71 @@ do
     no_direct(discover({dx=1, dz=0, gap=gap}, {patch=direct_patch(1, 0, 0), geometry=forced}), 'direct_join failure')
 end
 
+-- 20. Ragged banks and plants under the deck (issue #155). The river fills rows
+--     6..13, so only the forward-4 sites (landing row 4, deck rows 6..13, far row 14)
+--     can cross. `over` raises ground to deck level in chosen deck lanes.
+do
+    local STONE, GRASS = 'mcl_core:stone', 'mcl_core:dirt_with_grass'
+    local function lateral0(job)
+        for _, c in ipairs(job.candidates) do
+            if c.landing.x == 4 and c.landing.z == 0 then return c end
+        end
+    end
+    local river = function(row) return (row >= 6 and row < 14) and 'river' or nil end
+    -- ground(row, lat) -> true makes the column solid up to deck level.
+    local function ragged(ground, extra, protected)
+        return discover({dx=1, dz=0, gap=river, protected=protected, over=function(row, lat, y)
+            if ground(row, lat) and y <= G then return y == G and GRASS or STONE end
+            return extra and extra(row, lat, y) or nil
+        end})
+    end
+    local function accepted(job, label)
+        local c = lateral0(job)
+        assert(c and c.span == 8 and c.deck_y == G, label .. ': site should qualify')
+        check_candidate(c, label)
+        return c
+    end
+    local function refused(job, label) assert(not lateral0(job), label .. ': site should be refused') end
+
+    accepted(ragged(function(row, lat) return false end), 'baseline')
+    accepted(ragged(function(row, lat) return lat == 1 and (row == 6 or row == 7) end), 'ragged near bank')
+    accepted(ragged(function(row, lat) return lat == -1 and (row == 6 or row == 7) end), 'ragged near bank, other side')
+    accepted(ragged(function(row, lat) return lat == 0 and row >= 11 and row <= 13 end), 'ragged far bank')
+    accepted(ragged(function(row, lat) return (lat == 1 and row <= 7) or (lat == -1 and row >= 12) end), 'both banks')
+    -- Two lanes of ground along the whole span are continuous with both banks.
+    accepted(ragged(function(row, lat) return lat ~= 0 end), 'two ground lanes along the span')
+    refused(ragged(function(row, lat) return lat == 1 and row == 9 end), 'isolated mid-span ground')
+    refused(ragged(function(row, lat) return lat == 1 and (row == 6 or row == 9) end), 'near ground then isolated ground')
+    refused(ragged(function(row, lat) return lat == 1 and row >= 7 and row <= 12 end), 'ground that stops short of the far bank')
+    refused(ragged(function(row, lat) return row == 6 end), 'full ground row')
+    -- A full ground row is a far bank: the bridge ends there, it is not crossed.
+    local short = lateral0(ragged(function(row, lat) return row == 8 end))
+    assert(short and short.span == 2, 'a full ground row ends the span')
+    refused(ragged(function(row, lat) return lat == 1 and row == 6 end, function(row, lat, y)
+        if lat == 1 and row == 6 and y == G + 1 then return 'mcl_core:stone' end
+    end), 'ground without headroom')
+    -- A protected ragged node is refused; the same node unprotected is accepted.
+    refused(ragged(function(row, lat) return lat == 1 and row == 6 end, nil,
+        function(x, y, z) return x == 6 and y == G and z == 1 end), 'protected ragged node')
+    -- Plants under the deck: a single plant stays, a trunk rejects.
+    local function under(row, lat, name) return function(r, l, y) if r == row and l == lat and y == G - 1 then return name end end end
+    accepted(ragged(function() return false end, under(8, 1, 'mcl_flowers:dandelion')), 'single plant under the deck')
+    refused(ragged(function() return false end, under(8, 1, 'mcl_core:tree')), 'trunk under the deck')
+    refused(ragged(function() return false end, under(8, 1, 'mcl_core:leaves')), 'leaves under the deck')
+    -- A two-node plant: the plank replaces its top, so the bottom half is cleared.
+    local pair = function(r, l, y)
+        if r == 8 and l == 1 then
+            if y == G - 1 then return 'mcl_flowers:double_grass' elseif y == G then return 'mcl_flowers:double_grass_top' end
+        end
+    end
+    local c = accepted(ragged(function() return false end, pair), 'paired plant under the deck')
+    local ev = assert(geometry.evidence(c, BOUNDS, surface.classify))
+    assert(#ev.clears == 1 and ev.clears[1].x == 8 and ev.clears[1].y == G - 1 and ev.clears[1].z == 1, 'bottom half is cleared')
+    refused(ragged(function() return false end, function(r, l, y)
+        if r == 8 and l == 1 and y == G - 1 then return 'mcl_flowers:double_grass' end
+    end), 'bottom half without its top')
+    -- Square banks report no clears.
+    assert(#assert(geometry.evidence(accepted(ragged(function() return false end), 'square'), BOUNDS, surface.classify)).clears == 0)
+end
+
 print('bridge candidate tests passed')
