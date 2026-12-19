@@ -8,6 +8,9 @@ local LIMIT = 31000
 local MAX_SPAN = 16
 local MAX_EXPECTATIONS = 50000
 bridge.MAX_SPAN = MAX_SPAN
+-- Two-node plants cleared as a pair (canonical materials, see surface.lua).
+local TALL_TOP = {['mcl_flowers:double_fern']='mcl_flowers:double_fern_top',
+    ['mcl_flowers:double_grass']='mcl_flowers:double_grass_top'}
 
 local function integer(n)
     return type(n) == 'number' and n == math.floor(n) and math.abs(n) <= LIMIT
@@ -18,6 +21,64 @@ local function is_lava(name) return name:find('lava', 1, true) ~= nil end
 local WATER = {['mcl_core:water_source']=true, ['mcl_core:water_flowing']=true}
 local function is_liquid(p)
     return p.kind == 'water' or WATER[p.name] == true or is_lava(p.name)
+end
+
+-- Ragged-bank rule, shared by discovery and evidence. Feed deck rows 2..F-1 in
+-- order with ground[side] = true where the deck_y node is natural ground. A lane
+-- may be ground from row 2 (near bank) and/or from some row through F-1 (far
+-- bank); a ground run that starts after an open row must reach F-1, so ground
+-- that ends before the far bank is isolated. A row of ground in all three lanes
+-- is never a deck row. Returns a tracker: tracker(ground) checks a row and returns
+-- true, or nil and a reason. tracker.cross(ground, center_open) then records the
+-- row, where center_open means air or water at deck_y-1 in the centre column.
+-- tracker.crossed() is true once some row had no ground in any lane and an open
+-- centre column, so a pit or trench narrower than the deck is not a gap.
+function bridge.ground_tracker()
+    local crossed = false
+    -- 0: ground since row 2, 1: open row seen, 2: ground run after an open row.
+    local state = {[-1] = 0, [0] = 0, [1] = 0}
+    local tracker = {}
+    function tracker.cross(ground, center_open)
+        if center_open and not (ground[-1] or ground[0] or ground[1]) then crossed = true end
+    end
+    function tracker.crossed() return crossed end
+    setmetatable(tracker, {__call = function(_, ground)
+        if ground[-1] and ground[0] and ground[1] then return nil, 'bridge deck row is all ground' end
+        for side = -1, 1 do
+            if ground[side] then
+                if state[side] == 1 then state[side] = 2 end
+            else
+                if state[side] == 2 then return nil, 'bridge deck has isolated ground' end
+                if state[side] == 0 then state[side] = 1 end
+            end
+        end
+        return true
+    end})
+    return tracker
+end
+
+-- Plants standing at deck_y-1 stay, except the bottom half of a two-node plant:
+-- its top half is the node the plank replaces, so the bottom is cleared too.
+-- get(x, y, z) returns an observed node {name, param2, has_metadata} or nil.
+-- Returns the positions to clear, or nil and a reason when the pair is broken.
+function bridge.paired_clears(deck, get, classify)
+    local clears = {}
+    local function class(p)
+        if not p then return nil end
+        local ok, c = pcall(classify, {name = p.name, param2 = p.param2}, p.has_metadata)
+        return ok and type(c) == 'table' and c or nil
+    end
+    for _, d in ipairs(deck) do
+        local below = class(get(d.x, d.y - 1, d.z))
+        if below and below.kind == 'replaceable' and TALL_TOP[below.material] then
+            local top = class(get(d.x, d.y, d.z))
+            if not top or top.kind ~= 'replaceable' or top.material ~= TALL_TOP[below.material] then
+                return nil, 'bridge support invalid'
+            end
+            clears[#clears + 1] = {x = d.x, y = d.y - 1, z = d.z}
+        end
+    end
+    return clears
 end
 
 -- Derive the deck, far-edge points and every node the crossing rule must read
@@ -144,23 +205,31 @@ function bridge.evidence(candidate, bounds, classify)
             selected[#selected + 1] = {x=x, y=y, z=z, name=p.name, param2=p.param2,
                 has_metadata=p.has_metadata, has_timer=p.has_timer, protected=p.protected}
         end
-        return p
+        return p, c
     end
 
-    local open = false
+    local ground = {}
+    local center_open = {}
     for _, q in ipairs(footprint.inspect) do
-        local p = read(q.x, q.y, q.z, q.rule == 'headroom')
+        local p, c = read(q.x, q.y, q.z, q.rule == 'headroom')
         if not p then return nil, 'missing or unsafe bridge observation' end
         if q.rule == 'headroom' then
-            if p.kind ~= 'air' and p.kind ~= 'replaceable' then return nil, 'bridge headroom blocked' end
+            -- Natural ground is allowed only at deck_y, as a ragged bank column.
+            if q.y == deck_y and p.kind == 'natural' then
+                ground[q.row] = ground[q.row] or {}
+                ground[q.row][q.side] = true
+            elseif p.kind ~= 'air' and p.kind ~= 'replaceable' then return nil, 'bridge headroom blocked' end
         elseif q.rule == 'support' then
-            if p.kind ~= 'air' and p.kind ~= 'water' and p.kind ~= 'natural' then
+            -- Plants may stand under the deck. Trunks and leaves are replaceable too
+            -- (they carry node_param2) but are never left under or cleared from below it.
+            local plant = p.kind == 'replaceable' and c.node_param2 == nil
+            if p.kind ~= 'air' and p.kind ~= 'water' and p.kind ~= 'natural' and not plant then
                 return nil, 'bridge support invalid'
             end
             -- A deck row counts as crossing a gap only when its centre column
             -- (side 0) is air or water beneath. A single open edge column does
             -- not qualify, so a narrow slot beside solid ground is ordinary ground.
-            if q.side == 0 and (p.kind == 'air' or p.kind == 'water') then open = true end
+            if q.side == 0 and (p.kind == 'air' or p.kind == 'water') then center_open[q.row] = true end
         elseif q.rule == 'lava' then
             if is_lava(p.name) then return nil, 'bridge lava below deck' end
         elseif q.rule == 'liquid' then
@@ -171,7 +240,19 @@ function bridge.evidence(candidate, bounds, classify)
             if p.kind ~= 'air' and p.kind ~= 'replaceable' then return nil, 'bridge far bank height mismatch' end
         end
     end
-    if not open then return nil, 'bridge has no gap beneath the deck' end
+    local track = bridge.ground_tracker()
+    for row = 2, candidate.length + 1 do
+        local ok, reason = track(ground[row] or {})
+        if not ok then return nil, reason end
+        track.cross(ground[row] or {}, center_open[row])
+    end
+    if not track.crossed() then return nil, 'bridge has no gap beneath the deck' end
+    local clears, cwhy = bridge.paired_clears(footprint.deck, function(x, y, z) return observations[key(x, y, z)] end, classify)
+    if not clears then return nil, cwhy end
+    -- A cleared plant half is written, so it follows the rules for written nodes.
+    for _, c in ipairs(clears) do
+        if not read(c.x, c.y, c.z, true) then return nil, 'missing or unsafe bridge observation' end
+    end
 
     local tops = {}
     for _, d in ipairs(footprint.deck) do
@@ -181,7 +262,7 @@ function bridge.evidence(candidate, bounds, classify)
         end
         tops[#tops + 1] = {x=d.x, y=bounds.max_y, z=d.z}
     end
-    return {deck=footprint.deck, far=footprint.far, expectations=selected, light_checks=tops}
+    return {deck=footprint.deck, far=footprint.far, expectations=selected, light_checks=tops, clears=clears}
 end
 
 -- Overlap rules for a direct bridge whose landing is the verified cardinal seam

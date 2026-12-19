@@ -285,4 +285,88 @@ for _, d in ipairs(DIRECTIONS) do
     assert(not geometry.direct_join(routed, join_patch(routed)), 'routed bridge is not a direct join')
 end
 
+-- Ragged banks and plants under the deck (issue #155). Span 6: deck rows 2..7,
+-- far row 8. ground() raises (row, side) to natural ground at deck level.
+for _, d in ipairs(DIRECTIONS) do
+    local STONE = 'mcl_core:stone'
+    local function ground_ov(cells, extra)
+        local ov = extra or {}
+        for _, rc in ipairs(cells) do
+            ov[rc[1] .. ':' .. rc[2] .. ':' .. DECK_Y] = {name='mcl_core:dirt_with_grass'}
+            ov[rc[1] .. ':' .. rc[2] .. ':' .. (DECK_Y - 1)] = {name='mcl_core:dirt'}
+        end
+        return ov
+    end
+    local function run(cells, extra) return candidate(d, 6, {overrides=ground_ov(cells, extra)}) end
+    -- Near, far and both banks are accepted, and the deck stays a flat rectangle.
+    local e = accepted(run({{2, 1}, {3, 1}, {2, -1}}), 'ragged near bank')
+    assert(#e.deck == 18 and #e.clears == 0)
+    accepted(run({{7, 0}, {6, 0}, {7, 1}}), 'ragged far bank')
+    accepted(run({{2, 1}, {3, 1}, {7, -1}}), 'ragged near and far banks')
+    -- A notch narrower than the deck is not a gap: some row needs no ground in any
+    -- lane and an open centre column.
+    local NOGAP = 'bridge has no gap beneath the deck'
+    local lane = {}
+    for row = 2, 7 do lane[#lane + 1] = {row, 1} end
+    rejected(run(lane), NOGAP, 'two-lane-wide notch (one lane of ground)')
+    local trench = {}
+    for row = 2, 7 do trench[#trench + 1] = {row, 1}; trench[#trench + 1] = {row, -1} end
+    rejected(run(trench), NOGAP, '1-wide trench along the travel direction')
+    rejected(candidate(d, 1, {overrides=ground_ov({{2, 1}, {2, -1}})}), NOGAP, '1x1 pit')
+    accepted(candidate(d, 1), 'a one-row gap across all three lanes')
+    -- One open row suffices even beside ragged rows.
+    accepted(run({{2, 1}, {2, -1}, {3, 1}}), 'ragged rows then an open row')
+    -- Isolated ground, ground that stops short, and ground that starts late of a bank.
+    rejected(run({{4, 1}}), 'bridge deck has isolated ground', 'isolated mid-span ground')
+    rejected(run({{2, 1}, {4, 1}}), 'bridge deck has isolated ground', 'near ground then isolated ground')
+    rejected(run({{5, 1}, {6, 1}}), 'bridge deck has isolated ground', 'ground that stops short of the far bank')
+    -- A row of ground in all three lanes is not a deck row.
+    rejected(run({{2, -1}, {2, 0}, {2, 1}}), 'bridge deck row is all ground', 'full ground row')
+    rejected(run({{5, -1}, {5, 0}, {5, 1}}), 'bridge deck row is all ground', 'full ground row mid-span')
+    -- Some deck row must still be open beneath its centre column.
+    local all = {}
+    for row = 2, 7 do all[#all + 1] = {row, 0} end
+    rejected(run(all), 'bridge has no gap beneath the deck', 'no open row')
+    -- Protection, metadata and timers apply to ragged columns.
+    local function at(cell, field)
+        local ov = ground_ov({cell})
+        ov[cell[1] .. ':' .. cell[2] .. ':' .. DECK_Y][field] = true
+        return ov
+    end
+    for _, field in ipairs({'protected', 'has_metadata', 'has_timer'}) do
+        local c = candidate(d, 6, {overrides=at({2, 1}, field)})
+        local e2, why = geometry.evidence(c, BOUNDS, surface.classify)
+        assert(not e2, 'ragged node with ' .. field .. ' must be rejected')
+    end
+    -- Headroom above ground still has to be clear.
+    rejected(run({{2, 1}}, {['2:1:' .. (DECK_Y + 1)] = {name=STONE}}), 'bridge headroom blocked', 'ground without headroom')
+    -- Plants under the deck: single plants stay, trunks and leaves reject.
+    local function under(name) return {['4:1:' .. (DECK_Y - 1)] = {name=name}} end
+    e = accepted(candidate(d, 6, {overrides=under('mcl_flowers:dandelion')}), 'single plant under the deck')
+    assert(#e.clears == 0)
+    for _, name in ipairs({'mcl_core:tree', 'mcl_core:leaves', 'mcl_core:acaciatree'}) do
+        rejected(candidate(d, 6, {overrides=under(name)}), 'bridge support invalid', name .. ' under the deck')
+    end
+    -- A two-node plant under the deck: its bottom is cleared with the plank over its top.
+    local pair = {['4:1:' .. (DECK_Y - 1)] = {name='mcl_flowers:double_fern'}, ['4:1:' .. DECK_Y] = {name='mcl_flowers:double_fern_top'}}
+    e = accepted(candidate(d, 6, {overrides=pair}), 'paired plant under the deck')
+    assert(#e.clears == 1 and e.clears[1].y == DECK_Y - 1 and e.clears[1].x == LANDING.x + d[1] * 4 - d[2] * 1
+        and e.clears[1].z == LANDING.z + d[2] * 4 + d[1] * 1, 'bottom half position')
+    -- Seasons variants of the pair are cleared too.
+    local seasons = {['4:1:' .. (DECK_Y - 1)] = {name='seasons:double_grass_spring'}, ['4:1:' .. DECK_Y] = {name='seasons:double_grass_top_spring'}}
+    e = accepted(candidate(d, 6, {overrides=seasons}), 'seasons paired plant under the deck')
+    assert(#e.clears == 1)
+    -- The cleared bottom half is written, so it must be unprotected, with no timer.
+    for _, field in ipairs({'protected', 'has_timer', 'has_metadata'}) do
+        local ov = {['4:1:' .. (DECK_Y - 1)] = {name='mcl_flowers:double_grass'}, ['4:1:' .. DECK_Y] = {name='mcl_flowers:double_grass_top'}}
+        ov['4:1:' .. (DECK_Y - 1)][field] = true
+        local e3 = geometry.evidence(candidate(d, 6, {overrides=ov}), BOUNDS, surface.classify)
+        assert(not e3, 'paired plant bottom with ' .. field .. ' must be rejected')
+    end
+    local orphan = {['4:1:' .. (DECK_Y - 1)] = {name='mcl_flowers:double_grass'}}
+    rejected(candidate(d, 6, {overrides=orphan}), 'bridge support invalid', 'bottom half without its top')
+    local mismatch = {['4:1:' .. (DECK_Y - 1)] = {name='mcl_flowers:double_grass'}, ['4:1:' .. DECK_Y] = {name='mcl_flowers:double_fern_top'}}
+    rejected(candidate(d, 6, {overrides=mismatch}), 'bridge support invalid', 'mismatched halves')
+end
+
 print('ok - bridge geometry tests')

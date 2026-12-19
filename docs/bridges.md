@@ -48,10 +48,15 @@ Routing).
 ### Crossing rule (per deck column, side −1..+1)
 
 1. The nodes at `deck_y` through `deck_y+3` are air or replaceable, with no
-   protection, metadata or timer.
-2. The node at `deck_y-1` is air, water or natural ground. Where it is ground,
-   the deck simply rests on it, which allows ragged banks. Nothing is written
-   below the deck.
+   protection, metadata or timer. The one exception is natural ground at
+   `deck_y` in a ragged bank column (see "Ragged banks" below). That column's
+   plank replaces the ground node, and its protection, metadata and timer rules
+   still apply.
+2. The node at `deck_y-1` is air, water, natural ground or a plant. Where it is
+   ground, the deck simply rests on it. A plant (single-node, or the top half of
+   a two-node plant) stays where it is. Trunks and leaves are replaceable too
+   but are rejected here. Apart from the paired-plant case below, nothing is
+   written below the deck.
 3. Nodes `deck_y-2` through `deck_y-4` contain no lava. This is the only deeper
    read; it protects a flammable deck. A chasm floor need not be known.
 4. Outdoor exposure is checked as for docks: the column is all air from above
@@ -60,8 +65,38 @@ Routing).
 5. No liquid at `deck_y` or `deck_y+1` on sides ±2. This stops flowing water
    spilling onto the deck.
 
-At least one deck row must have air or water at `deck_y-1`. Otherwise the site
-is ordinary ground and needs no bridge.
+At least one deck row must have no natural ground at `deck_y` in any of its
+three lanes and air or water at `deck_y-1` in its centre column, both in the same
+row. Otherwise the site is ordinary ground (or a pit or trench narrower than the
+deck) and needs no bridge. Square banks always satisfy the ground half.
+
+### Ragged banks and plants under the deck (#155)
+
+Banks are rarely square to the road. Natural ground may stand at `deck_y` in one
+or two of a deck row's three lanes, and the plank replaces that ground node, so
+the deck stays a flat 3-wide rectangle. For each lane the ground must be
+continuous from the near bank (starting at row 2) or reach the far bank (through
+row F-1). Ground that appears and then stops mid-span rejects the site. A row
+with ground at `deck_y` in all three lanes is never a deck row: from row 3 on it
+is the far bank F, and at row 2 it rejects the site.
+
+The rule lives in `bridge_geometry.ground_tracker`, which discovery calls row by
+row and `bridge_geometry.evidence` calls over the candidate's observations, so
+the two cannot drift apart. The same tracker records which rows qualify as a
+crossing row (`tracker.cross`, `tracker.crossed`).
+The near landing itself is unchanged: in the #155
+fixture the landing cap's side lane sits two nodes below deck level and is still
+accepted by discovery, routing, composition and construction.
+
+A two-node plant (double fern or double grass, including the seasons variants)
+at `deck_y-1` has its top half at `deck_y`, where the plank goes. The bottom half
+would be orphaned, so it is cleared: `bridge_geometry.paired_clears` lists those
+positions, `evidence.clears` returns them, composition writes `air` there,
+and `build.lua` accepts exactly those writes below the deck. They are not saved
+for `inspect`, because nearby water may later flow into them. A bottom half whose
+node at `deck_y` is not its matching top rejects the site. The cleared half is
+a written node, so evidence holds it to the same protection, metadata and timer
+rules as the deck and headroom.
 
 ## Two ways to reach the near landing
 
@@ -114,7 +149,11 @@ not yet verified, so integration (#137) must check it.
 
 Each site walks outward row by row. The first row whose three far-bank nodes are
 natural at `deck_y`, with air or replaceable above, is F. Any other row must pass
-the crossing rule, and a failing node ends that site only. Rows past
+the crossing rule, and a failing node ends that site only. Each row reads its
+three `deck_y` nodes first, so an all-ground row or ground that ends mid-span
+stops the site before the taller columns are read. Ragged-bank ground costs more
+reads than a square cut: the real riverbank behind #155 rose from 12,266 to
+15,527 observations across its 57 sites (cap 40,000). Rows past
 `MAX_SPAN + 1` that are not far bank end the site as too wide. Each site yields
 at most one candidate, with span F-2. Every candidate is checked by
 `bridge_geometry.evidence`, and `direct_join` also applies to the direct site.
@@ -205,6 +244,11 @@ bridge = {
 - Bridges are not built where the far bank is lower or higher than the near
   bank. A lateral site may still find a level crossing. Ramps and slab end rows
   are left for later, if playtests show roads stopping at uneven chasms.
+- Ragged banks are accepted only where the ground is level with the deck
+  (`deck_y`). Ground that rises above or falls below deck height in a deck lane
+  is not handled. Neither are diagonal decks. A slot narrower than the deck (a
+1x1 pit, or a 1-wide trench along the travel direction) is not a crossing, however
+long.
 - Only straight crossings in the current or preferred direction are tried.
 - A Towns exclusion over the deck is caught only by the build guard. The cycle
   then ends with no writes instead of trying a dock, as docks do today.
@@ -254,6 +298,21 @@ row for the one site that walks the gap; all other sites fail on their first
 column. The maximum engine-step interval was 1.0 to 2.0 s, the same stall class
 as the dock trial's survey step. Not exercised here: routed bridges (the planner
 path to a landing), uneven or diagonal banks, and v7 terrain.
+
+### Ragged-bank trial (#155)
+
+`--case ragged` (flat mapgen, seed 120, direct bridge, span 6) uses the river gap
+but raises grass-topped ground to deck level in the near lane z=+1 (rows 2 and 3)
+and the far lane z=-1 (rows F-2 and F-1), puts a double grass under the deck
+(bottom at `deck_y-1`) and a dandelion under it. Cycle 1 built a direct bridge
+with 18 planks (the ground nodes replaced), the double grass bottom was cleared
+(air, or water that flowed in from the river, as it stands at water level in this
+fixture), the dandelion stayed, both ends were flush cobble, the no-jump walk
+reached every deck column and the new endpoint (261,0,0), and cycle 2 grew on
+from the far bank to (357,0,0). Result line `BRIDGE_TRIAL_PASS ragged`. The
+`river` case still passes. `tests/bridge_riverbank.lua` additionally replays
+the real riverbank nodes from the playtest (discovery, route, composition and the
+real builder) as a pure Lua test.
 
 ### Answers to the open questions
 

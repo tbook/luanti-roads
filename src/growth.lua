@@ -390,7 +390,7 @@ function growth.new(ops)
         if not fp then return nil, error_result("invalid_geometry", "invalid bridge geometry") end
         local observed = {}
         local function key(p) return p.x .. ":" .. p.y .. ":" .. p.z end
-        for _, p in ipairs(snapshot) do observed[key(p)] = true end
+        for _, p in ipairs(snapshot) do observed[key(p)] = p end
         local deck, nodes = {}, {}
         local function add(p, name)
             if not observed[key(p)] then return false end
@@ -409,6 +409,11 @@ function growth.new(ops)
                 end
             end
         end
+        -- The bottom half of a two-node plant under a deck plank is cleared. It is
+        -- checked here but not saved: nearby water may later flow into the cleared
+        -- node, and that must not make inspect report a mismatch.
+        local clears, cwhy = ops.bridge_geometry.paired_clears(fp.deck, function(x, y, z) return observed[x .. ":" .. y .. ":" .. z] end, ops.classify)
+        if not clears then return nil, error_result("invalid_geometry", cwhy) end
         local written = {}
         for _, w in ipairs(plan.writes) do
             if w.kind == "deck" then
