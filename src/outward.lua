@@ -224,12 +224,23 @@ function outward.new(ops)
         later(act, function() next_attempt(act) end, 0)
     end
 
+    -- A possible town site that masked a survey area is temporary: the failure
+    -- names it (`hold`) so callers can give the attempt back and try later.
+    local function with_hold(act, err)
+        if not act.holds or #act.holds == 0 then return err end
+        local held = copy(err)
+        held.hold = copy(act.holds)
+        held.reason = tostring(held.reason) .. " (possible town site " .. table.concat(act.holds, ", ")
+            .. " covered part of the surveyed land and may clear)"
+        return held
+    end
+
     local function stop_expansions(act)
         act.agg.limit_reached = "expansions"
         act.agg.limit = MAX_EXPANSIONS; act.agg.observed = act.agg.expansions
-        finish(act, "failed", "none", error_result("expansion_budget",
+        finish(act, "failed", "none", with_hold(act, error_result("expansion_budget",
             "the operation used its shared budget of " .. MAX_EXPANSIONS .. " search expansions",
-            {limit = MAX_EXPANSIONS, observed = act.agg.expansions}))
+            {limit = MAX_EXPANSIONS, observed = act.agg.expansions})))
     end
 
     local function all_failed(act)
@@ -242,7 +253,7 @@ function outward.new(ops)
             err = error_result("survey_budget", "every target would exceed the shared budget of " .. MAX_CHUNKS
                 .. " distinct mapchunks", {limit = MAX_CHUNKS, observed = act.max_union})
         end
-        finish(act, "failed", "none", err)
+        finish(act, "failed", "none", with_hold(act, err))
     end
 
     local function commit(act)
@@ -381,9 +392,15 @@ function outward.new(ops)
                 return later(act, wait_for_towns, 1)
             end
             local b = terrain.bounds
-            local rects, why = towns:overlay({x1 = b.min_x, z1 = b.min_z, x2 = b.max_x, z2 = b.max_z},
+            local rects, second = towns:overlay({x1 = b.min_x, z1 = b.min_z, x2 = b.max_x, z2 = b.max_z},
                 act.settlement, act.descriptor.exit_id)
-            if not rects then return attempt_failed(act, why) end
+            if not rects then return attempt_failed(act, second) end
+            for _, id in ipairs(type(second) == "table" and second or {}) do
+                act.holds = act.holds or {}
+                local known = false
+                for _, h in ipairs(act.holds) do known = known or h == id end
+                if not known and #act.holds < 8 then act.holds[#act.holds + 1] = tostring(id) end
+            end
             local wrapped = ops.wrap_terrain(terrain, rects)
             act.terrain = wrapped
             set_stage(act, "resolving")

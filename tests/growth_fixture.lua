@@ -64,11 +64,17 @@ local function harness(options)
             local id = x..':'..z
             if cache[id] then return cache[id] end
             local ground = -8
-            for y = 8, -8, -1 do if node_at(x, y, z).name ~= 'air' then ground = y; break end end
+            -- Plants and snow layers are replaceable surface decoration, never ground.
+            local function plant(n) local e = surface.classify(n, false); return e and e.kind == 'replaceable' end
+            for y = 8, -8, -1 do
+                local n = node_at(x, y, z)
+                if n.name ~= 'air' and not plant(n) then ground = y; break end
+            end
             local band = {}
             for offset = -3, 5 do
                 local n = node_at(x, ground + offset, z)
                 band[offset] = n.name == 'air' and {kind = 'air', protected = false}
+                    or plant(n) and {kind = 'replaceable', material = n.name, protected = false}
                     or {kind = 'natural', material = n.name, protected = false}
             end
             cache[id] = {status = 'ok', ground_y = ground, material = node_at(x, ground, z).name, band = band}

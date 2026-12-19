@@ -292,7 +292,7 @@ local function auto_for(w, options)
         serialize = outward_fixture.serialize, deserialize = outward_fixture.deserialize,
         connected = function() return options.players or {'alice'} end,
         sample = function() return options.position or {x = 5.4, y = 1, z = 3.2} end,
-        villages = options.villages or w.villages, service = proxy, slots = slots_of(w),
+        villages = options.villages or w.villages, service = options.service or proxy, slots = slots_of(w),
         slot_busy = function() return w.h.jobs.active ~= nil end, departures = departures,
         log = function(level, message) logs[#logs + 1] = level .. ': ' .. message end})
     assert(a, e and e.reason)
@@ -404,6 +404,35 @@ test('a blocked departure is reported once with its reason and not retried', fun
     assert(status.village.sides[first].code == 'blocked_departure' and status.used >= 0)
     -- The other side still departed.
     assert(side_letters(w):find(departures.OPPOSITE[first] .. ':built'))
+end)
+
+test('a side that failed only because of a possible town site is given back and tried again later', function()
+    local w = world()
+    local starts, finish = {}, nil
+    local scripted = {}
+    function scripted:start(request)
+        starts[#starts + 1] = request
+        finish = request.on_done
+        return {op_id = 'scripted-'..#starts, state = 'planning'}
+    end
+    function scripted:status() return nil end
+    function scripted:served(id) return w.svc:served(id) end
+    local a = auto_for(w, {service = scripted})
+    a.run(5)
+    assert(#starts == 1, 'one side started')
+    local letter = starts[1].exit_id
+    assert(doc_of(w).villages['v1:0,0,0'].sides[letter].attempts == 1)
+    finish({state = 'failed', error = {code = 'bounded_no_route', reason = 'x', hold = {'cand-2'}}})
+    local saved = doc_of(w).villages['v1:0,0,0']
+    assert(not saved or not saved.sides[letter], 'the attempt was given back')
+    assert(table.concat(a.logs, '|'):find('cand-2', 1, true), 'the candidate is named')
+    a.run(20)
+    assert(#starts == 1, 'it waits before another try')
+    a.run(40)
+    assert(#starts >= 2 and starts[2].exit_id == letter, 'the same side was tried again')
+    -- An ordinary failure still consumes the attempt.
+    finish({state = 'failed', error = {code = 'bounded_no_route', reason = 'x'}})
+    assert(doc_of(w).villages['v1:0,0,0'].sides[letter].outcome == 'failed')
 end)
 
 test('absent Living Villages and an unreadable document are quiet and non-destructive', function()

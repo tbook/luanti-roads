@@ -908,3 +908,35 @@ nothing departs and incoming roads are not capped.
   blocked side after the village or terrain changes, and any fallback start. Living
   Villages edge grading that leaves non-natural nodes will make some sides report
   `blocked_departure`; playtesting should show how often.
+
+## #163 temporary conditions do not stop a road
+
+Two causes of failure are temporary and leave the road `open` at the same revision
+with nothing written (the attempt is recorded as `waiting_towns`, `terrain_changed`
+or `replanned`) instead of `stopped`.
+
+- **Towns candidate sites.** `adapter:overlay` returns the rectangles and, from the same
+  `exclusions` call, the ids of `candidate` items that overlap the survey area. Each
+  attempt's overlay adds them to the cycle. When every ordinary land attempt has failed
+  and the cycle's survey areas were masked by a candidate, the cycle waits instead of
+  trying bridges, a terminal dock or a stop. A build guard `towns_busy` timeout caused
+  by a candidate (it carries `hold`) waits the same way. A settlement or an incomplete
+  record is never temporary, and when both are present the wait lasts only while the
+  candidate does; the next failure is then an ordinary stop.
+- **Terrain that changed.** `seam.derive` (source snapshot differs from the plan) and
+  the builder preflight (`stale_plan`) mark `cause = "terrain_changed"` only for
+  surveyed terrain whose protection is unchanged. A changed saved seam node, protection
+  and foreign metadata stay `seam_changed` / `stale_plan` and stop the road. A marked
+  failure releases the zero-write reservation and starts a fresh cycle (new survey,
+  new budgets), at most twice per endpoint revision (`MAX_REPLANS`); then the road waits.
+- **Waiting.** Session-only state in the growth service: the next automatic attempt is
+  30, 60, 120, 240, then 300 s after each wait for the same revision, and the log names
+  the wait once (again after ten minutes). `wait_until(road_id, revision)` feeds the
+  scheduler's `retry_at`: no automatic start earlier, and once it passes a player already
+  within 48 nodes of the end starts it without leaving and returning (at most once per
+  30 s per road, 32 waiting roads per tick). `/roads_grow status` shows the wait and
+  `extend` still tries immediately. A restart forgets the wait; the road is simply open.
+- **Initial roads.** A failed outward operation that was masked by a candidate carries
+  `error.hold`. Automatic outward starts and village departures give the attempt back
+  (`tried`, `starts`, `dirs`, and the village side) and retry that settlement or village
+  after the same backoff, per settlement, without touching the persisted transient count.

@@ -25,6 +25,8 @@ local INTERVAL = 1            -- seconds between sampling ticks
 local QUEUE_MAX = 16
 local QUEUE_TTL = 30
 local MAX_REFUSALS = 128      -- roads whose last logged refusal is remembered
+local MAX_WAITING = 32       -- waiting endpoints examined per tick
+local WAKE_SPACING = 30      -- seconds before a waiting endpoint is offered to the queue again
 
 local function finite(n) return type(n) == "number" and n == n and n ~= math.huge and n ~= -math.huge end
 local function valid(p) return type(p) == "table" and finite(p.x) and finite(p.y) and finite(p.z) end
@@ -136,7 +138,8 @@ scheduler.queue = queue
 --   now()                  clock in seconds
 --   connected()            names of connected players
 --   sample(name)           fresh feet position {x,y,z}, or nil when dead/unavailable
---   roads()                growth road snapshots {road_id, revision, endpoint, state, activation}
+--   roads()                growth road snapshots {road_id, revision, endpoint, state, activation,
+--                          retry_at (optional: no automatic start before this clock time)}
 --   slot_busy()            true while any job owns the shared slot
 --   extend(road_id, actor) growth service extend: id, or nil plus error
 --   log(level, message)    optional
@@ -150,7 +153,7 @@ function scheduler.new(ops)
     end
     local q = queue.new({max = QUEUE_MAX, ttl = QUEUE_TTL})
     local self = {enabled = ops.enabled == true, slots = {}, offset = 0, ticks = 0, next_at = nil,
-        endpoints = {}, index = {}, positions = {}, queue = q,
+        endpoints = {}, index = {}, positions = {}, queue = q, woken = {},
         last = {samples = 0, comparisons = 0, admitted = 0}}
 
     local function log(level, message)
@@ -200,6 +203,7 @@ function scheduler.new(ops)
             if type(r) == "table" and type(r.road_id) == "string" and r.state == "open"
                 and r.activation == "needs_departure" and type(r.revision) == "number" and valid(r.endpoint) then
                 local e = {road_id = r.road_id, revision = r.revision, x = r.endpoint.x, y = r.endpoint.y, z = r.endpoint.z}
+                if finite(r.retry_at) then e.retry_at = r.retry_at end
                 self.endpoints[e.road_id] = e
                 local key = cell_key(cell_of(e.x), cell_of(e.z))
                 local bucket = self.index[key]
@@ -253,7 +257,8 @@ function scheduler.new(ops)
                 slot.arm[oldest_id] = nil
             end
             slot.arm[e.road_id] = {revision = e.revision, at = self.ticks}
-        elseif horizontal2 <= INNER * INNER and arm and arm.revision == e.revision then
+        elseif horizontal2 <= INNER * INNER and arm and arm.revision == e.revision
+            and not (e.retry_at and now < e.retry_at) then
             slot.arm[e.road_id] = nil
             enqueue(name, e, now)
         end
@@ -283,12 +288,41 @@ function scheduler.new(ops)
         slot.cursor = (slot.cursor + n) % #found
     end
 
+    -- A road that was released after a temporary condition (#163) resumes when its
+    -- wait is over and a player is already close; no departure and return needed.
+    -- Bounded, and an endpoint is offered at most once per WAKE_SPACING seconds.
+    local function wake_waiting(now)
+        local names = {}
+        for name in pairs(self.positions) do names[#names + 1] = name end
+        table.sort(names)
+        local budget = MAX_WAITING
+        for _, name in ipairs(names) do
+            local p = self.positions[name]
+            for _, e in ipairs(nearby(p)) do
+                if budget <= 0 then break end
+                if e.retry_at and now >= e.retry_at and not (self.woken[e.road_id] and self.woken[e.road_id] > now) then
+                    budget = budget - 1
+                    local dx, dz = p.x - e.x, p.z - e.z
+                    if math.abs(p.y - e.y) <= VERTICAL and dx * dx + dz * dz <= INNER * INNER
+                        and enqueue(name, e, now) ~= "full" then
+                        self.woken[e.road_id] = now + WAKE_SPACING
+                    end
+                end
+            end
+        end
+        for road_id in pairs(self.woken) do
+            if not self.endpoints[road_id] then self.woken[road_id] = nil end
+        end
+    end
+
     local function admit(now)
         local entry = self.queue:admit({
             busy = ops.slot_busy,
             check = function(e)
                 local road = self.endpoints[e.meta.road_id]
                 if not road or road.revision ~= e.meta.revision then return "drop" end
+                -- A road waiting out a temporary condition is not started early.
+                if road.retry_at and ops.now() < road.retry_at then return "drop" end
                 -- Continued proximity: any owner sampled this tick. Owners not sampled
                 -- this tick wait (the entry expires); an entry is never renewed.
                 local sampled, near = false, false
@@ -380,6 +414,7 @@ function scheduler.new(ops)
             end
         end
 
+        wake_waiting(now)
         return admit(now)
     end
 

@@ -31,6 +31,7 @@ auto.MAX_PENDING = 16        -- persisted accepted settlements
 auto.MAX_STARTS = 8          -- gate roads started per settlement
 auto.MAX_TRANSIENT = 5       -- transient start failures tolerated per settlement
 auto.RETRY_DELAY = 30        -- seconds before retrying after a transient failure
+auto.HOLD_BACKOFF = {30, 60, 120, 240, 300} -- seconds a settlement waits after a possible town site blocked a road
 auto.QUIET = 300             -- seconds after ANY road job (growth, outward, departure) releases the shared slot
                              -- during which a newly seen town may have been caused by it (Towns completes in stages)
 auto.CHAIN_RADIUS = 128      -- player distance required to start a settlement found during that time
@@ -74,6 +75,7 @@ function auto.new(ops)
     local dirty, last_flush = false, nil
     local current = nil            -- {settlement_id, exit_id, op_id, direction}
     local plans = {}               -- settlement id -> last per-direction summary (memory only)
+    local held = {}                -- settlement id -> {count, until}: waiting for a possible town site (memory only)
     local retry_after, last_busy = 0, nil
     local next_step, next_poll = 0, 0
     local cursor = 0
@@ -356,6 +358,26 @@ function auto.new(ops)
         record_last({settlement_id = cur.settlement_id, outcome = "gate", direction = cur.direction,
             exit_id = cur.exit_id, op_id = cur.op_id, state = state, code = detail.code})
         local d = entry and cur.direction and entry.dirs[cur.direction]
+        local hold = latest and state == "failed" and type(latest.error) == "table" and type(latest.error.hold) == "table"
+            and #latest.error.hold > 0 and latest.error.hold or nil
+        if hold and entry and cur.direction and d and d.last_exit == cur.exit_id then
+            -- A possible town site, not the road, made it fail with no writes: give
+            -- the attempt back and try this settlement again later. The wait is
+            -- session-only, grows with each repeat and never delays other settlements.
+            entry.tried[cur.exit_id] = nil
+            entry.starts = math.max(0, entry.starts - 1)
+            entry.dirs[cur.direction] = cur.prior
+            local wait = held[entry.id] or {count = 0}
+            wait.count = wait.count + 1
+            wait.after = ops.now() + auto.HOLD_BACKOFF[math.min(wait.count, #auto.HOLD_BACKOFF)]
+            held[entry.id] = wait
+            detail.hold = table.concat(hold, ", ")
+            log("action", "[roads] outward road from " .. entry.id .. " " .. tostring(cur.exit_id) .. " is waiting for possible town site "
+                .. detail.hold .. " to clear; it will be tried again in " .. math.floor(wait.after - ops.now()) .. " s")
+            d = nil
+        elseif entry then
+            held[entry.id] = nil
+        end
         if d and d.last_exit == cur.exit_id then d.outcome = state; d.code = detail.code end
         if state == "cancelled" and entry then
             -- An administrator cancelled it: stop this settlement rather than overrule that.
@@ -476,7 +498,9 @@ function auto.new(ops)
         if #players == 0 then return end
         local entry
         for _, e in ipairs(doc.pending) do
-            if player_near(players, e, e.chained and auto.CHAIN_RADIUS or auto.POLL_RADIUS) then entry = e; break end
+            local wait = held[e.id]
+            if not (wait and wait.after > now)
+                and player_near(players, e, e.chained and auto.CHAIN_RADIUS or auto.POLL_RADIUS) then entry = e; break end
         end
         if not entry then return end
         local settlement, why = ops.towns:settlement(entry.id)
@@ -577,7 +601,7 @@ function auto.new(ops)
                     requester = "roads:auto", policy = chosen.policy, candidates = chosen.candidates})
                 if started then
                     current = {settlement_id = chosen.settlement_id, exit_id = chosen.exit_id, op_id = started.op_id,
-                        direction = L}
+                        direction = L, prior = prior}
                     return
                 end
                 if TRANSIENT[start_why.code] then

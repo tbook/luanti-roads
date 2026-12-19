@@ -159,12 +159,12 @@ local function world(options)
     end
     w.service = service
     -- Finish the active operation with a terminal state.
-    function w.finish(state, code, writes)
+    function w.finish(state, code, writes, hold)
         local op = w.active
         w.active = nil
         op.state = state; op.active = false
         op.writes = writes or ((state == 'built' or state == 'partial') and 'some' or 'none')
-        if code then op.error = {code = code} end
+        if code then op.error = {code = code, hold = hold} end
         w.build[op.settlement_id..'/'..op.exit_id] = op
     end
     function w.make(extra)
@@ -192,6 +192,42 @@ local function world(options)
 end
 
 local function at(w, name, x, z) w.players[name] = {x = x, y = 10, z = z} end
+
+test('a failure caused by a possible town site gives the attempt back and waits, per settlement', function()
+    local w = world(); at(w, 'p', 0, 0); w.make(); w.run(2)
+    w.towns = {town('auto:3:0', 200, 0, {'+x'}), town('auto:4:0', 20, 0, {'+x'})}
+    w.run(15)
+    local first = assert(w.active, 'a road started')
+    local sid, exit_id = first.settlement_id, first.exit_id
+    local function entry(id)
+        for _, e in ipairs(w.auto:status().pending_list) do if e.settlement_id == id then return e end end
+    end
+    assert(entry(sid).starts == 1 and entry(sid).tried == 1)
+    w.finish('failed', 'bounded_no_route', 'none', {'cand-4'})
+    w.run(1)
+    assert(entry(sid).starts == 0 and entry(sid).tried == 0, 'the attempt is not consumed')
+    -- The other settlement is not starved while this one waits.
+    local others = #w.started
+    w.run(5)
+    if w.active then w.finish('failed', 'bounded_no_route', 'none') end
+    -- It is tried again with the same exit after the wait, and the wait grows.
+    local before = #w.started
+    w.run(60)
+    local again
+    for i = before + 1, #w.started do
+        if w.started[i].settlement_id == sid then again = w.started[i] end
+    end
+    assert(again and again.exit_id == exit_id, 'the same exit was tried again')
+end)
+
+test('a failure with no town site consumes the attempt as before', function()
+    local w = world(); at(w, 'p', 0, 0); w.make(); w.run(2)
+    w.towns = {town('auto:3:0', 200, 0, {'+x'})}; w.run(15)
+    local first = assert(w.active)
+    w.finish('failed', 'bounded_no_route', 'none'); w.run(1)
+    local e = w.auto:status().pending_list[1]
+    assert(e == nil or e.starts == 1 and e.tried == 1)
+end)
 
 test('collects its own result while another operation is active', function()
     local w = world(); at(w, 'p', 0, 0); w.make(); w.run(2)

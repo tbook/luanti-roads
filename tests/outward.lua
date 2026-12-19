@@ -376,6 +376,24 @@ test('when every candidate fails the final error is the deciding attempt', funct
     local s = h.latest(); assert(s.state == 'failed' and s.error.code == 'invalid_endpoint' and s.error.reason == 'last' and #h.builds == 0)
 end)
 
+test('a candidate site over the survey fails with its id, zero writes and no permanent mark', function()
+    local h = harness({behavior = {[100] = {fail = 'bounded_no_route'}}})
+    h.fake.items[#h.fake.items+1] = {id = 'site:3', kind = 'candidate', state = 'contacted',
+        rects = {{x1 = 90, z1 = -10, x2 = 110, z2 = 10}}, y_min = -31000, y_max = 31000}
+    assert(h.service:start(h.request())); h.run()
+    local s = h.latest()
+    assert(s.state == 'failed' and s.writes == 'none' and s.error.hold[1] == 'site:3' and #h.builds == 0
+        and s.error.reason:find('site:3', 1, true), 'names the candidate')
+    -- A settlement alone is an ordinary failure.
+    h = harness({behavior = {[100] = {fail = 'bounded_no_route'}}})
+    h.fake.items[#h.fake.items+1] = {id = 'real', kind = 'settlement', state = 'building',
+        rects = {{x1 = 90, z1 = -10, x2 = 110, z2 = 10}}, y_min = -31000, y_max = 31000}
+    assert(h.service:start(h.request())); h.run()
+    assert(h.latest().state == 'failed' and h.latest().error.hold == nil)
+    -- The failed operation does not reserve the exit.
+    assert(h.service:eligibility(SID, EAST) == 'open')
+end)
+
 test('the chunk budget skips an over-budget target and continues', function()
     -- Target 100 uses 92 distinct chunks and fails; 160 would raise the total to 103 and is skipped
     -- without a survey; 40 reuses already covered chunks and succeeds.

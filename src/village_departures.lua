@@ -229,12 +229,14 @@ function departures.new_adapter(ops)
     function self:overlay(rect, source, exit_id)
         local rects, why = villages:rects(rect.x1, rect.z1, rect.x2, rect.z2)
         if not rects then return nil, why end
+        local holds
         if towns_here() then
             local more, tw = ops.towns:overlay(rect, nil, nil)
             if not more then return nil, tw end
             for _, r in ipairs(more) do rects[#rects + 1] = r end
+            holds = tw
         end
-        return rects
+        return rects, holds
     end
 
     function self:recheck(descriptor)

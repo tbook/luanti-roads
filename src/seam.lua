@@ -204,7 +204,15 @@ function seam.derive(raster, plan, source_surfaces, snapshot, classify)
                     and entry.material==expectation.material and expectation.protected==old.protected
                     and (expectation.node_param2==nil or expectation.node_param2==entry.node_param2)
                 if not matches then
-                    return changed('source snapshot differs from plan expectation',pos)
+                    local failure,err=changed('source snapshot differs from plan expectation',pos)
+                    -- Only surveyed terrain (no exact node name) that differs while
+                    -- protection is unchanged is harmless drift, such as a flower
+                    -- that grew after the survey. A saved seam node, a protection
+                    -- change or an unclassifiable node stays a refusal.
+                    if expectation.name==nil and ok and expectation.protected==old.protected then
+                        err.cause='terrain_changed'
+                    end
+                    return failure,err
                 end
                 local name,param2=old.name,old.param2
                 if expectation.name and start_index and start_index[id] then

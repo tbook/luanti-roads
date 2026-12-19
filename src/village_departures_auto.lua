@@ -27,6 +27,7 @@ auto.MAX_VILLAGES = 4096  -- persisted villages (then new villages are ignored)
 auto.MAX_DUE = 16         -- queued villages
 auto.SETTLE = 300         -- seconds before a village with nothing to start is looked at again
 auto.RETRY = 30           -- seconds before a transient problem is looked at again
+auto.HOLD_BACKOFF = {30, 60, 120, 240, 300} -- seconds before a side is retried after a possible town site blocked it
 
 local function finite(n) return type(n) == "number" and n == n and n ~= math.huge and n ~= -math.huge end
 local function count(t) local n = 0; for _ in pairs(t) do n = n + 1 end; return n end
@@ -51,6 +52,7 @@ function auto.new(ops)
     local next_poll, next_step = 0, 0
     local last_error = nil
     local full_logged = false
+    local holds = {}          -- village id -> consecutive waits for a possible town site (memory only)
 
     ------------------------------------------------------------ persistence
     local function valid_doc(d)
@@ -136,8 +138,22 @@ function auto.new(ops)
         if not ok then log("warning", "[roads] village departure state not saved: " .. tostring(why.reason)) end
     end
 
-    local function finished(id, letter, summary)
+    local function finished(id, letter, summary, give_back)
         if current and current.id == id and current.letter == letter then current = nil end
+        local hold = summary.state == "failed" and type(summary.error) == "table" and type(summary.error.hold) == "table"
+            and #summary.error.hold > 0 and summary.error.hold or nil
+        if hold and give_back then
+            -- A possible town site, not the road, made it fail with no writes: the
+            -- attempt is given back and the village looked at again later.
+            holds[id] = (holds[id] or 0) + 1
+            local delay = auto.HOLD_BACKOFF[math.min(holds[id], #auto.HOLD_BACKOFF)]
+            give_back()
+            drop(id, delay)
+            log("action", "[roads] village " .. id .. " departure " .. letter .. " is waiting for possible town site "
+                .. table.concat(hold, ", ") .. " to clear; it will be tried again in " .. delay .. " s")
+            return
+        end
+        holds[id] = nil
         record_side(id, letter, {outcome = tostring(summary.state),
             code = summary.error and summary.error.code and tostring(summary.error.code) or nil,
             reason = summary.error and short(summary.error.reason) or nil})
@@ -175,7 +191,16 @@ function auto.new(ops)
         current = {id = id, letter = letter}
         local started, start_err = ops.service:start({settlement_id = departures.settlement_id(id), exit_id = letter,
             requester = "roads:village", policy = {version = 1, assigned = {x = d.x, z = d.z}}, candidates = targets,
-            on_done = function(summary) finished(id, letter, summary) end})
+            on_done = function(summary)
+                finished(id, letter, summary, function()
+                    village.sides[letter] = before_side
+                    if next(village.sides) == nil and not previous then doc.villages[id] = nil end
+                    local saved_back, back_why = persist()
+                    if not saved_back then
+                        log("warning", "[roads] village departure give-back not saved: " .. tostring(back_why.reason))
+                    end
+                end)
+            end})
         if not started then
             current = nil
             if start_err and start_err.code == "busy" then
