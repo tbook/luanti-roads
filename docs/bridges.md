@@ -172,9 +172,20 @@ length=span, span, forward, lateral, observations}`. Observations are the nodes
 that `bridge_geometry.evidence` reads (the crossing rule nodes and light columns),
 copied from the job's reads.
 
-Ranking: direct first, then shortest span, then distance from the endpoint
-(forward squared plus lateral squared), then lateral, x and z. Discovery never
-stops early, so the ranking stays exact. Only the top 3 are kept.
+Ranking: direct first, then forward-reachable landings, then landings that need
+a loop. Within each group: shortest span, then distance from the endpoint
+(forward squared plus lateral squared), then lateral, x and z. A landing is
+forward-reachable if, ignoring terrain, a route of 4-node steps from the endpoint
+reaches it: the first step is within 45 degrees of the seam heading, each step
+turns at most 45 degrees, no step is more than 90 degrees from the deck direction,
+and the last step is in the deck direction. The set is computed once per job by
+`bridge.reachable_set`, from `patch.heading`. With the seam equal to the deck
+direction, the landings that need a loop are (forward, |lateral|) 4/4, 4/8, 4/12,
+8/8 and 8/12 on both sides. A seam 90 degrees toward one side reaches (8,8) in
+three steps. Loop landings are ranked last, not rejected. If the seam heading is
+missing or invalid, every landing counts as reachable. If the seam faces
+backwards, none does, and the order is by span as before. Discovery never stops
+early, so the ranking stays exact. Only the top 3 are kept.
 
 Failures: `observation_budget` fails the job with no candidates. Invalid
 configuration, dependency changes, and cancellation clear candidates as well.

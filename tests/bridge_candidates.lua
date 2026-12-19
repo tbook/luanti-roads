@@ -464,4 +464,96 @@ do
     assert(#assert(geometry.evidence(accepted(ragged(function() return false end), 'square'), BOUNDS, surface.classify)).clears == 0)
 end
 
+-- 9. Forward-reachable landings rank before landings that need a loop (#157).
+--    Seam equal to the deck: the loop set is (forward, |lateral|) 4/4, 4/8,
+--    4/12, 8/8, 8/12 on both sides, in every deck direction.
+local function key_set(list)
+    local set = {}
+    for _, k in ipairs(list) do set[k] = true end
+    return set
+end
+local function check_reach_set(reach, loop_keys, label)
+    local set = key_set(loop_keys)
+    for f = 4, 32, 4 do for l = -12, 12, 4 do
+        assert(reach(f, l) == not set[f .. ':' .. l], ('%s: (%d,%d)'):format(label, f, l))
+    end end
+end
+do
+    local aligned = {'4:-12', '4:-8', '4:-4', '4:4', '4:8', '4:12', '8:-12', '8:-8', '8:8', '8:12'}
+    for _, d in ipairs(DIRECTIONS) do
+        check_reach_set(bridge.reachable_set(d[3], d[3]), aligned, 'seam equals deck ' .. d[3])
+        -- A sideways seam (+2, lateral positive) reaches (8,8) in three steps.
+        check_reach_set(bridge.reachable_set((d[3] + 2) % 8, d[3]), {'4:-12', '4:-8', '4:-4', '4:0', '4:4',
+            '4:8', '4:12', '8:-12', '8:-8', '8:-4', '8:0', '12:-12', '12:-8', '12:-4', '12:0', '16:-12', '16:-8', '16:-4'},
+            'sideways seam ' .. d[3])
+        -- A seam facing backwards reaches nothing.
+        check_reach_set(bridge.reachable_set((d[3] + 4) % 8, d[3]), (function()
+            local all = {}
+            for f = 4, 32, 4 do for l = -12, 12, 4 do all[#all + 1] = f .. ':' .. l end end
+            return all
+        end)(), 'backward seam ' .. d[3])
+    end
+    assert(bridge.reachable_set(nil, 0) == nil and bridge.reachable_set(8, 0) == nil
+        and bridge.reachable_set(1.5, 0) == nil, 'invalid seam heading has no set')
+end
+
+-- Routed seam patch: heading only, no direct seam.
+local function seam_patch(heading)
+    return {endpoint=endpoint(), heading=heading, surfaces={}, preserved={}}
+end
+-- Water across lateral lanes lo..hi between rows from..to-1; combined by either.
+local function band(lo, hi, from, to)
+    return function(row, lat)
+        if lat >= lo and lat <= hi and row >= from and row < to then return 'river' end
+    end
+end
+local function either(a, b)
+    return function(row, lat) return a(row, lat) or b(row, lat) end
+end
+
+-- (8,8) and (12,0) qualify at equal span 4: (12,0) ranks first, in every direction.
+for _, d in ipairs(DIRECTIONS) do
+    local gap = either(band(7, 9, 10, 14), band(-1, 1, 14, 18))
+    local job = discover({dx=d[1], dz=d[2], gap=gap}, {patch=seam_patch(d[3])})
+    assert(job.status == 'succeeded' and #job.candidates == 2, 'equal span: count in direction ' .. d[3])
+    local first, second = job.candidates[1], job.candidates[2]
+    check_candidate(first, 'equal span first')
+    assert(first.forward == 12 and first.lateral == 0 and first.span == 4, 'equal span: (12,0) first')
+    assert(second.forward == 8 and second.lateral == 8 and second.span == 4, 'equal span: (8,8) second')
+end
+
+-- (8,8) with the shorter span still ranks after (12,0).
+do
+    local gap = either(band(7, 9, 10, 12), band(-1, 1, 14, 18))
+    local job = discover({dx=1, dz=0, gap=gap}, {patch=seam_patch(0)})
+    assert(job.status == 'succeeded' and #job.candidates == 2, 'shorter loop: count')
+    assert(job.candidates[1].forward == 12 and job.candidates[1].span == 4, 'shorter loop: (12,0) first')
+    assert(job.candidates[2].forward == 8 and job.candidates[2].lateral == 8 and job.candidates[2].span == 2, 'shorter loop: (8,8) second')
+end
+
+-- A landing that needs a loop is still returned when it is the only one.
+do
+    local job = discover({dx=1, dz=0, gap=band(7, 9, 10, 12)}, {patch=seam_patch(0)})
+    assert(job.status == 'succeeded' and #job.candidates == 1, 'only loop landing is returned')
+    assert(job.candidates[1].forward == 8 and job.candidates[1].lateral == 8, 'only loop landing: (8,8)')
+end
+
+-- Three span-2 landings that need a loop do not cut the reachable (12,0), span 4.
+do
+    local gap = either(either(band(3, 5, 6, 8), band(7, 9, 6, 8)), either(band(7, 9, 10, 12), band(-1, 1, 14, 18)))
+    local job = discover({dx=1, dz=0, gap=gap}, {patch=seam_patch(0)})
+    assert(job.status == 'succeeded' and #job.candidates == 3, 'not cut: count')
+    assert(job.candidates[1].forward == 12 and job.candidates[1].lateral == 0, 'not cut: (12,0) kept first')
+    for i = 2, 3 do assert(job.candidates[i].span == 2, 'not cut: loop landings follow') end
+end
+
+-- No usable seam heading (missing, or facing backwards): order stays span first.
+for _, heading in ipairs({false, 4}) do
+    local gap = either(band(7, 9, 10, 12), band(-1, 1, 14, 18))
+    local job = discover({dx=1, dz=0, gap=gap}, {patch=seam_patch(heading or nil)})
+    assert(job.status == 'succeeded' and #job.candidates == 2, 'no seam: count')
+    assert(job.candidates[1].forward == 8 and job.candidates[1].span == 2, 'no seam: span order')
+    assert(job.candidates[2].forward == 12 and job.candidates[2].span == 4, 'no seam: span order second')
+end
+
 print('bridge candidate tests passed')
