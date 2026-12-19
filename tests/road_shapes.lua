@@ -110,4 +110,76 @@ assert(select(2,shapes.layout({{x=0,y=0,z=0,locked=true,name='mcl_stairs:slab_co
 local fixed_pair=layout({{x=0,y=0,z=0,locked=true,name='mcl_core:cobble',param2=0},
     {x=1,y=1,z=0,locked=true,name='mcl_stairs:slab_cobble',param2=0}})
 assert(at(fixed_pair,0,0).name=='mcl_core:cobble' and at(fixed_pair,1,0).name=='mcl_stairs:slab_cobble')
+-- A recorded slab behind a full-block end, then a one-node drop past the locked
+-- join. The strict layout fails at the join; the relaxed layout accepts one
+-- full-block step there, keeps the fixed seam, and still slabs the later drop.
+local function relaxed(columns) return assert(shapes.layout(columns,{relaxed=true})) end
+local join_columns={{x=-3,y=15,z=0,locked=true,name='mcl_stairs:slab_cobble',param2=0},
+    {x=-2,y=15,z=0,locked=true},{x=-1,y=15,z=0,locked=true},{x=0,y=15,z=0,locked=true},
+    {x=1,y=14,z=0},{x=2,y=14,z=0},{x=3,y=13,z=0},{x=4,y=13,z=0}}
+local strict_join,strict_join_why=shapes.layout(join_columns)
+assert(strict_join==nil and strict_join_why=='no compatible layout found')
+local join=relaxed(join_columns)
+assert(at(join,-3,0).name=='mcl_stairs:slab_cobble' and at(join,-3,0).fixed==true)
+assert(at(join,-2,0).name=='mcl_core:cobble' and at(join,0,0).name=='mcl_core:cobble')
+assert(at(join,2,0).name=='mcl_stairs:slab_cobble')
+assert(at(join,4,0).name=='mcl_core:cobble')
+-- The relaxed pair never applies to a fixed slab: a rise beside it still fails.
+local slab_rise,slab_rise_why=shapes.layout({{x=0,y=14,z=0,locked=true,name='mcl_stairs:slab_cobble',param2=0},
+    {x=1,y=15,z=0}},{relaxed=true})
+assert(slab_rise==nil and slab_rise_why=='no compatible layout found')
+-- A two-node step beside a locked full block is not a relaxed pair.
+local two_step,two_step_why=shapes.layout({{x=0,y=15,z=0,locked=true},{x=1,y=13,z=0}},{relaxed=true})
+assert(two_step==nil and two_step_why=='no compatible layout found')
+-- Measure every adjacent pair from the shape names, in all four directions.
+-- A step between a locked full block and an unlocked column may be two
+-- half-nodes at most; every other step (not both locked) may be one.
+local heading_of={[1]={1,0},[0]={0,1},[3]={-1,0},[2]={0,-1}}
+local function top(e,sx,sz)
+    if e.name=='mcl_core:cobble' then return 2*e.y+1 end
+    if e.name=='mcl_stairs:slab_cobble' then return 2*e.y end
+    local h=heading_of[e.param2]
+    return 2*e.y+((sx*h[1]+sz*h[2])>0 and 1 or 0)
+end
+local function verify_steps(layout,columns)
+    local by,locked={},{}
+    for _,p in ipairs(layout) do by[p.x..':'..p.z]=p end
+    for _,p in ipairs(columns) do locked[p.x..':'..p.z]=p.locked==true end
+    local checked=0
+    for _,p in ipairs(layout) do
+        for _,d in ipairs({{1,0},{0,1},{-1,0},{0,-1}}) do
+            local n=by[(p.x+d[1])..':'..(p.z+d[2])]
+            local lp,ln=locked[p.x..':'..p.z],locked[(p.x+d[1])..':'..(p.z+d[2])]
+            if n and not (lp and ln) then
+                local limit=1
+                if lp~=ln then
+                    local lf=lp and p or n
+                    if lf.name=='mcl_core:cobble' then limit=2 end
+                end
+                for _,s in ipairs({-1,1}) do
+                    local ax,az,bx,bz
+                    if d[1]~=0 then ax,az,bx,bz=d[1],s,-d[1],s else ax,az,bx,bz=s,d[2],s,-d[2] end
+                    local diff=math.abs(top(p,ax,az)-top(n,bx,bz))
+                    assert(diff<=limit,('step %d,%d -> %d,%d is %d half-nodes'):format(p.x,p.z,n.x,n.z,diff))
+                    checked=checked+1
+                end
+            end
+        end
+    end
+    return checked
+end
+-- The one-node descent past a locked full block: the join is a full-block step
+-- and the descent continues with a stair facing the locked block, not a slab.
+local descent={{x=0,y=15,z=0,locked=true},{x=1,y=14,z=0},{x=2,y=13,z=0},{x=3,y=12,z=0}}
+local descended=relaxed(descent)
+assert(verify_steps(descended,descent)>0)
+assert(at(descended,1,0).name=='mcl_stairs:stair_cobble' and at(descended,1,0).param2==3)
+-- A slab beside the locked block would be a 1.5-node step; the layout must avoid it.
+assert(at(descended,1,0).name~='mcl_stairs:slab_cobble')
+-- A rise past a locked full block is checked by the same edge comparison.
+local rising={{x=0,y=14,z=0,locked=true},{x=1,y=15,z=0},{x=2,y=16,z=0},{x=3,y=16,z=0}}
+local risen=relaxed(rising)
+assert(verify_steps(risen,rising)>0 and at(risen,1,0).y==15)
+-- The default call keeps the strict behaviour.
+assert(not shapes.layout(join_columns,{relaxed=false}))
 print('ok - bounded road shape layout')

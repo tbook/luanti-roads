@@ -32,16 +32,28 @@ local function height(p,c,x,z)
     if c.kind=='slab' then return 2*p.y end
     return 2*p.y+((x*c.x+z*c.z)>0 and 1 or 0)
 end
-local function compatible(a,ca,b,cb,dx,dz)
+local function compatible(a,ca,b,cb,dx,dz,limit)
     -- Compare both ends of the shared edge; a stair's side edge has two
     -- different elevations, unlike the ends facing up and down the stair.
     for _,s in ipairs({-1,1}) do
         local ax,az,bx,bz
         if dx~=0 then ax,az,bx,bz=dx,s,-dx,s
         else ax,az,bx,bz=s,dz,s,-dz end
-        if math.abs(height(a,ca,ax,az)-height(b,cb,bx,bz))>1 then return false end
+        if math.abs(height(a,ca,ax,az)-height(b,cb,bx,bz))>(limit or 1) then return false end
     end
     return true
+end
+
+-- Relaxed pairs: an ordinary locked full block may meet one unlocked column
+-- in either direction when the shared edge differs by at most two half-nodes
+-- (one full block) at both ends. The unlocked column's own candidate is still
+-- checked against its other neighbours. The locked side must be a full
+-- candidate, so fixed slabs and stairs never take this exception.
+local function relaxed_pair(a,ca,b,cb,dx,dz)
+    local la,lb=a.locked==true,b.locked==true
+    if la==lb then return false end
+    local locked_candidate=la and ca or cb
+    return locked_candidate.kind=='full' and compatible(a,ca,b,cb,dx,dz,2)
 end
 
 -- Input: dense array of unique integer {x,y,z,locked?} columns. Locked
@@ -49,8 +61,10 @@ end
 -- fixed to that single candidate shape (slab or stair). Returns a deterministic
 -- array of node layouts, or nil and a reason. A bounded greedy choice can fail
 -- even if a solution exists, so failure must never be interpreted as proof of
--- impossibility.
-function shapes.layout(columns)
+-- impossibility. Options: relaxed=true also accepts relaxed_pair steps; the
+-- default strict layout is unchanged.
+function shapes.layout(columns,options)
+    local relaxed=type(options)=='table' and options.relaxed==true
     if type(columns)~='table' or #columns>50000 then return nil,'invalid or oversized surface' end
     local count=0
     for k in pairs(columns) do
@@ -106,7 +120,8 @@ function shapes.layout(columns)
                                     if work>4000000 then return nil,'layout work limit exceeded' end
                                     -- Two locked columns cannot change, so their step is accepted as
                                     -- ordinary full-block road (today's behavior).
-                                    if (p.locked and n.locked) or compatible(p,c,n,nc,d[1],d[2]) then supported=true; break end
+                                    if (p.locked and n.locked) or compatible(p,c,n,nc,d[1],d[2])
+                                        or (relaxed and relaxed_pair(p,c,n,nc,d[1],d[2])) then supported=true; break end
                                 end
                             end
                             if not supported then p.domain[i]=nil; changed=true end

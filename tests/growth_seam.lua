@@ -480,3 +480,93 @@ do
     end
     print('ok - growth seam with fixed slab surfaces composes and builds')
 end
+
+-- T7: a diagonal seam whose nose reaches two nodes past its endpoint. The
+-- recorded slabs sit on the diagonal sides; the nose column is a locked full
+-- block. The route leaves cardinally one node lower just past the nose and
+-- drops again later, so only the relaxed layout can compose the join.
+do
+    local P0, P1, E = {x=0,y=17,z=0}, {x=4,y=16,z=4}, {x=8,y=15,z=8}
+    local slab_xyz = {['2:17:2']=true, ['3:17:1']=true, ['6:16:6']=true, ['7:16:5']=true}
+    local source_surfaces = assert(raster.join(assert(raster.segment(P0,P1)), assert(raster.segment(P1,E)))).columns
+    local src = {centerline={P0,P1,E}, headings={1,1}, expectations={}, writes={}}
+    local snap = {}
+    for _,p in ipairs(source_surfaces) do
+        for y=p.y-1,p.y+3 do
+            src.expectations[#src.expectations+1]={x=p.x,y=y,z=p.z,kind=y<=p.y and 'natural' or 'air',
+                material=y<=p.y and 'mcl_core:stone' or nil,protected=false}
+            snap[#snap+1]={x=p.x,y=y,z=p.z,name=y<=p.y and 'mcl_core:stone' or 'air',
+                param2=0,has_metadata=false,protected=false,has_timer=false}
+        end
+        src.writes[#src.writes+1]={x=p.x,y=p.y,z=p.z,kind='road'}
+    end
+    local nose = seam.derive(raster, src, source_surfaces, snap, source_classify)
+    assert(nose, 'diagonal seam must derive')
+    local seam_at = {}
+    for _,p in ipairs(nose.surfaces) do seam_at[p.x..':'..p.z] = p end
+    local exact = {}
+    for _,n in ipairs(nose.preserved) do
+        local id = n.x..':'..n.y..':'..n.z
+        if slab_xyz[(n.x-0)..':'..n.y..':'..n.z] then n.name='mcl_stairs:slab_cobble'; n.param2=0 end
+        exact[id] = n
+    end
+    local terr = fixture.rectangle(-4,30,-5,20,0)
+    terr.owner='alice'
+    local function ground(x,z,y)
+        local c = terr:set_column(x,z,y)
+        c.material='mcl_core:stone'
+        for _,e in pairs(c.band) do if e.kind=='natural' then e.material='mcl_core:stone' end end
+        return c
+    end
+    local function get(p)
+        local n = exact[p.x..':'..p.y..':'..p.z]
+        if n then return {name=n.name,param2=n.param2} end
+        return {name=p.y<=0 and 'mcl_core:stone' or 'air',param2=0}
+    end
+    local nose_access = {get_node=get, has_metadata=function() return false end, is_protected=function() return false end}
+    local function timer() return false end
+    for _,p in ipairs(nose.surfaces) do
+        ground(p.x,p.z,p.y)
+    end
+    for _,p in ipairs(nose.surfaces) do
+        local id = p.x..':'..p.y..':'..p.z
+        if exact[id] and exact[id].name=='mcl_stairs:slab_cobble' then
+            terr:set_node(p.x,p.z,p.y,{kind='obstacle',material='mcl_stairs:slab_cobble',protected=false})
+        else
+            terr:set_node(p.x,p.z,p.y,{kind='natural',material='mcl_core:cobble',protected=false})
+        end
+    end
+    -- Non-seam ground: 15 up to the nose (x=10), 14 for the join and the next
+    -- step, and 13 from x=16, which is the second drop.
+    for x=-4,20 do for z=-5,20 do
+        if not seam_at[x..':'..z] then ground(x,z, x<=10 and 15 or x<=15 and 14 or 13) end
+    end end
+    plans.set_shapes_dependency(dofile('src/road_shapes.lua'))
+    local config={road_material='mcl_core:cobble',seam_access=nose_access,seam_has_timer=timer}
+    local function route(points,patch)
+        local E, last = points[1], points[#points]
+        local headings = {}
+        for i=1,#points-1 do headings[i]=0 end
+        return {centerline=points,headings=headings,cost=0,metrics={},parameters={weights={},road_material='mcl_core:cobble'},
+            request={start=E,goal=last,start_heading=1,start_seam=patch,provenance={
+                start={origin='growth_seam',requested={x=E.x,y=E.y+0.5,z=E.z},ground=E,resolved=E},
+                goal={requested={x=last.x,y=last.y+0.5,z=last.z},ground=last,resolved=last}}}}
+    end
+    -- The nose is locked full two nodes past the diagonal's end. The cardinal
+    -- route drops one node just past the nose and again at x=16.
+    local plan, why = plans.compose(terr, route({E,{x=12,y=14,z=8},{x=16,y=13,z=8}}, nose), config)
+    assert(plan, why and (why.code..': '..tostring(why.reason)))
+    local road_at = {}
+    for _,w in ipairs(plan.writes) do
+        assert(not seam_at[w.x..':'..w.z], 'seam column must not be written')
+        if w.kind=='road' and w.z==8 then road_at[w.x]=w end
+    end
+    assert(road_at[11] and road_at[11].y==14, 'the column past the nose is one lower')
+    -- The join is at most one full node: the nose (31 half-nodes) and the join column.
+    local join=road_at[11]
+    local join_top = join.name and join.name=='mcl_stairs:slab_cobble' and 2*join.y or 2*join.y+1
+    assert(math.abs(31-join_top)<=2, 'join step is more than one node')
+    -- The later drop (to y=13 at x=15) is slabbed on its high side at x=14.
+    assert(road_at[14] and road_at[14].name=='mcl_stairs:slab_cobble' and road_at[15].y==13, road_at[14] and road_at[14].name)
+    print('ok - diagonal seam nose composes a one-node downhill join and keeps the later slab')
+end

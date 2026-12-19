@@ -1707,7 +1707,13 @@ function growth.new(ops)
                 act.dock.observations = result.metrics.observations
                 if result.status == "running" then return later(act, slice, 0) end
                 act.dock_job = nil
-                if result.status ~= "succeeded" then return finish_zero(act, result.error or error_result("inspection_failed", "dock discovery failed")) end
+                if result.status ~= "succeeded" then
+                    local err = result.error or error_result("inspection_failed", "dock discovery failed")
+                    if err.code ~= "observation_budget" then return finish_zero(act, err) end
+                    -- The land routes already failed; keep their error as the stop reason and record the budget here.
+                    act.dock.code, act.dock.reason = err.code, err.reason
+                    return all_failed(act)
+                end
                 act.dock_candidates = result.candidates
                 act.dock.qualified = #result.candidates
                 act.dock.rejected = result.metrics.sites - #result.candidates

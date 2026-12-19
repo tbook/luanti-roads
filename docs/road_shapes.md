@@ -31,7 +31,16 @@ case). Full-block road writes carry no explicit `name` or `param2`, as before.
   a no-op.
 - A growth seam with a fixed slab or stair also fails composition when shaping
   is unavailable (`shapes=false`, non-cobble road, or no layout dependency).
-- If the layout returns nil, errors, or fails, every road write is a full
+- The strict half-node layout is tried first. If it returns nil (not on an
+  error), composition calls the layout again with `{relaxed=true}`. The relaxed
+  layout also accepts a step of at most one full block (two half-nodes, at
+  both ends of the shared edge) between a locked ordinary full block (plain
+  cobble, or a full fixed name) and an unlocked column, in either direction.
+  The unlocked column still has to fit its other neighbours under the strict
+  half-node rule, so a descent past the join continues with a stair facing the
+  locked block rather than a slab. A fixed slab or stair never takes this exception, so a
+  rise beside it still needs the half-node rule. Seam nodes are never rewritten.
+- If both layouts return nil, error, or fail, every road write is a full
   block and the plan still composes. The exception is a growth seam with a
   fixed slab or stair: full blocks beside it could leave a step above half a
   node, so composition fails with `composition_failed` ("no road shape fits the
@@ -45,12 +54,14 @@ Version 3 rejects shaped writes in arrival transition columns, and
 ## Remaining limits
 
 - **Locked steps.** Two locked columns may differ by one node; they keep full
-  blocks. A locked column next to an unlocked one stays constrained by the
-  half-node rule, and a fixed seam slab or stair is a single-candidate column.
-  A route that rises right beside a fixed seam slab (a column at y+1 next to a
-  slab at y) has no compatible shape and fails composition for that route; the
-  greedy layout can also fail a rise one or two columns further away. The
-  planner does not yet avoid such routes during search.
+  blocks. A locked full block next to an unlocked column may differ by one full
+  block only in the relaxed layout, which leaves one full-block step at the join. A
+  fixed seam slab or stair is a single-candidate column and always meets the
+  half-node rule. A route that rises right beside a fixed seam slab (a column
+  at y+1 next to a slab at y) has no compatible shape and fails composition for
+  that route; the greedy layout can also fail a rise one or two columns further
+  away. The planner does not yet avoid such routes during search, and it does
+  not yet prefer a level first few nodes after a seam.
 - Connector transition columns are always full cobble.
 - Only `mcl_core:cobble` roads are shaped.
 - Stairs are not produced by any plan-level fixture: the planner's grade limit

@@ -192,7 +192,7 @@ function bridge.new(terrain, endpoint, outward, access, classify, has_timer, cyc
         local id = x .. ':' .. y .. ':' .. z
         local hit = cache[id]
         if hit ~= nil then coroutine.yield('work'); return hit or nil end
-        if shared.observations >= BRIDGE_MAX_OBSERVATIONS then error('observation_budget') end
+        if shared.observations >= BRIDGE_MAX_OBSERVATIONS then error('observation_budget: bridge observation budget exhausted',0) end
         coroutine.yield('read')
         state.metrics.observations = state.metrics.observations + 1
         shared.observations = shared.observations + 1
