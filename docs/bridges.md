@@ -92,8 +92,8 @@ A two-node plant (double fern or double grass, including the seasons variants)
 at `deck_y-1` has its top half at `deck_y`, where the plank goes. The bottom half
 would be orphaned, so it is cleared: `bridge_geometry.paired_clears` lists those
 positions, `evidence.clears` returns them, composition writes `air` there,
-`build.lua` accepts exactly those writes below the deck, and the growth
-verification (`bridge_verification`) expects `air` at them. A bottom half whose
+and `build.lua` accepts exactly those writes below the deck. They are not saved
+for `inspect`, because nearby water may later flow into them. A bottom half whose
 node at `deck_y` is not its matching top rejects the site. The cleared half is
 a written node, so evidence holds it to the same protection, metadata and timer
 rules as the deck and headroom.

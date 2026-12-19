@@ -198,14 +198,12 @@ do
         -- The plank replaced the plant's top half, so its bottom half is cleared.
         assert(h.nodes[(endpoint.x + 27)..':-1:0'].name == 'air', 'no orphan plant half')
         assert(h.nodes[(endpoint.x + 20)..':-1:0'].name == 'mcl_core:water_source', 'nothing else is written below the deck')
-        local cleared = false
-        for _, p in ipairs(record.verification) do
-            if p.x == endpoint.x + 27 and p.y == -1 and p.z == 0 and p.name == 'air' then cleared = true end
-        end
-        assert(cleared, 'verification covers the cleared plant half')
         local report = assert(h.growth:inspect(id, 'admin'))
         assert(report.world.status == 'matches_intended' and report.world.bridge and report.world.bridge.matches)
-        h.set(endpoint.x + 27, -1, 0, {name = 'mcl_flowers:double_grass', param2 = 0})
+        -- Water flowing into the cleared node is not damage to the bridge; a lost plank is.
+        h.set(endpoint.x + 27, -1, 0, {name = 'mcl_core:water_flowing', param2 = 7})
+        assert(assert(h.growth:inspect(id, 'admin')).world.status == 'matches_intended')
+        h.set(endpoint.x + 27, 0, 0, {name = 'air', param2 = 0})
         assert(assert(h.growth:inspect(id, 'admin')).world.status == 'mismatch')
     end
     -- Ground that stops mid-span is not a deck column: the lateral-0 site is refused
