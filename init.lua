@@ -41,6 +41,8 @@ local dock_geometry=load("src/dock_geometry.lua")
 local dock_candidates=load("src/dock_candidates.lua")
 local bridge_geometry=load("src/bridge_geometry.lua")
 local bridge_candidates=load("src/bridge_candidates.lua")
+local mason=load("src/mason.lua")
+local mason_entity=load("src/mason_entity.lua")
 
 assert(edges.set_raster(raster))
 assert(planner.set_edges(edges))
@@ -218,6 +220,13 @@ do
     if automatic then
         core.register_globalstep(function(dtime) registration:step(); proximity:step() end)
         core.log("action","[roads] automatic growth is enabled (roads_growth_automatic)")
+    end
+    -- Working masons (#126): decorative only, derived from in-progress growth roads and
+    -- never saved. Independent of roads_growth_automatic; read-only over growth state.
+    if core.settings:get_bool("roads_mason_enabled",true)==true then
+        local masons_ok,masons_reason=mason_entity.install(core,{mason=mason,surface=surface,growth=growth_db})
+        if masons_ok then core.log("action","[roads] working masons are enabled (roads_mason_enabled)")
+        else core.log("warning","[roads] working masons are disabled: "..tostring(masons_reason)) end
     end
     local outward_ops={jobs=controller,growth=growth_service.hooks,towns=towns,store=store,now=now,after=ops.after,
         world_config=world_config,survey=survey,start_survey=ops.start_survey,

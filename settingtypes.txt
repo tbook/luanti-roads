@@ -1,0 +1,2 @@
+# Decorative stone masons at growing road endpoints (#126).
+roads_mason_enabled (Working masons on growing roads) bool true

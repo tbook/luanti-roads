@@ -112,6 +112,16 @@ when terrain or the shared server slot delays work. If the player is first obser
 within 56 nodes of a newly published endpoint, they must leave that radius and
 approach again before it can grow automatically.
 
+### Working masons (enabled by default)
+
+Setting `roads_mason_enabled` (boolean, default `true`) shows a decorative stone
+mason at the endpoint of each growth road that is still open, planning or building,
+when a connected player is within 64 nodes horizontally and 32 vertically. He faces
+the road's preferred direction, taps and puffs dust, and is removed when the road
+stops, is retired, or is connected. Masons are not saved, cannot be interacted
+with, and need the `mobs_mc` villager model from VoxeLibre; without it they are
+disabled. They read growth state only and do not affect growth itself.
+
 ## Development
 
 `mod.conf` declares the mod and dependencies; `init.lua` wires the Luanti
