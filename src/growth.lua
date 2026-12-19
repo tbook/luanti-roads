@@ -896,10 +896,15 @@ function growth.new(ops)
         notify(act.road_id)
         local road_id, actor, claims = act.road_id, act.actor, copy(act.base_claims)
         pcall(ops.after, 0, function()
-            local id = self:extend(road_id, actor, {claims = claims})
-            local current_wait = waits[road_id]
-            if not id and current_wait and current_wait.revision == act.from_revision and not current_wait.retry_at then
-                current_wait.retry_at = ops.now() + WAIT_BACKOFF[1]
+            local id, err = self:extend(road_id, actor, {claims = claims})
+            if id then return end
+            if type(err) == "table" and err.code == "busy" then
+                -- Another job holds the slot: try again later.
+                local w = wait_entry(road_id, act.from_revision)
+                w.retry_at = w.retry_at or ops.now() + WAIT_BACKOFF[1]
+            else
+                log("warning", "road " .. road_id .. " could not plan again after the terrain changed: "
+                    .. tostring(err and err.code) .. ": " .. tostring(err and err.reason))
             end
         end)
     end
@@ -1925,7 +1930,7 @@ function growth.new(ops)
         stopped = "this road is stopped; use retry after reviewing the reason",
     }
 
-    function self:extend(road_id, actor, options)
+    local function extend_unchecked(road_id, actor, options)
         local ok, why = disabled(); if not ok then return nil, why end
         local road = store:road(road_id)
         if not road then return nil, error_result("unknown_road", "no growth road " .. tostring(road_id)) end
@@ -2000,6 +2005,17 @@ function growth.new(ops)
             return nil, after and after.stop or error_result("survey_failed", "the cycle could not be scheduled")
         end
         return act.segment_id
+    end
+
+    -- A refusal other than a busy slot ends the wait: automatic growth then follows the
+    -- ordinary leave-and-return rule and the refusal is reported once, instead of the
+    -- same refused retry repeating for a player standing nearby.
+    function self:extend(road_id, actor, options)
+        local id, err = extend_unchecked(road_id, actor, options)
+        if not id and type(err) == "table" and err.code ~= "busy" and waits[road_id] then
+            waits[road_id] = nil; wait_count = wait_count - 1
+        end
+        return id, err
     end
 
     ------------------------------------------------------------ cancel/retry/retire

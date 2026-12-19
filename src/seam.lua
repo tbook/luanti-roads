@@ -209,7 +209,8 @@ function seam.derive(raster, plan, source_surfaces, snapshot, classify)
                     -- protection is unchanged is harmless drift, such as a flower
                     -- that grew after the survey. A saved seam node, a protection
                     -- change or an unclassifiable node stays a refusal.
-                    if expectation.name==nil and ok and expectation.protected==old.protected then
+                    if expectation.name==nil and ok and expectation.protected==old.protected
+                        and old.has_metadata==false and old.has_timer==false then
                         err.cause='terrain_changed'
                     end
                     return failure,err

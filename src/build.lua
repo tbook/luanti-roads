@@ -670,7 +670,7 @@ function build.new(plan,ops,done)
                 local err=fail('stale_plan',stale_detail(p,node,entry,meta,protected))
                 -- Surveyed terrain that differs while protection and metadata are
                 -- unchanged is drift the caller may re-survey; nothing was written.
-                if node and not meta and protected==p.protected then err.cause='terrain_changed' end
+                if node and not meta and not timer and protected==p.protected then err.cause='terrain_changed' end
                 return finish(err)
             end
             end

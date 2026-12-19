@@ -276,6 +276,71 @@ test('a protected node and foreign metadata in the plan are still refused', func
     assert(h.road(road_id).state == 'stopped' and h.surveys == 1 and h.writes == 0)
 end)
 
+-- Replace the end of the saved seam, as a player edit would.
+local function edit_seam(h, road_id)
+    local record = assert(h.growth_store:load_record(h.road(road_id).last_segment_id))
+    local p = record.next_seam.preserved[1]
+    h.set(p.x, p.y, p.z, {name = 'mcl_core:dirt', param2 = 0})
+end
+
+test('a replan refused because the slot is busy keeps the road open and tries again later', function()
+    local h, road_id = setup()
+    local hold = h.jobs.hold
+    local planted = plant_after_compose(h, 'snapshot')
+    h.jobs.hold = function(self, holder)
+        if planted() == 1 then h.jobs.hold = hold; return nil, {code = 'busy', reason = 'another road job owns the server slot'} end
+        return hold(self, holder)
+    end
+    assert(h.growth:extend(road_id, 'admin')); h.run()
+    assert(h.road(road_id).state == 'open' and h.road(road_id).revision == 1 and h.surveys == 1)
+    assert(h.growth:wait_until(road_id, 1), 'a busy refusal keeps a retry time')
+    assert(logged(h, 'could not plan again') == 0, 'busy is not reported as a refusal')
+end)
+
+test('a replan refused for an edited seam is logged and ends the wait', function()
+    local h, road_id = setup()
+    local planted = plant_after_compose(h, 'snapshot')
+    local compose = h.compose_override
+    h.compose_override = function(plan)
+        local result = compose(plan)
+        h.after(0, function() edit_seam(h, road_id) end)
+        return result
+    end
+    assert(h.growth:extend(road_id, 'admin')); h.run()
+    assert(planted() == 1 and h.road(road_id).state == 'open' and h.surveys == 1)
+    assert(logged(h, 'could not plan again after the terrain changed: seam_changed') == 1, table.concat(h.logs, '\n'))
+    assert(h.growth:wait_until(road_id, 1) == nil and h.growth:status(road_id).waiting == nil)
+end)
+
+test('a nearby player does not keep retrying a waiting road whose seam was edited', function()
+    local scheduler = dofile('src/growth_scheduler.lua')
+    local h, road_id, towns = setup()
+    local calls, refusals = 0, {}
+    local s = assert(scheduler.new({enabled = true, now = function() return h.time end,
+        connected = function() return {'alice'} end,
+        sample = function() return {x = 60, y = 0, z = 0} end,
+        roads = function()
+            local list = {}
+            for _, id in ipairs(h.growth_store:road_ids()) do
+                local r = h.growth_store:road(id)
+                list[#list + 1] = {road_id = id, revision = r.revision, endpoint = r.endpoint, state = r.state,
+                    activation = r.activation, retry_at = h.growth:wait_until(id, r.revision)}
+            end
+            return list
+        end,
+        slot_busy = function() return h.jobs.active ~= nil end,
+        extend = function(id, actor) calls = calls + 1; return h.growth:extend(id, actor) end,
+        log = function(_, message) refusals[#refusals + 1] = message end}))
+    towns.candidate = 'cand-6'
+    assert(h.growth:extend(road_id, 'admin')); h.run()
+    assert(h.growth:wait_until(road_id, 1))
+    edit_seam(h, road_id)
+    for _ = 1, 200 do s:tick(); h.time = h.time + 1; h.run() end
+    assert(calls == 1, 'one refused offer, not one every 30 seconds: '..calls)
+    assert(#refusals == 1 and refusals[1]:find('seam_changed', 1, true), 'reported once')
+    assert(h.growth:wait_until(road_id, 1) == nil)
+end)
+
 ------------------------------------------------------------------ scheduling
 test('a player waiting at the end sees growth resume after the candidate clears, without a command', function()
     local scheduler = dofile('src/growth_scheduler.lua')
