@@ -678,7 +678,7 @@ of the design above:
   and fails the cycle closed when it is installed but unhealthy.
 - **Arrival geometry.** The landing is the existing published-exit landing family:
   natural ground on the start seam's four-node lattice, 1..8 nodes beyond the seam
-  row, outside the destination's core and structures, with the same flat
+  row, outside the destination's footprint (outline, or core when absent, and structures), with the same flat
   transition and 3x3 cap the outward side builds. The exit is read against the
   actual world (names, facedirs, support, headroom, daylight, metadata,
   protection), and the walking heights come from the preserved nodes and
