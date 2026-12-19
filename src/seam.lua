@@ -47,13 +47,34 @@ end
 local canonical_name=function(name) return name end
 function seam.set_canonical_name(f) canonical_name=f end
 function seam.canonical(name) return canonical_name(name) end
+-- Thin snow settles on recorded air; this is the only snow tolerated.
+seam.THIN_SNOW='mcl_core:snow'
 function seam.matches_node(p, node, index)
     if type(node)~='table' then return false end
     if seam.canonical(node.name)==seam.canonical(p.name) and node.param2==p.param2 then return true end
+    -- Natural changes since the seam was recorded. Road nodes are never expected
+    -- to be dirt or air, so neither can hide a change to the road itself.
+    -- Bare dirt has grown covered grass (a Seasons grass block's param2 is its biome palette index).
+    if p.name=='mcl_core:dirt' and p.param2==0 and seam.canonical(node.name)=='mcl_core:dirt_with_grass'
+        and integer(node.param2) and node.param2>=0 and node.param2<=255 then return true end
+    -- Thin snow has settled in clearance recorded as air.
+    if p.name=='air' and node.name==seam.THIN_SNOW and node.param2==0 then return true end
     local above=index and index[p.x..':'..(p.y+1)..':'..p.z]
     return seam.canonical(p.name)=='mcl_core:dirt_with_grass' and seam.canonical(node.name)=='mcl_core:dirt'
         and node.param2==0 and above~=nil and road_node_ok(above.name,above.param2)
 end
+
+-- Does a surveyed column entry agree with a recorded exact node? A recorded air
+-- node may survey as thin snow (replaceable) and is then cleared like any plant.
+local function survey_matches(node, entry, exact)
+    if node.name=='air' then
+        return entry.kind=='air' or (entry.kind=='replaceable' and entry.material==seam.THIN_SNOW)
+    end
+    return entry.material==seam.canonical(node.name)
+        or (entry.kind=='natural' and seam.matches_node(node,
+            {name=entry.material,param2=entry.node_param2 or 0},exact))
+end
+seam.survey_matches=survey_matches
 
 -- Derive an intended patch from an already validated source plan and a bounded
 -- exact snapshot captured and checked against that plan before any writes.
@@ -347,7 +368,7 @@ end
 -- Overlay column for a surface whose exact preserved node is an allowlisted
 -- shaped road: the survey sees such a node as structure, so build the column
 -- from the exact nodes (re-read live by check_patch) instead.
-local function shaped_overlay(start_seam, exact, surface, top_node)
+local function shaped_overlay(start_seam, exact, surface, top_node, col)
     if type(classify_node)~='function' then return nil,'seam classification is unavailable' end
     local band={[0]={kind='natural',material=top_node.name,node_param2=top_node.param2,protected=false}}
     local min
@@ -356,7 +377,15 @@ local function shaped_overlay(start_seam, exact, surface, top_node)
     end
     for y=surface.y+1,surface.y+3 do
         if exact[surface.x..':'..y..':'..surface.z].name~='air' then return nil,'seam clearance is not air' end
-        band[y-surface.y]={kind='air',protected=false}
+        -- Thin snow the survey sees in recorded air stays in the overlay so the
+        -- plan clears it like any plant.
+        local seen=type(col.band)=='table' and col.band[y-col.ground_y]
+        if type(seen)=='table' and seen.kind=='replaceable' and seen.material==seam.THIN_SNOW
+            and seen.protected==false then
+            band[y-surface.y]={kind='replaceable',material=seen.material,protected=false}
+        else
+            band[y-surface.y]={kind='air',protected=false}
+        end
     end
     for y=surface.y-1,min,-1 do
         local node=exact[surface.x..':'..y..':'..surface.z]
@@ -414,15 +443,12 @@ function seam.check_request(raster, request, terrain, access, has_timer)
                     local entry=col.band[y-col.ground_y]
                     local node=exact[surface.x..':'..y..':'..surface.z]
                     if not entry or not node or entry.protected~=false
-                        or (node.name=='air' and entry.kind~='air')
-                        or (node.name~='air' and entry.material~=seam.canonical(node.name)
-                            and not (entry.kind=='natural' and seam.matches_node(node,
-                                {name=entry.material,param2=entry.node_param2 or 0},exact))) then
+                        or not survey_matches(node,entry,exact) then
                         return changed('surveyed shaped seam band differs from exact world',surface)
                     end
                 end
             end
-            local overlay,why=shaped_overlay(request.start_seam,exact,surface,top_node)
+            local overlay,why=shaped_overlay(request.start_seam,exact,surface,top_node,col)
             if not overlay then return changed(why,surface) end
             overlays[key2(surface)]=overlay
         else
@@ -432,10 +458,7 @@ function seam.check_request(raster, request, terrain, access, has_timer)
             local entry=band[y-surface.y]
             local node=exact[surface.x..':'..y..':'..surface.z]
             if not entry or not node or entry.protected~=false
-                or (node.name=='air' and entry.kind~='air')
-                or (node.name~='air' and entry.material~=seam.canonical(node.name)
-                    and not (entry.kind=='natural' and seam.matches_node(node,
-                        {name=entry.material,param2=entry.node_param2 or 0},exact))) then
+                or not survey_matches(node,entry,exact) then
                 return changed('surveyed seam band differs from exact world',surface)
             end
         end

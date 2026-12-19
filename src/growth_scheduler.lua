@@ -24,6 +24,7 @@ local MAX_COMPARISONS = 64    -- endpoint comparisons per tick
 local INTERVAL = 1            -- seconds between sampling ticks
 local QUEUE_MAX = 16
 local QUEUE_TTL = 30
+local MAX_REFUSALS = 128      -- roads whose last logged refusal is remembered
 
 local function finite(n) return type(n) == "number" and n == n and n ~= math.huge and n ~= -math.huge end
 local function valid(p) return type(p) == "table" and finite(p.x) and finite(p.y) and finite(p.z) end
@@ -139,6 +140,7 @@ scheduler.queue = queue
 --   slot_busy()            true while any job owns the shared slot
 --   extend(road_id, actor) growth service extend: id, or nil plus error
 --   log(level, message)    optional
+--   max_refusals           optional bound on remembered refusals (tests)
 -- options.enabled          automatic growth switch; step() does nothing when false
 function scheduler.new(ops)
     if type(ops) ~= "table" or type(ops.now) ~= "function" or type(ops.connected) ~= "function"
@@ -153,6 +155,28 @@ function scheduler.new(ops)
 
     local function log(level, message)
         if ops.log then pcall(ops.log, level, "[roads] " .. message) end
+    end
+
+    -- A refused automatic extension is logged once per road, revision and code
+    -- while unchanged. Session memory only, bounded; at the cap it is cleared.
+    self.refusals, self.refusal_count = {}, 0
+    local function note_refusal(meta, err)
+        if type(err) ~= "table" or err.code == "busy" then return end
+        local code = tostring(err.code)
+        local seen = tostring(meta.revision) .. "/" .. code
+        if self.refusals[meta.road_id] == seen then return end
+        if self.refusals[meta.road_id] == nil then
+            if self.refusal_count >= (ops.max_refusals or MAX_REFUSALS) then self.refusals, self.refusal_count = {}, 0 end
+            self.refusal_count = self.refusal_count + 1
+        end
+        self.refusals[meta.road_id] = seen
+        local pos = err.position
+        local where = ""
+        if type(pos) == "table" and finite(pos.x) and finite(pos.y) and finite(pos.z) then
+            where = (" at %d,%d,%d"):format(pos.x, pos.y, pos.z)
+        end
+        log("warning", ("automatic growth extension refused for road %s revision %s: %s: %s%s")
+            :format(tostring(meta.road_id), tostring(meta.revision), code, tostring(err.reason), where))
     end
 
     local function sorted_names(list)
@@ -283,8 +307,11 @@ function scheduler.new(ops)
             end,
             start = function(e)
                 local called, id, err = pcall(ops.extend, e.meta.road_id, "proximity")
-                if not called then return nil, error_result("failed", "growth start failed: " .. tostring(id)) end
-                if not id then return nil, err end
+                if not called then err = error_result("failed", "growth start failed: " .. tostring(id)); id = nil end
+                if not id then
+                    pcall(note_refusal, e.meta, err)
+                    return nil, err
+                end
                 return id
             end})
         if entry then self.last.admitted = 1 end

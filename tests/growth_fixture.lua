@@ -20,6 +20,7 @@ local growth_policy = dofile('src/growth_policy.lua')
 local fx = dofile('tests/outward_fixture.lua')
 assert(edges.set_raster(raster)); assert(planner.set_edges(edges)); assert(plans.set_dependencies(raster, edges))
 planner.set_seam_dependencies(seam, raster); plans.set_seam_dependency(seam); build.set_seam_dependencies(seam, raster)
+seam.set_canonical_name(surface.canonical) -- as init.lua does
 build.set_dock_dependency(dock_geometry)
 build.set_bridge_dependency(bridge_geometry)
 local SID, EAST = 'auto:3:-2', '+x:0:0'

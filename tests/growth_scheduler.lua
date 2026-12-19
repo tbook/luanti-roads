@@ -218,6 +218,69 @@ test('leaving beyond 56 and returning activates a still-open endpoint once per r
     assert(#w.calls == 2)
 end)
 
+test('a refused automatic extension is logged once per road, revision and code', function()
+    local w = world()
+    local logs = {}
+    local s = w.sched({log = function(level, message) logs[#logs + 1] = level..'|'..message end})
+    w.add_road(A, {x = 0, z = 0})
+    w.refuse[A] = 'seam_changed'
+    local function approach()
+        w.at('alice', 60, 0); w.tick(s)
+        w.at('alice', 20, 0); w.tick(s)
+    end
+    approach()
+    assert(#w.calls == 1 and #logs == 1, 'the first refusal is logged')
+    local level, message = logs[1]:match('^(%w+)|(.*)$')
+    assert(level == 'warning' and message:find('[roads]', 1, true) and message:find(A, 1, true)
+        and message:find('seam_changed', 1, true) and message:find('refused by the test', 1, true), logs[1])
+    approach(); approach()
+    assert(#w.calls == 3 and #logs == 1, 'the same road, revision and code is not logged again')
+    -- A different code, or a new revision, is news.
+    w.refuse[A] = 'invalid_endpoint'
+    approach()
+    assert(#logs == 2 and logs[2]:find('invalid_endpoint', 1, true))
+    w.byid[A].revision = 2
+    approach()
+    assert(#logs == 3 and logs[3]:find('revision 2', 1, true))
+    -- A reported position is part of the line.
+    local pos_world = world()
+    local pos_logs = {}
+    local ps = pos_world.sched({log = function(_, m) pos_logs[#pos_logs + 1] = m end})
+    pos_world.add_road(A, {x = 0, z = 0})
+    local original = pos_world.extend
+    pos_world.extend = function() return nil, {code = 'seam_changed', reason = 'seam node is missing or changed',
+        position = {x = 48, y = -1, z = 0}} end
+    pos_world.at('alice', 60, 0); pos_world.tick(ps)
+    pos_world.at('alice', 20, 0); pos_world.tick(ps)
+    assert(#pos_logs == 1 and pos_logs[1]:find('at 48,-1,0', 1, true), pos_logs[1])
+    pos_world.extend = original
+end)
+
+test('busy refusals and successful admissions are not logged, and the log memory stays bounded', function()
+    local w = world()
+    local logs = {}
+    local s = w.sched({log = function(level, message) logs[#logs + 1] = message end})
+    w.add_road(A, {x = 0, z = 0})
+    w.busy = true
+    w.at('alice', 60, 0); w.tick(s)
+    w.at('alice', 20, 0); w.tick(s)
+    w.busy = false
+    w.tick(s)
+    assert(#w.calls >= 1 and #logs == 0, 'busy and success are silent')
+    -- Many distinct refused roads never grow the memory without bound.
+    local w2 = world()
+    local s2 = w2.sched({log = function() end, max_refusals = 3})
+    for i = 1, 12 do
+        w2.add_road('growth:v1:r'..i, {x = i * 1000, z = 0}); w2.refuse['growth:v1:r'..i] = 'seam_changed'
+        w2.at('p'..i, i * 1000 + 60, 0)
+    end
+    w2.tick(s2)
+    for i = 1, 12 do w2.at('p'..i, i * 1000 + 20, 0) end
+    for _ = 1, 30 do w2.tick(s2) end
+    assert(#w2.calls == 12, 'every road was refused: '..#w2.calls)
+    assert(s2.refusal_count <= 3, 'refusal memory is bounded: '..s2.refusal_count)
+end)
+
 test('login, teleport and first-seen-inside observations supply no token', function()
     local w = world()
     local s = w.sched()

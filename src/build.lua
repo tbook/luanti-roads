@@ -295,7 +295,10 @@ function build.new(plan,ops,done)
         end
         for _,p in ipairs(patch.preserved) do
             local q=exact[key(p)]
-            if not q or not equal(p,q) or written[key(p)] then
+            -- Preserved nodes are never written, except that recorded clearance (air)
+            -- may take a planned air write that removes settled thin snow.
+            local w=written[key(p)]
+            if not q or not equal(p,q) or (w and not (p.name=='air' and w.kind=='air')) then
                 return nil,fail('build_failed','incomplete or written seam preservation')
             end
             exact[key(p)]=nil
@@ -445,7 +448,10 @@ function build.new(plan,ops,done)
             end
             for y=p.y+1,p.y+3 do
                 local entry,w=state(p,y)
-                if not entry or not ((entry.kind=='air' and not w) or (entry.kind~='air' and w and w.kind=='air')) then
+                -- A recorded-air seam node may be cleared of thin snow settled since.
+                local snow_clear=w and w.kind=='air' and entry and entry.kind=='air'
+                    and preserved_nodes[p.x..':'..y..':'..p.z]~=nil
+                if not entry or not ((entry.kind=='air' and not w) or (entry.kind~='air' and w and w.kind=='air') or snow_clear) then
                     return nil,fail('build_failed','missing clearance expectation or required write')
                 end
             end

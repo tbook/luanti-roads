@@ -407,7 +407,15 @@ from the actual composed expectations plus writes. Covered grass is allowed to d
 beneath a preserved cobble node in the authenticated seam. The durable expectation
 remains unchanged; all other node, metadata, protection, and timer checks still
 apply. This exception also applies to seam surveys, composition, build preflight,
-next-seam derivation, and inspection. Persist/read back that seed
+next-seam derivation, and inspection. Two more natural changes are tolerated the
+same way, against an unchanged durable expectation: recorded `mcl_core:dirt`
+(param2 zero) that is now covered grass (`mcl_core:dirt_with_grass` or a Seasons
+grass block, any param2 because it is a biome palette index), and recorded `air`
+that now holds a thin `mcl_core:snow` layer (param2 zero). The planner overlay
+keeps such snow as a replaceable node, so composition clears it with an ordinary
+`air` write that the builder accepts over the preserved air node; the preserved
+expectation stays and accepts either air or snow when the build runs. Road nodes,
+other snow forms and every other change remain `seam_changed`. Persist/read back that seed
 and the operation's reference before the existing outward durability wait.
 After construction, read back its exact patch and only then mark the seed
 verified. If verification or saving fails, the outward result remains inspectable
@@ -799,7 +807,9 @@ Lua 5.1, with the real growth service in its last tests. Interpretations of the 
 - **Admission goes through `extend`.** The scheduler checks the slot first (`slot_busy`); a
   `busy` error from `extend` keeps the entry queued. At most one admission per tick. Any other
   refusal removes that key (no retry for that crossing). Manual planning and outward jobs are
-  never cancelled.
+  never cancelled. Such a refusal is logged at warning level with road id, revision, code, reason and
+  position (when given), once per road, revision and code; the memory is session-only and bounded
+  (128 roads), so a stopped road is visible in the log without repeating on every approach.
 - **Cylinders.** Inside means horizontal distance at most 48 (or 56 for the outer radius) and
   vertical difference at most 16. A sample outside the outer cylinder, including one more than 16
   nodes above or below, arms.

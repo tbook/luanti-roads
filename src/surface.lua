@@ -139,15 +139,28 @@ end
 -- Name used to compare a world node with a surveyed or planned material.
 function surface.canonical(name) return same_as[name] or name end
 
--- Metadata is rejected even on otherwise recognized natural materials.
+-- Seasons bookkeeping keys: integer epochs the mod stamps on grass, leaves,
+-- flowers, snow, ice, water and air after terrain generation. They do not
+-- protect a node. Any other field (unknown seasons: keys included) or any
+-- inventory still counts as metadata.
+local bookkeeping = {}
+for _, key in ipairs({"seasons:leaf_epoch", "seasons:melt_epoch", "seasons:flower_epoch",
+    "seasons:flower_dormancy_epoch", "seasons:flower_managed"}) do bookkeeping[key] = true end
+surface.bookkeeping_keys = bookkeeping
+
+-- Metadata is rejected even on otherwise recognized natural materials, except
+-- for the Seasons bookkeeping keys above.
 function surface.engine_access(engine)
     return {
         get_node = function(pos) return engine.get_node_or_nil(pos) end,
         has_metadata = function(pos)
             local data = engine.get_meta(pos):to_table()
             if not data then return nil end
-            return (data.fields and next(data.fields) ~= nil) or
-                (data.inventory and next(data.inventory) ~= nil) or false
+            for key in pairs(data.fields or {}) do
+                if not bookkeeping[key] then return true end
+            end
+            -- Any inventory list counts, as before; an empty inventory table does not.
+            return data.inventory ~= nil and next(data.inventory) ~= nil
         end,
         is_protected = function(pos, owner) return engine.is_protected(pos, owner) end,
         get_natural_light = function(pos, time) return engine.get_natural_light(pos, time) end,

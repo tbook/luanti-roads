@@ -411,7 +411,11 @@ function plans.compose(terrain, route, config)
                 return fail('composition_failed','operation intersects preserved connector',{x=p.x,y=y,z=p.z})
             end
             local exact=preserved[p.x..':'..y..':'..p.z]
-            if exact and not (entry.kind=='air' and exact.name=='air'
+            -- Thin snow in recorded clearance is cleared by an ordinary air write;
+            -- the exact expectation stays and tolerates either outcome.
+            local snowed=exact and exact.name=='air' and entry.kind=='replaceable'
+                and entry.material==seam.THIN_SNOW
+            if exact and not (entry.kind=='air' and exact.name=='air' or snowed
                 or entry.kind=='natural' and (entry.material==seam.canonical(exact.name) or seam.matches_node(exact,
                     {name=entry.material,param2=entry.node_param2 or 0},preserved))) then
                 return fail('seam_changed','survey and exact seam node differ',{x=p.x,y=y,z=p.z})
@@ -426,10 +430,10 @@ function plans.compose(terrain, route, config)
                 or kind=='road' and exact and entry.kind=='natural' and entry.material==seam.canonical(exact.name)
                     and (entry.node_param2 or 0)==exact.param2
                 or kind=='fill' and entry.kind=='natural' and entry.material==material
-            if exact and kind and not noop then
+            if exact and kind and not noop and not (snowed and kind=='air') then
                 return fail('composition_failed','required operation intersects preserved seam',{x=p.x,y=y,z=p.z})
             end
-            if kind and not exact and not write(p,y,kind,material,entry) then
+            if kind and (not exact or snowed) and not write(p,y,kind,material,entry) then
                 return fail('write_budget', 'deduplicated write limit exceeded', {x=p.x,y=y,z=p.z}, {limit=cap,observed=#writes+1})
             end
         end

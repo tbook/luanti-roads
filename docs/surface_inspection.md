@@ -15,7 +15,12 @@ VoxeLibre allowlist and allows a snapshot to be compared under another explicit
 classification policy.
 
 The adapter deliberately recognizes only specific VoxeLibre node names. Other
-nodes, including metadata-bearing nodes and planks, are obstacles. Recognized
+nodes, including metadata-bearing nodes and planks, are obstacles. The engine
+adapter's `has_metadata` ignores only the Seasons bookkeeping fields
+(`seasons:leaf_epoch`, `seasons:melt_epoch`, `seasons:flower_epoch`,
+`seasons:flower_dormancy_epoch`, `seasons:flower_managed`) the mod stamps on
+grass, leaves, flowers, snow, ice, water and air. Any other field, unknown
+`seasons:` keys included, and any inventory still count as metadata. Recognized
 VoxeLibre logs, bark, stripped logs and leaves are replaceable within the
 road footprint and required headroom. Their node name and orientation are
 recorded for revalidation. They are treated the same whether naturally generated
