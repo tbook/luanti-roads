@@ -474,7 +474,7 @@ cobble, stair or slab road node, a breadth-first walk over road columns (4-neigh
 at most 1 node) from the exit's outer row to the centreline end, the angle between the
 road's first edge and the gate heading, the angle of the net displacement (start to
 terminal) against the gate heading and against the assigned direction, and a before/after
-comparison of every node in the settlement's published outline (or core) and structures rectangles
+comparison of every node in the settlement's published core and structures rectangles
 (35,000 columns, `y` from centre-12 to centre+40).
 
 Three real settlements (map seeds 2014, 7777, 31337; one run each unless noted; results are
