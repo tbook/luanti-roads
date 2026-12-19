@@ -267,6 +267,15 @@ function commands.growth_summary(s,auto)
         end
         if #attempted>0 then lines[#lines+1]="Attempted: "..table.concat(attempted,"; ").."." end
     end
+    if type(s.waiting)=="table" then
+        local w=s.waiting
+        local ids=type(w.ids)=="table" and table.concat(w.ids,", ") or ""
+        local what=w.kind=="towns" and ("a possible town site ("..ids..") to clear, since it covered part of the surveyed land")
+            or "changing terrain to settle"
+        lines[#lines+1]=string.format("Waiting for %s. Nothing was written and the road stays open; the next automatic attempt is in %d s. /roads_grow extend tries now.",
+            what,tonumber(w.retry_in) or 0)
+        if w.reason then lines[#lines+1]="Last problem: "..tostring(w.reason) end
+    end
     if s.connected then
         local how=s.connected.junction=="t" and " by a T junction" or s.connected.junction=="end" and " end to end" or ""
         lines[#lines+1]=string.format("Connected to %s %s%s (approach %s).",tostring(s.connected.kind),tostring(s.connected.id),how,tostring(s.connected.approach_id))

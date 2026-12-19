@@ -793,4 +793,57 @@ test('real service: restart replays nothing and a stationary player cannot chain
     assert(h.builds == 1 and h.growth.active == nil and h.road(road_id).revision == 2, 'restart replays nothing')
 end)
 
+-- A road released after a temporary condition (#163) carries retry_at.
+test('a waiting road is not started before retry_at, by arming or by standing nearby', function()
+    local w = world()
+    local road = w.add_road(A, {x = 0, z = 0})
+    road.retry_at = 100
+    local s = w.sched()
+    w.at('alice', 200, 0); w.tick(s)
+    w.at('alice', 10, 0); w.tick(s)          -- armed, then inside: would normally queue
+    for _ = 1, 50 do w.tick(s) end
+    assert(#w.calls == 0 and s.queue:size() == 0, 'the wait gates both paths')
+end)
+
+test('a waiting road resumes for a player standing at its end once the wait is over', function()
+    local w = world()
+    local road = w.add_road(A, {x = 0, z = 0})
+    road.retry_at = 100
+    local s = w.sched()
+    w.at('alice', 10, 0)
+    while w.t < 99 do w.tick(s) end
+    assert(#w.calls == 0)
+    while w.t < 104 do w.tick(s) end
+    assert(#w.calls == 1 and w.calls[1] == A, 'started without walking away and without a command: '..#w.calls)
+    for _ = 1, 20 do w.tick(s) end
+    assert(#w.calls == 1, 'planning roads are not offered again')
+end)
+
+test('a waiting road with nobody close stays idle, and a refusal is offered at most every 30 seconds', function()
+    local w = world()
+    local road = w.add_road(A, {x = 0, z = 0})
+    road.retry_at = 10
+    local s = w.sched()
+    w.at('alice', 300, 0)
+    for _ = 1, 60 do w.tick(s) end
+    assert(#w.calls == 0)
+    w.refuse[A] = 'storage_failed'
+    w.at('alice', 5, 0)
+    for _ = 1, 120 do w.tick(s) end
+    assert(#w.calls >= 1 and #w.calls <= 5, 'refusals are spaced out: '..#w.calls)
+end)
+
+test('only waiting roads near a player are examined, at most a bounded number per tick', function()
+    local w = world()
+    for i = 1, 100 do
+        local r = w.add_road('growth:v1:r'..i, {x = 200 + i * 1000, z = 0}); r.retry_at = 0
+    end
+    local near = w.add_road('growth:v1:near', {x = 0, z = 0}); near.retry_at = 0
+    local s = w.sched()
+    w.at('alice', 5, 0)
+    w.tick(s); w.tick(s)
+    assert(#w.calls == 1 and w.calls[1] == 'growth:v1:near', 'a far waiting road never costs the near one its turn')
+    assert(s.last.comparisons <= 64)
+end)
+
 print('ok - '..count..' growth scheduler tests')

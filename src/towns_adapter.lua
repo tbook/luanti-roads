@@ -6,6 +6,7 @@ local adapter = {}
 
 local SUPPORTED_VERSION = 1
 local DEFER_LIMIT = 180
+local MAX_HOLDS = 8 -- candidate ids reported per overlay or guard verdict
 local TOWNS_LIST_MAX = 32 -- towns_api v1 returns at most this many settlements
 local materials=dofile((debug.getinfo(1,'S').source:match('^@(.*)[/\\]') or '.')..'/road_materials.lua')
 -- Facedirs match connectors.lua: +Z=0, +X=1, -Z=2, -X=3.
@@ -292,6 +293,8 @@ function adapter.new(get_api, now)
     -- masked as structures while the seam row (step L) and everything beyond is
     -- left to the Towns exclusions. Nothing is subtracted from an exclusion and
     -- no exit rectangle, core or reservation is ever removed from the mask.
+    -- Second result: ids of candidate (not yet settled) sites among those
+    -- exclusions, from the same Towns snapshot; they are temporary.
     function self:overlay(rect, source, selected_exit_id, approaches)
         local a, e = api(); if not a then return nil, e end
         if not valid_rect({x1 = rect.x1, z1 = rect.z1, x2 = rect.x2, z2 = rect.z2}) then
@@ -299,16 +302,24 @@ function adapter.new(get_api, now)
         end
         local good, aerr = self:available(); if not good then return nil, aerr end
         local list, le = exclusion_items(a, rect); if not list then return nil, le end
-        local rects = {}
+        local rects, holds, seen = {}, {}, {}
         for _, item in ipairs(list) do
             if type(item) ~= "table" or type(item.rects) ~= "table" then
                 return err("towns_unavailable", "malformed Towns exclusion")
             end
             for _, r in ipairs(item.rects) do
                 if not valid_rect(r) then return err("towns_unavailable", "malformed Towns exclusion") end
-                if overlaps(r, rect) then rects[#rects + 1] = {x1 = r.x1, z1 = r.z1, x2 = r.x2, z2 = r.z2} end
+                if overlaps(r, rect) then
+                    rects[#rects + 1] = {x1 = r.x1, z1 = r.z1, x2 = r.x2, z2 = r.z2}
+                    -- A candidate site is temporary; it is reported from this same
+                    -- snapshot so callers can tell what masked the survey area.
+                    if item.kind == "candidate" and not seen[tostring(item.id)] and #holds < MAX_HOLDS then
+                        seen[tostring(item.id)] = true; holds[#holds + 1] = tostring(item.id)
+                    end
+                end
             end
         end
+        table.sort(holds)
         local named = {}
         if approaches ~= nil then
             if type(approaches) ~= "table" or #approaches > 4 then
@@ -342,7 +353,7 @@ function adapter.new(get_api, now)
         for _, s in ipairs(others) do
             if type(s) == "table" and (not source or s.id ~= source.id) then add_exits(s) end
         end
-        return rects
+        return rects, holds
     end
 
     -- Build-time guard. A fresh guard tracks its own deferral limit. Returns
@@ -350,9 +361,14 @@ function adapter.new(get_api, now)
     function self:new_guard()
         local first_defer
         return function(plan)
-            local function defer()
+            local function defer(hold)
                 first_defer = first_defer or clock()
                 if clock() - first_defer >= DEFER_LIMIT then
+                    if hold and #hold > 0 then
+                        return "fail", {code = "towns_busy", hold = hold,
+                            reason = "possible town site " .. table.concat(hold, ", ") .. " was still being evaluated after "
+                                .. DEFER_LIMIT .. " seconds"}
+                    end
                     return "fail", {code = "towns_busy", reason = "Towns kept writing terrain for " .. DEFER_LIMIT .. " seconds"}
                 end
                 return "defer"
@@ -367,13 +383,20 @@ function adapter.new(get_api, now)
             if not x1 then first_defer = nil; return "ok" end
             local list, le = exclusion_items(a, {x1 = x1, z1 = z1, x2 = x2, z2 = z2})
             if not list then return "fail", le end
-            local holds, blocks = false, {}
+            local holds, blocks = {}, {}
             for _, item in ipairs(list) do
                 if type(item) ~= "table" or type(item.rects) ~= "table" then
                     return "fail", {code = "towns_unavailable", reason = "malformed Towns exclusion"}
                 end
                 if item.kind == "candidate" then
-                    for _, r in ipairs(item.rects) do if valid_rect(r) and overlaps(r, {x1 = x1, z1 = z1, x2 = x2, z2 = z2}) then holds = true end end
+                    for _, r in ipairs(item.rects) do
+                        if valid_rect(r) and overlaps(r, {x1 = x1, z1 = z1, x2 = x2, z2 = z2}) then
+                            local id = tostring(item.id)
+                            local known = false
+                            for _, h in ipairs(holds) do known = known or h == id end
+                            if not known and #holds < MAX_HOLDS then holds[#holds + 1] = id end
+                        end
+                    end
                 else
                     for _, r in ipairs(item.rects) do
                         if valid_rect(r) then
@@ -392,7 +415,7 @@ function adapter.new(get_api, now)
                         position = {x = p.x, y = p.y, z = p.z}}
                 end
             end
-            if holds then return defer() end
+            if #holds > 0 then table.sort(holds); return defer(holds) end
             first_defer = nil
             return "ok"
         end

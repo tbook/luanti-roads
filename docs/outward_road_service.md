@@ -610,3 +610,9 @@ the text above:
 - `init.lua` exposes the service as the global `roads.outward`.
 - Not verified here: real Luanti behaviour (mod storage commit timing,
   `get_keys`, emerge). Trials belong to #35.
+- #163: `adapter:overlay` returns a second result, the ids of candidate exclusions
+  that overlap the survey rectangle, and a `towns_busy` guard timeout caused by a
+  candidate carries `hold`. When every attempt fails and a candidate masked a survey
+  area, the failed operation (still zero writes, no reservation) has `error.hold` and
+  a reason that names the site. Automatic outward starts and village departures
+  treat that as temporary: they give the attempt back and try again later.

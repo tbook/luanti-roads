@@ -354,6 +354,11 @@ test('presentation is bounded: the latest four attempts, capped lists and the ex
         active = true, stage = 'surveying', pending = {segment_id = 'seg-live', state = 'planning', writes = 'none'}})
     assert(active:find('Current cycle: stage surveying, segment seg-live.', 1, true), active)
     assert(active:find('4 attempts (used 3 chunks, 900 expansions).', 1, true), active)
+    local waiting = commands.growth_summary({road_id = 'growth:v1:op', state = 'open', revision = 1,
+        endpoint = {x = 0, y = 0, z = 0}, local_heading = 0, preferred = {x = 1, z = 0}, segments = 1, source = {},
+        attempts = {}, budgets = {}, waiting = {kind = 'towns', ids = {'cand-3', 'cand-8'}, retry_in = 42, reason = 'no route'}})
+    assert(waiting:find('Waiting for a possible town site (cand-3, cand-8) to clear', 1, true)
+        and waiting:find('next automatic attempt is in 42 s', 1, true) and not waiting:find('Blocked', 1, true), waiting)
     assert(commands.growth_summary(nil) == 'No growth road is recorded for this identifier.')
 end)
 

@@ -171,6 +171,36 @@ test('build guard defers on a writer or candidate, fails on a settlement, and ti
     local w = a:writer(); assert(w and w.phase == 'query_failed') -- a query error counts as busy
 end)
 
+test('overlay names candidate sites from the same snapshot and never settlements', function()
+    local fake, a, s = ready()
+    fake.items = {{id='c2', kind='candidate', state='contacted', rects={{x1=30, z1=30, x2=40, z2=40}}, y_min=-31000, y_max=31000},
+        {id='c1', kind='candidate', state='inspecting', rects={{x1=35, z1=35, x2=45, z2=45}, {x1=0, z1=0, x2=3, z2=3}}, y_min=-31000, y_max=31000},
+        {id='away', kind='candidate', state='contacted', rects={{x1=500, z1=500, x2=510, z2=510}}, y_min=-31000, y_max=31000},
+        {id='s', kind='settlement', state='building', rects={{x1=10, z1=10, x2=12, z2=12}}, y_min=0, y_max=9},
+        {id='odd', rects={{x1=20, z1=20, x2=21, z2=21}}}}
+    local rects, holds = a:overlay({x1=-20, z1=-20, x2=100, z2=100}, s, 'nope')
+    assert(rects and #holds == 2 and holds[1] == 'c1' and holds[2] == 'c2', table.concat(holds or {}, ','))
+    fake.items = {fake.items[4]}
+    rects, holds = assert(a:overlay({x1=-20, z1=-20, x2=100, z2=100}, s, 'nope'))
+    assert(#holds == 0 and #rects >= 1, 'a settlement masks but is never temporary')
+end)
+
+test('a guard that times out on a candidate names it, one that times out on a writer does not', function()
+    local fake, a = ready()
+    fake.items = {{id='c', kind='candidate', state='inspecting', rects={{x1=0, z1=0, x2=9, z2=9}}, y_min=-31000, y_max=31000}}
+    local guard = a:new_guard()
+    fake.now = 0; assert(guard(plan_at(5, 1, 5)) == 'defer')
+    fake.now = 180
+    local v, e = guard(plan_at(5, 1, 5))
+    assert(v == 'fail' and e.code == 'towns_busy' and e.hold[1] == 'c', 'candidate timeout')
+    fake.items = {}
+    local g2 = a:new_guard()
+    fake.writer_state = {kind='manual', phase='search', since=0}
+    fake.now = 0; assert(g2(plan_at(5, 1, 5)) == 'defer')
+    fake.now = 180; v, e = g2(plan_at(5, 1, 5))
+    assert(v == 'fail' and e.code == 'towns_busy' and e.hold == nil)
+end)
+
 test('nearby keeps Towns order, drops incomplete or malformed records and returns copies', function()
     local fake, a, s = ready()
     local near = towns.settlement('auto:1:0', {}); near.center = {x = 40, y = 1, z = 0}

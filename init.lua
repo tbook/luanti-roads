@@ -214,7 +214,8 @@ do
             for _,id in ipairs(growth_db:road_ids()) do
                 local road=growth_db:road(id)
                 if road then
-                    list[#list+1]={road_id=id,revision=road.revision,endpoint=road.endpoint,state=road.state,activation=road.activation}
+                    list[#list+1]={road_id=id,revision=road.revision,endpoint=road.endpoint,state=road.state,activation=road.activation,
+                        retry_at=growth_service:wait_until(id,road.revision)}
                 end
             end
             return list

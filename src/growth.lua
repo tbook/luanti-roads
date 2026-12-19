@@ -29,6 +29,13 @@ local MAX_CLAIMS_PER_CYCLE = 8
 local MAX_APPROACHES = 4
 local MAX_ATTACHMENT_NODES = 1024 -- exact attachment nodes saved for inspection
 local WRITER_WAIT = 180
+-- Temporary conditions (a possible town site, terrain that keeps changing) leave a
+-- road open and quiet for a while instead of stopping it. Session memory only.
+local WAIT_BACKOFF = {30, 60, 120, 240, 300} -- seconds between automatic attempts
+local WAIT_LOG_INTERVAL = 600
+local MAX_WAITS = 128
+local MAX_HOLDS = 8
+local MAX_REPLANS = 2             -- fresh cycles after terrain changed before a build
 local OWNER = "roads:growth"
 -- Errors that prove a builder made no writes. A generic build_failed from the
 -- builder callback is deliberately absent: it can follow the first write.
@@ -78,6 +85,7 @@ function growth.new(ops)
     local store, jobs, raster, seam, access = ops.store, ops.jobs, ops.raster, ops.seam, ops.access
     local policy = ops.policy
     local self = {active = nil}
+    local waits, wait_count = {}, 0
 
     local function log(level, message)
         if ops.log then pcall(ops.log, level, "[roads] " .. message) end
@@ -668,7 +676,13 @@ function growth.new(ops)
             timings = copy(act.timings)
             timings[act.stage] = (timings[act.stage] or 0) + math.max(0, ops.now() - act.stage_at)
         end
-        return {road_id = road_id, origin_op_id = road.origin_op_id, source = copy(road.source), state = road.state,
+        local w = waits[road_id]
+        local waiting
+        if w and w.revision == road.revision and road.state == "open" and w.retry_at then
+            waiting = {kind = w.kind, ids = copy(w.ids), reason = w.reason, attempts = w.count,
+                retry_in = math.max(0, math.ceil(w.retry_at - ops.now() - 1e-6))}
+        end
+        return {road_id = road_id, origin_op_id = road.origin_op_id, source = copy(road.source), state = road.state, waiting = waiting,
             revision = road.revision, endpoint = copy(road.endpoint), local_heading = road.local_heading,
             preferred = copy(road.preferred), last_segment_id = road.last_segment_id, activation = road.activation,
             segments = #road.segments, pending = copy(road.pending), stop = copy(road.stop),
@@ -759,7 +773,7 @@ function growth.new(ops)
     end
 
     -- Known zero writes: release this segment's intent, reservation and claims.
-    local function release_zero(act, err, outcome)
+    local function release_zero(act, err, outcome, reopen)
         local sid = act.segment_id
         local persisted = store:settle(function(d)
             local road = d.roads[act.road_id]
@@ -767,7 +781,15 @@ function growth.new(ops)
             d.segs[sid] = nil
             for i, id in ipairs(road.segments) do if id == sid then table.remove(road.segments, i); break end end
             for cid, claim in pairs(d.claims) do if claim.segment_id == sid then d.claims[cid] = nil end end
-            road.pending = nil; road.state = "stopped"; road.stop = stop_fields(err)
+            road.pending = nil
+            if reopen then
+                -- Nothing was written and the same endpoint may grow again.
+                road.state = "open"; road.stop = nil; road.activation = "needs_departure"
+                local last = road.attempts and road.attempts[#road.attempts]
+                if last and last.outcome == outcome then table.remove(road.attempts) end
+            else
+                road.state = "stopped"; road.stop = stop_fields(err)
+            end
             push_attempt(road, act, outcome or "blocked", err)
         end)
         if persisted == true then
@@ -795,8 +817,7 @@ function growth.new(ops)
         end)
     end
 
-    local function finish_zero(act, err, outcome)
-        if self.active ~= act then return end
+    local function attach_attempted(act, err)
         if err.attempted == nil and #act.log > 0 then
             err.attempted = {}
             for _, e in ipairs(act.log) do
@@ -804,9 +825,95 @@ function growth.new(ops)
                     mode = e.mode, outcome = e.outcome}
             end
         end
+    end
+    local function finish_zero(act, err, outcome)
+        if self.active ~= act then return end
+        attach_attempted(act, err)
         end_cycle(act)
         release_zero(act, err, outcome)
+        if waits[act.road_id] then waits[act.road_id] = nil; wait_count = wait_count - 1 end
         notify(act.road_id)
+    end
+
+    ------------------------------------------------------------ waiting
+    local function wait_entry(road_id, revision)
+        local w = waits[road_id]
+        if w and w.revision == revision then return w end
+        if not w then
+            if wait_count >= MAX_WAITS then waits, wait_count = {}, 0 end
+            wait_count = wait_count + 1
+        end
+        w = {revision = revision, replans = 0, count = 0}
+        waits[road_id] = w
+        return w
+    end
+
+    -- Candidate site ids that masked this cycle's survey areas, recorded from the
+    -- exclusion snapshot taken when each area was masked.
+    local function note_holds(act, holds)
+        act.holds = act.holds or {}
+        for _, id in ipairs(type(holds) == "table" and holds or {}) do
+            local known = false
+            for _, h in ipairs(act.holds) do known = known or h == id end
+            if not known and #act.holds < MAX_HOLDS then act.holds[#act.holds + 1] = tostring(id) end
+        end
+    end
+
+    -- Known zero writes, but the failure is temporary: leave the road open at the
+    -- same revision and space out the next automatic attempt.
+    local function finish_waiting(act, err, kind, ids)
+        if self.active ~= act then return end
+        attach_attempted(act, err)
+        end_cycle(act)
+        local w = wait_entry(act.road_id, act.from_revision)
+        local now = ops.now()
+        w.kind, w.ids, w.reason, w.count = kind, copy(ids or {}), err.reason, w.count + 1
+        w.retry_at = now + WAIT_BACKOFF[math.min(w.count, #WAIT_BACKOFF)]
+        local signature = kind .. ":" .. table.concat(w.ids, ",")
+        if w.logged ~= signature or now - (w.logged_at or 0) >= WAIT_LOG_INTERVAL then
+            w.logged, w.logged_at = signature, now
+            log("action", "road " .. act.road_id .. " is waiting "
+                .. (kind == "towns" and ("for possible town site " .. table.concat(w.ids, ", ") .. " to clear")
+                    or "for changing terrain to settle") .. "; nothing was written, next automatic attempt in "
+                .. (w.retry_at - now) .. " s (" .. tostring(err.code) .. ")")
+        end
+        release_zero(act, err, kind == "towns" and "waiting_towns" or "terrain_changed", true)
+        notify(act.road_id)
+    end
+
+    -- Terrain that differs from the survey, with nothing written: survey and plan
+    -- again as a new cycle, a bounded number of times per endpoint revision.
+    local function replan(act, err)
+        if self.active ~= act then return end
+        local w = wait_entry(act.road_id, act.from_revision)
+        if w.replans >= MAX_REPLANS then return finish_waiting(act, err, "terrain", nil) end
+        w.replans = w.replans + 1
+        attach_attempted(act, err)
+        end_cycle(act)
+        release_zero(act, err, "replanned", true)
+        log("action", "road " .. act.road_id .. " terrain changed after the survey (" .. tostring(err.reason)
+            .. "); planning again (" .. w.replans .. " of " .. MAX_REPLANS .. ")")
+        notify(act.road_id)
+        local road_id, actor, claims = act.road_id, act.actor, copy(act.base_claims)
+        pcall(ops.after, 0, function()
+            local id, err = self:extend(road_id, actor, {claims = claims})
+            if id then return end
+            if type(err) == "table" and err.code == "busy" then
+                -- Another job holds the slot: try again later.
+                local w = wait_entry(road_id, act.from_revision)
+                w.retry_at = w.retry_at or ops.now() + WAIT_BACKOFF[1]
+            else
+                log("warning", "road " .. road_id .. " could not plan again after the terrain changed: "
+                    .. tostring(err and err.code) .. ": " .. tostring(err and err.reason))
+            end
+        end)
+    end
+
+    -- Seconds-clock time before which automatic growth must not start this road.
+    function self:wait_until(road_id, revision)
+        local w = waits[road_id]
+        if w and w.revision == revision then return w.retry_at end
+        return nil
     end
     local function finish_uncertain(act, err, writes)
         if self.active ~= act then return end
@@ -970,6 +1077,7 @@ function growth.new(ops)
             return finish_uncertain(act, error_result("storage_failed", "the new endpoint could not be saved: "
                 .. tostring(update_err.reason)), "all")
         end
+        if waits[act.road_id] then waits[act.road_id] = nil; wait_count = wait_count - 1 end
         end_cycle(act)
         notify(act.road_id)
     end
@@ -979,6 +1087,10 @@ function growth.new(ops)
         act.builder = nil
         if not err then return publish(act, metrics) end
         if err.code == "partial_build" then return finish_uncertain(act, err, "some") end
+        if err.code == "towns_busy" and type(err.hold) == "table" and #err.hold > 0 then
+            return finish_waiting(act, err, "towns", err.hold)
+        end
+        if err.code == "stale_plan" and err.cause == "terrain_changed" then return replan(act, err) end
         if ZERO_WRITE[err.code] then return finish_zero(act, err) end
         return finish_uncertain(act, err, "unknown")
     end
@@ -1110,6 +1222,7 @@ function growth.new(ops)
             for _, w in ipairs(plan.writes) do if w.kind ~= "deck" then writes[#writes + 1] = w end end
             derived, derr = seam.derive(raster, {version = 5, centerline = copy(far.centerline), headings = copy(far.headings),
                 expectations = plan.expectations, writes = writes}, edge.columns, snapshot, ops.classify)
+            if not derived and derr.cause == "terrain_changed" then return replan(act, derr) end
             if not derived then return candidate_failed(derr) end
             if act.bridge then
                 act.bridge.used_expansions = act.bridge.used_expansions + act.attempt_expansions
@@ -1135,6 +1248,7 @@ function growth.new(ops)
             end
         else
             derived, derr = seam.derive(raster, plan, list, snapshot, ops.classify)
+            if not derived and derr.cause == "terrain_changed" then return replan(act, derr) end
             if not derived then return attempt_failed(act, derr) end
         end
         record_attempt(act, "composed", nil)
@@ -1276,9 +1390,10 @@ function growth.new(ops)
                 local b = terrain.bounds
                 -- Only the selected destination's exact exit rows are named; every
                 -- exclusion stays masked.
-                local rects, why = ops.towns:overlay({x1 = b.min_x, z1 = b.min_z, x2 = b.max_x, z2 = b.max_z}, nil, nil,
+                local rects, second = ops.towns:overlay({x1 = b.min_x, z1 = b.min_z, x2 = b.max_x, z2 = b.max_z}, nil, nil,
                     act.attachment and act.attachment.approaches or nil)
-                if not rects then return attempt_failed(act, why) end
+                if not rects then return attempt_failed(act, second) end
+                note_holds(act, second)
                 wrapped = ops.wrap_terrain(terrain, rects)
             end
             wrapped = mask_terrain(wrapped, act.mask)
@@ -1595,6 +1710,13 @@ function growth.new(ops)
     -- failed or exhausted bridge phase continues with the dock.
     next_bridge = function(act)
         if not act.bridge then
+            -- Every ordinary attempt failed. When a possible town site masked part
+            -- of the surveyed land, that may be why: neither a bridge nor a terminal
+            -- dock is built around it. Wait for the site to clear instead.
+            if act.holds and #act.holds > 0 then
+                return finish_waiting(act, act.last_error or error_result("bounded_no_route", "no directional target produced a road"),
+                    "towns", act.holds)
+            end
             act.bridge = {ran = false, routes = {}, used_expansions = 0, remaining_expansions = BRIDGE_EXPANSIONS}
             if not ops.bridge_candidates or not ops.bridge_geometry or not act.dock_terrain
                 or act.agg.expansions >= MAX_EXPANSIONS then
@@ -1808,7 +1930,7 @@ function growth.new(ops)
         stopped = "this road is stopped; use retry after reviewing the reason",
     }
 
-    function self:extend(road_id, actor, options)
+    local function extend_unchecked(road_id, actor, options)
         local ok, why = disabled(); if not ok then return nil, why end
         local road = store:road(road_id)
         if not road then return nil, error_result("unknown_road", "no growth road " .. tostring(road_id)) end
@@ -1883,6 +2005,17 @@ function growth.new(ops)
             return nil, after and after.stop or error_result("survey_failed", "the cycle could not be scheduled")
         end
         return act.segment_id
+    end
+
+    -- A refusal other than a busy slot ends the wait: automatic growth then follows the
+    -- ordinary leave-and-return rule and the refusal is reported once, instead of the
+    -- same refused retry repeating for a player standing nearby.
+    function self:extend(road_id, actor, options)
+        local id, err = extend_unchecked(road_id, actor, options)
+        if not id and type(err) == "table" and err.code ~= "busy" and waits[road_id] then
+            waits[road_id] = nil; wait_count = wait_count - 1
+        end
+        return id, err
     end
 
     ------------------------------------------------------------ cancel/retry/retire
