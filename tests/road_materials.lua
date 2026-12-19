@@ -190,4 +190,100 @@ do
     assert(materials.is_road_full(materials.skin_node(-17,0,-42,'full',0)))
 end
 
+-- Biome families: VoxeLibre names map by pattern; unknown or missing is cobble.
+do
+    local want={Desert='smooth_red_sandstone', Desert_ocean='smooth_red_sandstone', Mesa='smooth_red_sandstone',
+        MesaPlateauFM_grasstop='smooth_red_sandstone', MesaBryce='smooth_red_sandstone',
+        Taiga='stone_brick', ColdTaiga='stone_brick', MegaSpruceTaiga='stone_brick', IcePlains='stone_brick',
+        IcePlainsSpikes='stone_brick', Swampland='mud_brick', MangroveSwamp='mud_brick',
+        Jungle='mossy_cobble', BambooJungleEdgeM='mossy_cobble',
+        ColdTaiga_beach='stone_brick', Taiga_beach='stone_brick', Jungle_shore='mossy_cobble',
+        MangroveSwamp_shore='mud_brick', Plains_beach='cobble', Plains='cobble', Forest='cobble', Savanna='cobble', ExtremeHills='cobble', MushroomIsland='cobble'}
+    for name,id in pairs(want) do assert(materials.family_for_biome(name).id==id, name) end
+    assert(materials.family_for_biome(nil)==materials.default and materials.family_for_biome(7)==materials.default)
+end
+
+-- Blend: t=0 is all a, t=1 all b, in between roughly proportional, deterministic,
+-- and not the same pattern as wear.
+do
+    local a,b=materials.family('cobble'),materials.family('mud_brick')
+    local n,hits=0,{[0.25]=0,[0.5]=0,[0.75]=0}
+    for x=0,79 do for z=0,79 do
+        n=n+1
+        assert(materials.blend(a,b,0,x,z)==a and materials.blend(a,b,1,x,z)==b)
+        assert(materials.blend(a,b,-1,x,z)==a and materials.blend(a,b,2,x,z)==b)
+        for t in pairs(hits) do
+            local r=materials.blend(a,b,t,x,z)
+            assert(r==materials.blend(a,b,t,x,z) and (r==a or r==b))
+            if r==b then hits[t]=hits[t]+1 end
+        end
+    end end
+    for t,h in pairs(hits) do assert(math.abs(h/n-t)<0.03, 'blend share '..t..' got '..h/n) end
+    local same=0
+    for x=0,79 do for z=0,79 do
+        if (materials.blend(a,b,0.15,x,z)==b)==(materials.wear_family(x,z)~=nil) then same=same+1 end
+    end end
+    -- Independent events at 0.15 each agree on about 0.85^2+0.15^2=0.745 of columns.
+    assert(math.abs(same/n-0.745)<0.04, 'blend correlated with wear: '..same/n)
+end
+
+-- Skinning with an injected biome lookup: border at x=30 (desert west, jungle east).
+do
+    local calls=0
+    local function biome_at(x,y,z) calls=calls+1; return x<30 and 'Desert' or 'Jungle' end
+    local layout={}
+    for x=0,59 do for z=0,2 do layout[#layout+1]={x=x,y=5,z=z,name=(x+z)%7==0 and 'mcl_stairs:slab_cobble' or 'mcl_core:cobble',param2=0} end end
+    local out=assert(materials.skin(layout,biome_at))
+    assert(#out==#layout and calls<=3*11*2, 'lookups bounded per cell, got '..calls)
+    local again=assert(materials.skin(layout,biome_at))
+    for i,q in ipairs(out) do assert(again[i].name==q.name and q.x==layout[i].x) end
+    local function fam(q) return materials.family_of(q.name).id end
+    local desert,jungle,mixed=0,0,0
+    for _,q in ipairs(out) do
+        if q.x<=21 then assert(fam(q)=='smooth_red_sandstone'); desert=desert+1
+        elseif q.x>=38 then
+            -- Jungle is mossy cobble; a full block here is never worn to a third family.
+            assert(fam(q)=='mossy_cobble'); jungle=jungle+1
+        elseif fam(q)~=(q.x<30 and 'smooth_red_sandstone' or 'mossy_cobble') then mixed=mixed+1 end
+        -- Slabs follow the family chosen for their column.
+        if materials.kind_of(q.name)=='slab' then assert(q.name==materials.family(fam(q)).slab) end
+    end
+    assert(desert>0 and jungle>0 and mixed>0, 'border should mix both families')
+    -- Order independence: a different route prefix/order gives the same family per column,
+    -- even when the biome answer depends on y (so the first asker's y must not matter).
+    do
+        local function ybiome(x,y,z) return (x<30 and 'Desert' or 'Jungle') end
+        local function yvary(x,y,z) return (x+ (y>=5 and 0 or 0) <30) and 'Desert' or 'Jungle' end
+        local function tall(x,y,z) return y>=8 and 'Plains' or 'Swampland' end
+        local cols={}
+        for x=0,29 do cols[#cols+1]={x=x,y=(x%2==0) and 3 or 5,z=0,name='mcl_core:cobble',param2=0} end
+        local rev={}
+        for i=#cols,1,-1 do rev[#rev+1]=cols[i] end
+        local sub={}
+        for i=12,#cols do sub[#sub+1]=cols[i] end
+        local full=assert(materials.skin(cols,tall))
+        local back=assert(materials.skin(rev,tall))
+        local part=assert(materials.skin(sub,tall))
+        local byx={}
+        for _,q in ipairs(full) do byx[q.x]=q.name end
+        for _,q in ipairs(back) do assert(byx[q.x]==q.name,'reverse order differs at '..q.x) end
+        for _,q in ipairs(part) do assert(byx[q.x]==q.name,'prefix differs at '..q.x) end
+        -- Same cell, different y band: sampled at the band's middle, not the asker's y.
+        local seen={}
+        materials.skin({{x=0,y=8,z=0,name='mcl_core:cobble',param2=0},{x=1,y=15,z=0,name='mcl_core:cobble',param2=0}},
+            function(x,y,z) seen[y]=true; return 'Plains' end)
+        assert(seen[12] and not seen[8] and not seen[15])
+    end
+    -- No biome source: unchanged cobble behaviour, including wear.
+    local plain=assert(materials.skin(layout))
+    local ref=assert(materials.skin(layout,function() return 'Plains' end))
+    for i,q in ipairs(plain) do assert(q.name==ref[i].name) end
+    -- A lookup that errors or answers nil falls back to cobble.
+    local bad=assert(materials.skin(layout,function() error('no biome') end))
+    for i,q in ipairs(plain) do assert(q.name==bad[i].name) end
+    -- Wear only replaces cobble: a mud-brick road never wears.
+    local mud=assert(materials.skin(layout,function() return 'Swampland' end))
+    for _,q in ipairs(mud) do assert(materials.family_of(q.name).id=='mud_brick') end
+end
+
 print('ok - road materials')

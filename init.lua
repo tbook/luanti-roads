@@ -64,6 +64,11 @@ local function world_config()
     }
 end
 
+-- Biome name at a position, or nil when the engine has no answer.
+local function biome_at(x,y,z)
+    local data=core.get_biome_data and core.get_biome_data({x=x,y=y,z=z})
+    return data and core.get_biome_name(data.biome) or nil
+end
 local function round(n) return math.floor(n+0.5) end
 local function now() return core.get_us_time()/1000000 end
 local access=surface.engine_access(core)
@@ -94,6 +99,7 @@ local ops={now=now,after=function(delay,fn) core.after(delay,fn) end,
         local options={}
         for k,v in pairs(config) do options[k]=v end
         options.dock_geometry=dock_geometry; options.dock_classify=surface.classify
+        options.biome_at=biome_at
         options.bridge_geometry=bridge_geometry; options.bridge_classify=surface.classify
         return plans.compose(terrain,route,options)
     end,
