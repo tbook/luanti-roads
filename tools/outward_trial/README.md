@@ -21,7 +21,7 @@ Then the helper reports, per built road, the real operation record, whether ever
 column carries a road node, a breadth-first walk over road columns from the exit to the road's
 end, the first-edge and net bearing against the gate heading and the assigned direction, every
 failed operation with its per-target reasons, the Towns exclusion at each exit's seam column,
-and a node-by-node before/after comparison of the town's core and structures rectangles.
+and a node-by-node before/after comparison of the town's outline (core when none is published) and structures rectangles.
 Results go to `<world>/outward-trial.json`; the world and `engine.log` are kept at the printed
 path. A run takes about 5 to 8 minutes. UDP port 30126 (`--port`) is used. `--map-seed 2014`,
 `7777` and `31337` each produce a medieval settlement within the first few cells.

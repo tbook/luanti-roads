@@ -856,6 +856,44 @@ test('the planner, composer and builder enforce the arrival heading and keep goa
     assert(not made_build and build_err.code == 'build_failed')
 end)
 
+------------------------------------------------------------ recessed town outline (#109)
+-- Constructed (not recorded) town: its core is a bounding box that covers open ground in front of
+-- a west-facing exit at (120, -1..0), so the landing window (x 115..120) lies inside the core but
+-- outside the published outline, which leaves the recess out. Without an outline the core alone
+-- must refuse the arrival, citing the footprint.
+local RECESS_CORE = {x1 = 100, z1 = -30, x2 = 180, z2 = 30}
+local RECESS_OUTLINE = {{x1 = 121, z1 = -30, x2 = 180, z2 = 30}, {x1 = 100, z1 = -30, x2 = 120, z2 = -20},
+    {x1 = 100, z1 = 20, x2 = 120, z2 = 30}}
+local function recessed_town(w, outline, no_exclusion)
+    local e = fx.exit(fx.DIRS.west, 'flat', 2, 120, 0, -1)
+    local s = fx.settlement('auto:7:3', {e}, RECESS_CORE)
+    s.outline = outline
+    w.publish(s, no_exclusion)
+    return s, e
+end
+
+test('a growth road arrives at a recessed exit when the outline is published and is refused by the core alone', function()
+    local w = fx.setup()
+    local h = w.h
+    local road_id = w.adopt()
+    local s, e = recessed_town(w, RECESS_OUTLINE)
+    assert(h.run_cycle(road_id))
+    local attempt, road = last_attempt(h, road_id)
+    assert(road.state == 'connected', tostring(attempt.targets[1] and attempt.targets[1].reason))
+    assert(road.connected.kind == 'town' and road.connected.id == s.id and road.connected.approach_id == e.id)
+    assert(claim_of(h, s, e).road_id == road_id)
+    local core_only = fx.setup()
+    local h2 = core_only.h
+    local road2 = core_only.adopt()
+    -- No Towns exclusion here: a core exclusion would mask the seam row first, so only the footprint can refuse.
+    recessed_town(core_only, nil, true)
+    assert(h2.run_cycle(road2))
+    local attempt2, road2_state = last_attempt(h2, road2)
+    assert(road2_state.state ~= 'connected' and road2_state.connected == nil)
+    assert(attempt2.targets[1].reason and attempt2.targets[1].reason:find('footprint', 1, true),
+        tostring(attempt2.targets[1].outcome)..' '..tostring(attempt2.targets[1].reason))
+end)
+
 ------------------------------------------------------------ real producer data
 -- Verbatim towns_api v1 settlements recorded from the Towns mod (tests/towns_real_settlements.lua).
 -- Each exit that can face a road ending at x = 48 heading +x is moved next to that road (heights

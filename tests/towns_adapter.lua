@@ -233,4 +233,50 @@ test('completion head requires the additive API and validates its value', functi
     end
 end)
 
+local function rect_is(r, x1, z1, x2, z2)
+    local n = 0; for _ in pairs(r) do n = n + 1 end
+    return n == 4 and r.x1 == x1 and r.z1 == z1 and r.x2 == x2 and r.z2 == z2
+end
+
+test('a published outline replaces the core in the exit footprint and structures are still added', function()
+    local fake, a, s = ready()
+    local plain = assert(a:exit(s, s.exits[1].id)).footprint
+    assert(#plain == 2 and rect_is(plain[1], -50, -50, -12, 50) and rect_is(plain[2], -55, -5, -50, 5))
+    fake.records[s.id].outline = {{x1 = -50, z1 = -50, x2 = -12, z2 = -20, note = 'extra'}, {x1 = -50, z1 = 20, x2 = -12, z2 = 50}}
+    local published = assert(a:settlement(s.id))
+    local desc = assert(a:exit(published, s.exits[1].id))
+    assert(#desc.footprint == 3, #desc.footprint)
+    assert(rect_is(desc.footprint[1], -50, -50, -12, -20) and rect_is(desc.footprint[2], -50, 20, -12, 50))
+    assert(rect_is(desc.footprint[3], -55, -5, -50, 5))
+    -- An outline that is absent gives exactly the same footprint as before.
+    fake.records[s.id].outline = nil
+    local same = assert(a:exit(assert(a:settlement(s.id)), s.exits[1].id))
+    assert(#same.footprint == 2 and rect_is(same.footprint[1], -50, -50, -12, 50) and rect_is(same.footprint[2], -55, -5, -50, 5))
+end)
+
+test('a malformed outline makes the settlement ineligible and scan drops it, never falling back to the core', function()
+    local _, a, s = ready()
+    local function rects(n, r) local list = {}; for i = 1, n do list[i] = r end return list end
+    local good = {x1 = 0, z1 = 0, x2 = 1, z2 = 1}
+    local bad = {
+        'outline', {}, {x1 = 1}, {{x1 = 5, z1 = 0, x2 = 1, z2 = 2}}, {{x1 = 0, z1 = 0, x2 = 1.5, z2 = 2}},
+        {{x1 = 0, z1 = 0, x2 = 1, z2 = 2}, 'rect'}, {foo = good}, rects(129, good),
+    }
+    for i, outline in ipairs(bad) do
+        local fake, a2, s2 = ready()
+        fake.records[s2.id].outline = outline
+        local r, e = a2:settlement(s2.id)
+        assert(not r and e.code == 'ineligible_settlement' and e.status == 'invalid', i)
+        local other = {id = 'bad:'..i, state = 'complete', center = s2.center, reservation = s2.reservation,
+            core = s2.core, structures = s2.structures, exits = s2.exits, outline = outline}
+        local survivor = towns.settlement('auto:9:9', {towns.exit()})
+        fake.others = {other, survivor}
+        local list = assert(a2:scan({x = 0, z = 0}, 500))
+        assert(#list == 1 and list[1].id == 'auto:9:9', i)
+    end
+    local fake, a3, s3 = ready()
+    fake.records[s3.id].outline = rects(128, good)
+    assert(a3:settlement(s3.id))
+end)
+
 print('ok - '..count..' towns adapter tests')

@@ -8,6 +8,7 @@ local SUPPORTED_VERSION = 1
 local DEFER_LIMIT = 180
 local MAX_HOLDS = 8 -- candidate ids reported per overlay or guard verdict
 local TOWNS_LIST_MAX = 32 -- towns_api v1 returns at most this many settlements
+local OUTLINE_MAX = 128 -- rects in a published settlement outline
 local materials=dofile((debug.getinfo(1,'S').source:match('^@(.*)[/\\]') or '.')..'/road_materials.lua')
 -- Facedirs match connectors.lua: +Z=0, +X=1, -Z=2, -X=3.
 local facedirs = {["0:1"]=0, ["1:0"]=1, ["0:-1"]=2, ["-1:0"]=3}
@@ -107,6 +108,11 @@ local function well_formed(s)
         and position(r.min) and position(r.max) and type(s.core) == "table"
         and valid_rect(s.core) and type(s.structures) == "table" and type(s.exits) == "table"
     for _, rect in ipairs(ok_shape and s.structures or {}) do ok_shape = ok_shape and valid_rect(rect) end
+    -- outline is optional (older records lack it); when present it must be a usable list.
+    if ok_shape and s.outline ~= nil then
+        ok_shape = type(s.outline) == "table" and #s.outline >= 1 and #s.outline <= OUTLINE_MAX
+        for _, rect in ipairs(ok_shape and s.outline or {}) do ok_shape = ok_shape and valid_rect(rect) end
+    end
     return ok_shape and true or false
 end
 
@@ -255,9 +261,11 @@ function adapter.new(get_api, now)
             profile[i] = {y = p.y, name = p.name, param2 = p.param2}
         end
         local r = settlement.reservation
-        -- The source settlement's footprint: the built core plus its outskirts
+        -- The source settlement's footprint: the town outline (or the core
+        -- bounding box when Towns publishes no outline) plus its outskirts
         -- structures. The rest of the reservation is an unbuilt belt roads may use.
-        local footprint = {{x1 = settlement.core.x1, z1 = settlement.core.z1, x2 = settlement.core.x2, z2 = settlement.core.z2}}
+        local footprint = {}
+        for _, o in ipairs(settlement.outline or {settlement.core}) do footprint[#footprint + 1] = {x1 = o.x1, z1 = o.z1, x2 = o.x2, z2 = o.z2} end
         for _, s in ipairs(settlement.structures) do footprint[#footprint + 1] = {x1 = s.x1, z1 = s.z1, x2 = s.x2, z2 = s.z2} end
         return {api_version = SUPPORTED_VERSION, settlement_id = settlement.id, exit_id = found.id,
             source = found.source, direction = {x = d.x, z = d.z},

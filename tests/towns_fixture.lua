@@ -74,7 +74,8 @@ function fixture.new(options)
     function api.writer() count('writer'); if fake.writer_error then error('boom') end return fake.writer_state end
     -- Convenience: the exclusion Towns publishes for a settlement.
     function fake.exclude_settlement(s)
-        local rects = {s.core}
+        local rects = {}
+        for _, r in ipairs(s.outline or {s.core}) do rects[#rects+1] = r end
         for _, r in ipairs(s.structures) do rects[#rects+1] = r end
         fake.items[#fake.items+1] = {id = s.id, kind = 'settlement', state = 'complete', rects = rects,
             y_min = s.reservation.min.y, y_max = s.reservation.max.y}

@@ -448,9 +448,10 @@ end
 
 -- Resolve a published exit and a caller-supplied target without any player.
 -- descriptor: see towns_adapter.exit. target is an integer {x,z}. The optional
--- descriptor.footprint list of rects (x1,z1,x2,z2: the core and outskirts
--- structures) keeps goals outside the source settlement; the unbuilt
--- reservation belt around it is allowed. Never emerges or generates terrain.
+-- descriptor.footprint list of rects (x1,z1,x2,z2: the town outline, or the
+-- core when none is published, and outskirts structures) keeps goals outside
+-- the source settlement; the unbuilt reservation belt around it is allowed.
+-- Never emerges or generates terrain.
 function connectors.exit_endpoints(terrain,desc,target,access,load,surface,edges)
     if type(access)~='table' or type(load)~='function' then return fail('connector inspection is unavailable') end
     if not valid_descriptor(desc) then return fail('invalid published exit descriptor') end

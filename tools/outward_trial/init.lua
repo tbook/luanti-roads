@@ -7,7 +7,7 @@
 -- (setting roads_outward_automatic, mode "auto") or the manual command (mode "manual":
 -- /roads_outward list, then /roads_outward all) builds the roads through the real service.
 -- Afterwards each served direction is inspected against the real nodes. The Towns footprint
--- (core and structures rectangles) is hashed node by node before and after, so any change to
+-- (outline or core, and structures rectangles) is hashed node by node before and after, so any change to
 -- town nodes is reported. Result: <world>/outward-trial.json. Exit status through the file only.
 local MODE = core.settings:get("roads_trial_mode") or "auto"
 local MAX_CELLS = tonumber(core.settings:get("roads_trial_max_cells")) or 12
@@ -113,9 +113,10 @@ local function inside(rects, x, z)
 	return false
 end
 
--- Town footprint: published core and structure rectangles, vertical range from exclusions().
+-- Town footprint: published outline (or core when absent) and structure rectangles, vertical range from exclusions().
 local function footprint(s)
-	local rects = {s.core}
+	local rects = {}
+	for _, r in ipairs(s.outline or {s.core}) do rects[#rects + 1] = r end
 	for _, r in ipairs(s.structures or {}) do rects[#rects + 1] = r end
 	local y1, y2 = s.center.y - 12, s.center.y + 40
 	return rects, y1, y2

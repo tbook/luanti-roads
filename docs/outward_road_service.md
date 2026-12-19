@@ -56,7 +56,7 @@ read.
   failure status to `{code="ineligible_settlement", status=<towns status>}`
   (`not_found`, `incomplete`, `unsupported`, `invalid`, `unavailable`). Only
   complete published records are accepted. The adapter checks the shape it
-  depends on: integer `center`, `reservation`, `core`, `structures`, and
+  depends on: integer `center`, `reservation`, `core`, `structures`, and optional `outline`,
   `exits`.
 - **`adapter.exit(settlement, exit_id)`.** Requires exactly one exit with that
   `id`. It is normalized into an *exit descriptor*, or rejected with
@@ -155,7 +155,7 @@ and the heading-feasibility loop. Factor the matching tail of
     horizontally and at most 2 nodes of height difference.
   - `planner.new` still checks the full goal cap (`check_goal_cap`).
   - If the snapped goal lies inside the source settlement's footprint (the
-    published `core` and `structures` rects), fail with `invalid_endpoint`, "target inside source
+    published `outline` (or `core` when absent) and `structures` rects), fail with `invalid_endpoint`, "target inside source
     settlement".
 - **Limits.** The existing 192-node checks apply to requested points (row-0
   sample to target) and to resolved points (landing to snapped goal). Over-limit
@@ -571,8 +571,8 @@ Resolved here with defaults, no input needed:
 
 - Any `server`-privileged player may view or cancel any outward operation.
 - Outward work survives the requester disconnecting.
-- Targets must be outside the source settlement's footprint (published `core`
-  and `structures` rects), not its whole reservation: the reservation belt is
+- Targets must be outside the source settlement's footprint (published `outline`,
+  or `core` when absent, and `structures` rects), not its whole reservation: the reservation belt is
   typically 150-190 nodes deep, which no 64-128 node target could clear. The
   road and its target may use the unbuilt belt.
 - Outward roads use the conservative protection owner `roads:outward`.
@@ -593,7 +593,7 @@ the text above:
   `settlement`, `exit`, `writer`, `overlay`, `new_guard`, `recheck`, and the
   plain function `adapter.wrap_terrain`. The exit descriptor also carries
   `columns`, `center`, `town_type`, and `reservation = {x1,z1,x2,z2}`
-  and `footprint = {{x1,z1,x2,z2}...}` (the core, then each structure).
+  and `footprint = {{x1,z1,x2,z2}...}` (the outline, or the core when absent, then each structure).
   `connectors.exit_endpoints` uses `footprint` to reject targets and snapped
   goals inside the source settlement.
 - The anchor is `columns[1]` and offsets are computed relative to it, so

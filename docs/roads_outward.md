@@ -151,8 +151,8 @@ eligible major gate and aims it along its own facing, exactly as before.
      in that sector). So a turn target lies beyond 45 degrees, never straight along
      the exit, and never 90 degrees or more. An assignment opposite the exit is
      refused (`opposite_direction`);
-   - outside the source settlement's footprint, meaning its published `core` and
-     `structures` rectangles (the unbuilt outskirts belt of the reservation is
+   - outside the source settlement's footprint, meaning its published `outline` (or `core`
+     when none is published) and `structures` rectangles (the unbuilt outskirts belt of the reservation is
      allowed);
    - requested separation (anchor to target) at most **192** nodes;
    - resolved separation bounded by `distance + 11 + 3 <= 192`. The 11 covers the
@@ -296,7 +296,7 @@ interaction) and real VoxeLibre geometry.
   or have no usable exit, the command reports the checked settlements even if a
   farther open settlement exists.
 - **Targets ignore Towns exclusions at selection time.** Only the source's
-  footprint (core and structures) is checked when generating targets. Exclusions, other settlements
+  footprint (outline or core, and structures) is checked when generating targets. Exclusions, other settlements
   and the connector's own rules are enforced later by the service's overlay,
   endpoint resolution, and build guard.
 - **Route geometry is a sample, not the full world view.** `/roads_status` shows

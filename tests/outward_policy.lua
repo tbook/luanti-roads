@@ -327,6 +327,37 @@ test('real Testlandia settlement: targets may lie in the outskirts belt outside 
     end
 end)
 
+-- Constructed (not recorded) recess: a +x exit at (100, 0) faces a core whose middle rows
+-- (|z| <= 9) are open ground, not town. The outline leaves those rows out.
+local RECESS_CORE = {x1=100, z1=-60, x2=260, z2=60}
+local RECESS_OUTLINE = {{x1=100, z1=-60, x2=260, z2=-10}, {x1=100, z1=10, x2=260, z2=60}}
+local function recess_town(outline)
+    local s = town('auto:5:5', 100, 0, {placed_exit({x=1, z=0}, 'flat', 2, 100, 0)}, 160)
+    s.core = RECESS_CORE; s.structures = {}; s.outline = outline
+    return s
+end
+local function inside_any(rects, t)
+    for _, r in ipairs(rects) do
+        if t.x >= r.x1 and t.x <= r.x2 and t.z >= r.z1 and t.z <= r.z2 then return true end
+    end
+    return false
+end
+test('outward targets may lie in a recess that the published outline leaves out, and not without it', function()
+    local r, err = policy.select(request({recess_town(RECESS_OUTLINE)}, {requester = {x = 60, z = 0}}))
+    assert(r, err and (err.code .. ': ' .. tostring(err.reason)))
+    local in_recess = 0
+    for _, t in ipairs(r.candidates) do
+        assert(not inside_any(RECESS_OUTLINE, t), 'inside the outline')
+        if inside_any({RECESS_CORE}, t) then in_recess = in_recess + 1 end
+    end
+    assert(in_recess > 0, 'no candidate in the recess')
+    -- Without an outline the same draws inside the core are refused: no target lies in the recess.
+    local core_only = assert(policy.select(request({recess_town(nil)}, {requester = {x = 60, z = 0}})))
+    for _, t in ipairs(core_only.candidates) do
+        assert(not inside_any({RECESS_CORE}, t), 'inside the core without an outline')
+    end
+end)
+
 test('separation limit is exact and rejects rather than clamps', function()
     local anchor, nominal = {x = 0, z = 0}, {x = 0, z = 0}
     assert(policy.within_separation(anchor, nominal, {x = 178, z = 0}))
