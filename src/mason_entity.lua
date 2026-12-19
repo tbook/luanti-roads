@@ -8,6 +8,7 @@ local entity = {}
 
 local ENTITY = "roads:mason"
 local PASS_INTERVAL = 2           -- seconds between plan passes
+local LOG_INTERVAL = 60           -- seconds between logged pass errors
 local TAP_IDLE, TAP_BUSY = 4, 0.8 -- seconds between work effects (idle, planning/building)
 local TEXTURE = "default_cobble.png"
 local SOUND = "default_dig_cracky"
@@ -137,11 +138,21 @@ function entity.install(core, deps)
         end
     end
 
+    -- Decorative only: a failing pass must never take the server down. Errors are logged
+    -- at most once per LOG_INTERVAL seconds.
+    local last_error_log = -math.huge
     core.register_globalstep(function(dtime)
         acc = acc + dtime
         if acc < PASS_INTERVAL then return end
         acc = 0
-        pass()
+        local ok, err = pcall(pass)
+        if not ok then
+            local t = core.get_us_time() / 1000000
+            if t - last_error_log >= LOG_INTERVAL then
+                last_error_log = t
+                core.log("error", "[roads] working masons pass failed: " .. tostring(err))
+            end
+        end
     end)
     return true
 end
