@@ -162,7 +162,7 @@ test('one extension at a time; the active cycle is shown and the published endpo
     assert(ok and msg:find('revision 2, endpoint (144.0, 0.0, 0.0)', 1, true), msg)
     assert(msg:find('Attempt on '..road_id..':s2:r1 from revision 1: built (directional); 96 node fallback composed', 1, true), msg)
     assert(msg:find('Destinations: scan disabled (no destination provider is installed)', 1, true), msg)
-    assert(msg:find('Selected: none; directional fallback (96 then 64 nodes, then 48 and 32 after a bridge attempt)', 1, true), msg)
+    assert(msg:find('Selected: none; directional fallback (96 then 64 nodes, then 48 and 32 nodes)', 1, true), msg)
     assert(msg:find('Last segment '..road_id..':s2:r1.', 1, true), msg)
     -- A second, explicit cycle chains on the new seam and publishes the next endpoint.
     ok, msg = run(cmds, 'extend '..road_id)

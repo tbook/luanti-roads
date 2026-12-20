@@ -401,7 +401,8 @@ test('unreachable dry nominal goals do not trigger lateral searches', function()
             metrics = {expansions = 1}} end}
     end
     h.run_cycle(road_id)
-    assert(count == 4 and h.surveys == 2 and h.road(road_id).stop.code == 'bounded_no_route') -- 96, 64, 48 and 32 once each
+    -- 96 and 64 search the nominal goal only; 48 and 32 go on to their six near sideways goals (#166).
+    assert(count == 2 + 7 + 7 and h.surveys == 2 and h.road(road_id).stop.code == 'bounded_no_route')
 end)
 
 test('the nominal goal retains its full attempt search budget', function()

@@ -78,7 +78,8 @@ do
     end
     assert(last_ordinary and first_bridge and first_dock, table.concat(order, ','))
     assert(first_bridge < first_dock, table.concat(order, ','))
-    assert(table.concat(order, ',') == 'ordinary,ordinary,bridge_discovery,bridge,ordinary,ordinary,dock_discovery,dock', table.concat(order, ','))
+    -- Each short target searches its nominal goal and six sideways goals (#166).
+    assert(table.concat(order, ',') == 'ordinary,ordinary,bridge_discovery,bridge,'..string.rep('ordinary,', 14)..'dock_discovery,dock', table.concat(order, ','))
     assert(bridge_expansions and bridge_expansions <= 4000)
     assert(s.state == 'stopped' and h.writes == 0 and h.builds == 0)
     assert(s.bridge.ran and s.bridge.qualified == 1 and #s.bridge.routes == 1 and s.bridge.routes[1].code == 'bounded_no_route')

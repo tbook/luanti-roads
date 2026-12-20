@@ -1407,11 +1407,12 @@ function growth.new(ops)
         for _, offset in ipairs(policy.offsets(a.length)) do
             local g = {x = a.target.x + side_x * offset, z = a.target.z + side_z * offset}
             local covered = true
-            if math.abs(offset) > policy.NEAR_OFFSETS[#policy.NEAR_OFFSETS] then
+            if math.abs(offset) > policy.NEAR_MAX then
                 covered = type(b) == "table" and g.x - GOAL_MARGIN >= b.min_x and g.x + GOAL_MARGIN <= b.max_x
                     and g.z - GOAL_MARGIN >= b.min_z and g.z + GOAL_MARGIN <= b.max_z
             end
             if covered and (g.x - start.x) * pref.x + (g.z - start.z) * pref.z >= policy.MIN_ADVANCE then
+                g.wide = math.abs(offset) > policy.NEAR_MAX or nil
                 goals[#goals + 1] = g
             end
         end
@@ -1545,8 +1546,23 @@ function growth.new(ops)
             provenance = {start = {origin = "growth_seam", requested = {x = start.x, y = start.y + 0.5, z = start.z},
                     ground = copy(start), resolved = copy(start)},
                 goal = {requested = {x = goal.x, y = goal.y + 0.5, z = goal.z}, ground = copy(goal), resolved = copy(goal)}}}
+        -- Near goals share the remaining allowance exactly as before #166, ignoring the
+        -- wide goals; wide goals only use what the near goals left over. A short target's
+        -- nominal goal (#166) keeps half the allowance when alternatives follow, so that a
+        -- dry but unreachable nominal goal does not end the attempt; 96/64 keep the full
+        -- allowance and no lateral search once the nominal search has started.
         local count = #act.goals - act.goal_index + 1
-        local allowance = act.goal_index == 1 and remaining or math.floor(remaining / count)
+        if not target.wide then
+            count = 0
+            for j = act.goal_index, #act.goals do if not act.goals[j].wide then count = count + 1 end end
+        end
+        local allowance
+        if act.goal_index == 1 then
+            allowance = remaining
+            if act.attempt.kind == "short" and #act.goals > 1 then allowance = math.floor(remaining / 2) end
+        else
+            allowance = math.floor(remaining / count)
+        end
         allowance = math.max(1, allowance)
         local config = {weights = act.config.planner.weights, road_material = act.config.planner.road_material,
             max_expansions = allowance, seam_access = access, seam_has_timer = ops.has_timer}
@@ -1564,7 +1580,7 @@ function growth.new(ops)
             end
             return attempt_failed(act, err or error_result("invalid_config", "planner could not start"))
         end
-        if act.goal_index == 1 then act.goals = nil end
+        if act.goal_index == 1 and act.attempt.kind ~= "short" then act.goals = nil end
         act.search, act.search_expansions = search, 0
         set_stage(act, "searching")
         search_slice(act)

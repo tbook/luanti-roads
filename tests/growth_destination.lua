@@ -311,12 +311,15 @@ test('destination attempts reserve bounded land and dock allowances', function()
     install_attachment(h)
     failing_planner(h, 'expansion_budget')
     assert(h.run_cycle(road_id))
-    -- 2 destination + 2 long fallback + 2 short fallback searches.
-    assert(#h.allowances == 6)
+    -- 2 destination + 2 long fallback searches, then each short target searches its nominal goal and six sideways goals.
+    assert(#h.allowances == 4 + 7 + 7)
     assert(h.allowances[1] == 50000 and h.allowances[2] == 38000,
         'a destination attempt never touches the 62,000 reserved for fallback')
     assert(h.allowances[3] == 15000 and h.allowances[4] == 15000, 'land fallback shares 30,000')
-    assert(h.allowances[5] == 6000 and h.allowances[6] == 6000, 'short targets share 12,000')
+    local short_total = 0
+    for i = 5, #h.allowances do short_total = short_total + h.allowances[i] end
+    assert(h.allowances[5] == 3000 and h.allowances[12] == 3000, 'a short nominal goal keeps half of its 6,000 share')
+    assert(short_total <= 12000, 'short targets share 12,000')
     local road = h.road(road_id)
     assert(road.state == 'stopped' and road.stop.code == 'expansion_budget' and h.builds == 0)
     assert(#road.stop.attempted == 6 and road.stop.attempted[1].kind == 'destination' and road.stop.attempted[4].kind == 'fallback'
@@ -330,8 +333,8 @@ test('destination attempts reserve bounded land and dock allowances', function()
     install_attachment(h, {reject = 'scripted'})
     failing_planner(h, 'bounded_no_route')
     assert(h.run_cycle(road_id))
-    assert(#h.allowances == 4 and h.allowances[1] == 15000
-        and h.allowances[2] == 30000 - 10 and h.allowances[3] == 6000 and h.allowances[4] == 12000 - 10,
+    assert(#h.allowances == 2 + 7 + 7 and h.allowances[1] == 15000
+        and h.allowances[2] == 30000 - 10 and h.allowances[3] == 6000 / 2,
         'the second fallback attempt takes everything the first left')
     local stop = h.road(road_id).stop
     assert(stop.code == 'bounded_no_route' and #stop.attempted == 6 and h.surveys == 2) -- 2 rejected destinations, 2 long and 2 short targets
@@ -584,7 +587,7 @@ test('/roads_grow shows the scan, selection, rejections, fallback and limits for
     assert(text:find('scan possibly_truncated (town=ok, village=absent, road=absent); 3 descriptors inspected.', 1, true), text)
     assert(text:find('Selected: town town-c approach c/west, final attachment, 144 nodes away.', 1, true), text)
     assert(text:find('Next candidate: town town-b approach b/west, waypoint attachment, 400 nodes away (waypoint: partial progress only).', 1, true), text)
-    assert(text:find('Directional fallback (96 then 64 nodes, then 48 and 32 after a bridge attempt) follows', 1, true), text)
+    assert(text:find('Directional fallback (96 then 64 nodes, then 48 and 32 nodes) follows', 1, true), text)
     assert(text:find('Rejected town approach s/east: outside_cone.', 1, true), text)
     assert(text:find('Limits per cycle: 96 chunks (64 for destinations, 32 reserved for fallback), 150000 expansions (50000 per destination attempt, 62000 reserved for fallback), 6 attempts (used', 1, true), text)
     h.run_until(function() return h.growth.active == nil end)

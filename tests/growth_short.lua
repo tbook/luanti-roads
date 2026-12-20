@@ -148,11 +148,144 @@ test('a dry target that cannot be routed does not use the whole short share', fu
     assert(h.run_cycle(id))
     local road = h.road(id)
     assert(road.state == 'open' and road.endpoint.x == 80 and h.builds == 1, tostring(road.stop and road.stop.reason))
-    assert(allowances[1] == 6000 and allowances[2] == 6000, table.concat(allowances, ','))
+    assert(allowances[1] == 3000, 'the nominal goal keeps half of the 6,000 share: '..allowances[1])
     local a = road.attempts[1]
     assert(a.targets[3].length == 48 and a.targets[3].outcome == 'expansion_budget' and a.targets[4].length == 32
         and a.targets[4].outcome == 'composed')
-    assert(a.short.used_expansions >= 6000 and a.short.used_expansions <= 12000 and a.expansions <= 150000)
+    assert(a.short.used_expansions <= 12000 and a.expansions + 12000 <= 150000)
+end)
+
+test('a dry unreachable nominal short goal still lets a sideways goal build the road', function()
+    local h = harness()
+    local id = h.adopted()
+    h.column_override = function(x) if x == 144 or x == 112 then return WATER end end
+    local goals, allowances = {}, {}
+    h.planner_wrap = function(job, config, request)
+        goals[#goals + 1] = request.goal.x..':'..request.goal.z
+        allowances[#allowances + 1] = config.max_expansions
+        if request.goal.x == 96 and request.goal.z == 0 then
+            return {step = function() return {status = 'failed', error = {code = 'bounded_no_route', reason = 'walled'},
+                metrics = {expansions = config.max_expansions}} end, cancel = function() end}
+        end
+        return job
+    end
+    assert(h.run_cycle(id))
+    local road = h.road(id)
+    assert(road.state == 'open' and road.endpoint.x == 96 and road.endpoint.z == 8 and h.builds == 1,
+        tostring(road.stop and road.stop.reason))
+    assert(goals[1] == '96:0' and goals[2] == '96:8', table.concat(goals, ' '))
+    assert(allowances[1] == 3000 and allowances[2] == 500, table.concat(allowances, ' '))
+    local a = road.attempts[1]
+    assert(a.short.used_expansions <= 12000 and a.expansions + 12000 <= 150000, 'the dock share is intact')
+end)
+
+test('the 64 node near alternates keep the shares they had before wide offsets', function()
+    local h = harness({aligned_bounds = true})
+    local id = h.adopted()
+    h.column_override = function(x, z)
+        if x == 144 or (x == 112 and z == 0) then return WATER end
+    end
+    local shares = {}
+    h.planner_wrap = function(job, config, request)
+        if request.goal.x == 112 then shares[#shares + 1] = {z = request.goal.z, allowance = config.max_expansions} end
+        return fail_job(10)
+    end
+    assert(h.run_cycle(id))
+    -- Before #166: remaining / goals left over the seven near goals, the land share being 30,000.
+    local remaining = 30000
+    local near = {8, -8, 16, -16, 24, -24}
+    for i, z in ipairs(near) do
+        assert(shares[i].z == z and shares[i].allowance == math.floor(remaining / (#near - i + 1)),
+            'near goal '..z..': '..tostring(shares[i].allowance))
+        remaining = remaining - 10
+    end
+    assert(shares[7].z == 32 and shares[7].allowance == math.floor(remaining / 2), 'wide goals use what is left over')
+    assert(shares[8].z == 40 and shares[8].allowance == remaining - 10, 'the last wide goal takes the rest')
+end)
+
+test('a non-retryable failure in the short phase ends the cycle at once, without a dock', function()
+    local dock_calls = 0
+    local dock = {new_cycle = function() return {} end, new = function() dock_calls = dock_calls + 1
+        return {step = function(self) self.status = 'succeeded'; return self end, metrics = {sites = 0, observations = 0},
+            candidates = {}, cancel = function() end} end}
+    local h = harness({dock_candidates = dock})
+    local id = h.adopted(); h.writes = 0
+    h.column_override = function(x) if x == 144 or x == 112 then return WATER end end
+    h.planner_wrap = function()
+        return {step = function() return {status = 'failed', error = {code = 'planner_exploded', reason = 'scripted'},
+            metrics = {expansions = 3}} end, cancel = function() end}
+    end
+    assert(h.run_cycle(id))
+    local road = h.road(id)
+    assert(road.state == 'stopped' and road.stop.code == 'planner_exploded' and h.writes == 0 and h.builds == 0)
+    assert(dock_calls == 0 and h.jobs.active == nil)
+end)
+
+test('cancelling during a short search releases the slot with zero writes', function()
+    local h = harness()
+    local id = h.adopted(); h.writes = 0
+    h.column_override = function(x) if x == 144 or x == 112 then return WATER end end
+    local cancelled = false
+    h.planner_wrap = function()
+        return {step = function() return {status = 'running', metrics = {expansions = 1}} end,
+            cancel = function() cancelled = true end}
+    end
+    assert(h.growth:extend(id, 'admin'))
+    assert(h.run_until(function() return h.growth.active and h.growth.active.attempt
+        and h.growth.active.attempt.kind == 'short' and h.growth.active.stage == 'searching' end))
+    assert(h.growth:cancel(id, 'admin')); h.run()
+    assert(cancelled and h.writes == 0 and h.builds == 0 and h.jobs.active == nil and h.growth.active == nil)
+    assert(h.road(id).state == 'stopped')
+end)
+
+test('a seam edited before the short phase is refused without writes', function()
+    local h
+    local bridge = {new = function()
+        return {step = function()
+            local p = h.growth.active.patch.preserved[1]
+            h.set(p.x, p.y, p.z, {name = 'air', param2 = 0})
+            return {status = 'succeeded', metrics = {sites = 0, observations = 0}, candidates = {}}
+        end, cancel = function() end}
+    end}
+    h = harness({bridge_candidates = bridge})
+    local id = h.adopted(); h.writes = 0
+    h.column_override = function(x) if x == 144 or x == 112 then return WATER end end
+    local planned_short = false
+    h.on_planner = function(_, request) if request.goal.x == 96 then planned_short = true end end
+    assert(h.run_cycle(id))
+    local road = h.road(id)
+    assert(road.state == 'stopped' and road.stop.code == 'seam_changed' and h.writes == 0 and h.builds == 0 and not planned_short)
+end)
+
+test('wide offsets respect the surveyed edge in all four directions', function()
+    for _, pref in ipairs({{x = 1, z = 0}, {x = -1, z = 0}, {x = 0, z = 1}, {x = 0, z = -1}}) do
+        local h = harness({aligned_bounds = true})
+        local status = h.seeded_road({policy = {version = 1, seed = 1, assigned = pref}})
+        local id = assert(h.growth:adopt(status.op_id, 'admin'))
+        local e = h.road(id).endpoint
+        local function side_forward(x, z)
+            return (x - e.x) * pref.z + (z - e.z) * pref.x, (x - e.x) * pref.x + (z - e.z) * pref.z
+        end
+        h.column_override = function(x, z)
+            local side, forward = side_forward(x, z)
+            if side == 0 and forward >= 32 then return WATER end
+        end
+        local wide, checked = 0, 0
+        h.on_planner = function(terrain, request)
+            local g, b = request.goal, terrain.bounds
+            local side, forward = side_forward(g.x, g.z)
+            assert(forward >= 32)
+            if math.abs(side) > 24 then
+                wide = wide + 1
+                assert(g.x - 4 >= b.min_x and g.x + 4 <= b.max_x and g.z - 4 >= b.min_z and g.z + 4 <= b.max_z,
+                    'wide goal '..g.x..','..g.z..' too close to the surveyed edge')
+            end
+            checked = checked + 1
+        end
+        h.planner_wrap = function() return fail_job() end
+        assert(h.run_cycle(id))
+        assert(checked > 10 and wide > 0 and wide < checked, 'direction '..pref.x..','..pref.z..': '..wide..' of '..checked)
+    end
 end)
 
 test('the dock is still used when no land target works', function()

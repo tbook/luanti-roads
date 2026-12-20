@@ -20,6 +20,7 @@ policy.WAYPOINT_LENGTH = 96     -- distant steering target, nodes
 policy.FALLBACK_LENGTHS = {96, 64}
 policy.SHORT_LENGTHS = {48, 32} -- tried after the long targets and a bridge, before a terminal dock (#166)
 policy.NEAR_OFFSETS = {0, 8, -8, 16, -16, 24, -24}  -- sideways goal offsets, nearest first (inside any survey margin)
+policy.NEAR_MAX = 24            -- largest near offset
 policy.WIDE_OFFSETS = {32, -32, 40, -40, 48, -48}   -- only used where the survey covers them
 policy.WIDE_MAX_LENGTH = 64     -- the 96 node target keeps the near offsets only
 policy.MIN_ADVANCE = 32         -- a waypoint must close at least this distance

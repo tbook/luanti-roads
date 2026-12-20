@@ -964,9 +964,14 @@ shorter targets before it gives up.
   whole mapchunks, so how far sideways it reaches depends on where the road sits in its
   chunks (32 to 111 nodes); wide goals therefore appear only when the survey really covers
   them, and no survey is widened (that would add chunks and change every cycle). The 96
-  node target keeps its near offsets and behaves as before. The nominal goal still keeps
-  the whole allowance of its attempt; side goals are only tried when it is unusable, and
-  they share what remains (the denominator is now the number of kept goals).
+  node target keeps its near offsets and behaves as before. For the 96 and 64 node targets
+  the nominal goal keeps the whole allowance of its attempt, and side goals are only tried
+  when it is unusable. Near goals (up to 24) share the remaining allowance exactly as before
+  #166 (remaining divided by the near goals left); wide goals only use what the near goals
+  left over. For the short targets the nominal goal is capped at half the attempt allowance
+  when alternatives exist, and if its search fails (`bounded_no_route`, `expansion_budget`)
+  the sideways goals follow with the rest, so a dry but walled-in nominal goal does not end
+  the short attempt.
 - **Progress.** Every directional goal must advance at least `MIN_ADVANCE` (32) along the
   preferred direction. The shortest target is 32 ahead, so the check never fails for a
   fallback target and only guards the lattice arithmetic.

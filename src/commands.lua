@@ -145,14 +145,14 @@ function commands.growth_destination_lines(s)
     end
     local candidates=type(s.candidates)=="table" and s.candidates or {}
     if #candidates==0 then
-        lines[#lines+1]="Selected: none; directional fallback (96 then 64 nodes, then 48 and 32 after a bridge attempt) is attempted."
+        lines[#lines+1]="Selected: none; directional fallback (96 then 64 nodes, then 48 and 32 nodes) is attempted."
     else
         for i,c in ipairs(candidates) do
             lines[#lines+1]=string.format("%s: %s %s approach %s, %s attachment, %s nodes away%s.",i==1 and "Selected" or "Next candidate",
                 tostring(c.kind),tostring(c.id),tostring(c.approach_id),tostring(c.mode),tostring(c.distance),
                 c.mode=="waypoint" and " (waypoint: partial progress only)" or "")
         end
-        lines[#lines+1]="Directional fallback (96 then 64 nodes, then 48 and 32 after a bridge attempt) follows if no destination attempt succeeds."
+        lines[#lines+1]="Directional fallback (96 then 64 nodes, then 48 and 32 nodes) follows if no destination attempt succeeds."
     end
     local rejected=type(s.rejected)=="table" and s.rejected or {}
     local total=tonumber(scan.rejected_total) or #rejected
