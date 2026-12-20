@@ -102,6 +102,7 @@ local ops={now=now,after=function(delay,fn) core.after(delay,fn) end,
         for k,v in pairs(config) do options[k]=v end
         options.dock_geometry=dock_geometry; options.dock_classify=surface.classify
         options.biome_at=biome_at
+        if options.marker_node==nil and core.registered_nodes['mcl_walls:diorite_0'] then options.marker_node='mcl_walls:diorite_0' end
         options.bridge_geometry=bridge_geometry; options.bridge_classify=surface.classify
         return plans.compose(terrain,route,options)
     end,

@@ -103,6 +103,28 @@ local function write_shape_ok(p)
     local param2=p.param2 or 0
     return type(param2)=='number' and param2==math.floor(param2) and materials.shape_ok(p.name,param2)
 end
+-- Best-effort mile marker: one post beside the road. The spot is rechecked
+-- against what the survey saw; any difference, unloaded node, protection,
+-- metadata, timer or write failure drops the marker and nothing else.
+function build.place_marker(plan,ops)
+    local m=plan.marker
+    if type(m)~='table' or not valid_position(m) or type(m.name)~='string' or m.name==''
+        or type(m.ground)~='table' or type(m.here)~='table' then return false end
+    local ground={x=m.x,y=m.y-1,z=m.z}
+    local function entry(pos)
+        local node=ops.access.get_node(pos)
+        if not node then return nil end
+        local meta=ops.access.has_metadata(pos)
+        return ops.classify(node,meta)
+    end
+    local g,h=entry(ground),entry(m)
+    if not g or not h or g.kind~=m.ground.kind or g.material~=m.ground.material
+        or h.kind~=m.here.kind or h.material~=m.here.material then return false end
+    for _,pos in ipairs({ground,m}) do
+        if ops.has_timer(pos)~=false or ops.access.is_protected(pos,plan.owner)~=false then return false end
+    end
+    return pcall(ops.write,m,{name=m.name,param2=0})
+end
 function build.new(plan,ops,done)
     if type(plan)~='table' or type(plan.owner)~='string' or type(plan.writes)~='table'
         or type(plan.expectations)~='table' then
@@ -597,6 +619,12 @@ function build.new(plan,ops,done)
             seen[key]=true; blocks[#blocks+1]={x=x,y=y,z=z}
         end
     end
+    -- A mile marker's mapblock is loaded with the road's, but never gates the build.
+    local m=plan.marker
+    if type(m)=='table' and valid_position(m) then
+        local x,y,z=math.floor(m.x/16)*16,math.floor(m.y/16)*16,math.floor(m.z/16)*16
+        if not seen[x..':'..y..':'..z] then blocks[#blocks+1]={x=x,y=y,z=z} end
+    end
     local self={cancelled=false,index=1}
     function self:cancel() self.cancelled=true end
     local function finish(err,metrics) if not self.cancelled then done(err,metrics) end end
@@ -686,6 +714,7 @@ function build.new(plan,ops,done)
             end
             count=count+1
         end
+        pcall(build.place_marker,plan,ops)
         pcall(build.clear_trunks,plan,ops)
         finish(nil,{writes=count,pause_seconds=ops.now()-started})
     end
