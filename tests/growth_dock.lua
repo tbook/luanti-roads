@@ -51,6 +51,28 @@ do
     assert(status.dock.ran and status.dock.sites==12 and status.dock.qualified==0)
     assert(status.dock.remaining_expansions==12000 and status.dock.observations==50)
 end
+-- The search diagnostics (#167) reach the growth status and the status command.
+do
+    local detailed = {}
+    function detailed.new_cycle() return {} end
+    function detailed.new()
+        local job = {metrics={sites=5,observations=1234,considered=40,boat_rejected=7,deferred=2,truncated=true}, candidates={}}
+        function job:step() self.status='succeeded'; return self end
+        function job:cancel() end
+        return job
+    end
+    local h=fixture.harness({dock_candidates=detailed})
+    local id=h.adopted(); h.writes=0; fail_land(h)
+    assert(h.run_cycle(id)); local status=assert(h.growth:status(id))
+    local d=status.dock
+    assert(d.sites==5 and d.considered==40 and d.boat_rejected==7 and d.deferred==2 and d.truncated==true and d.rejected==5)
+    local registered = {}
+    assert(dofile('src/commands.lua').register({register_chatcommand = function(name, def) registered[name] = def end,
+        get_player_by_name = function() return nil end}, h.jobs, dofile('src/surface.lua'), nil, nil, {service = h.growth}))
+    local _, text = registered.roads_grow.func('admin', 'status '..id)
+    assert(text:find('40 lattice positions considered, 5 read live; 7 rejected for boat water, 2 tried late', 1, true)
+        and text:find('truncated by the observation budget', 1, true), text)
+end
 do
     local h=fixture.harness({dock_candidates=discovery})
     local id=h.adopted(); h.writes=0; calls=0; fail_land(h)

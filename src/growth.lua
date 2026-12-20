@@ -1923,6 +1923,10 @@ function growth.new(ops)
                 end
                 act.dock.sites = result.metrics.sites
                 act.dock.observations = result.metrics.observations
+                act.dock.considered = result.metrics.considered
+                act.dock.boat_rejected = result.metrics.boat_rejected
+                act.dock.deferred = result.metrics.deferred
+                act.dock.truncated = result.metrics.truncated == true
                 if result.status == "running" then return later(act, slice, 0) end
                 act.dock_job = nil
                 if result.status ~= "succeeded" then

@@ -4,6 +4,9 @@
 local dock = {}
 local materials=dofile((debug.getinfo(1,'S').source:match('^@(.*)[/\\]') or '.')..'/road_materials.lua')
 local MAX_OBSERVATIONS, MAX_SITES, MAX_RESULTS = 200000, 256, 3
+local BOAT_REACH, BOAT_CELLS, FLOOD_RADIUS = 32, 1500, 96
+local STEPS4={{1,0},{-1,0},{0,1},{0,-1}}
+local DIRS8={[0]={1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}}
 local function integer(n) return type(n)=='number' and n==math.floor(n) and math.abs(n)<=31000 end
 local function copy(t) if type(t)~='table' then return t end local r={} for k,v in pairs(t) do r[k]=copy(v) end return r end
 local cycles=setmetatable({}, {__mode='k'})
@@ -17,12 +20,13 @@ end
 
 local function fail(reason) return nil,{code='invalid_config',reason=reason} end
 
--- The full-height scan is independent of natural seabed discovery. Each node
--- is observed once per column, and yielded before the next read. Metadata,
--- timer and protection are captured alongside exact node identity for later
--- composition and stale-plan validation. Unknown values fail closed.
+-- The completed survey (terrain.get_column) only prefilters sites. Surviving
+-- sites are read live, each column from the top of the bounds down to one node
+-- below the water level, and yielded before every read. Metadata, timer and
+-- protection are captured alongside exact node identity for later composition
+-- and stale-plan validation. Unknown values fail closed.
 function dock.new(terrain, endpoint, outward, access, classify, has_timer, cycle, patch)
-    if type(terrain)~='table' or type(terrain.bounds)~='table' or type(terrain.owner)~='string'
+    if type(terrain)~='table' or type(terrain.bounds)~='table' or type(terrain.owner)~='string' or type(terrain.get_column)~='function'
         or type(endpoint)~='table' or not integer(endpoint.x) or not integer(endpoint.y) or not integer(endpoint.z)
         or type(outward)~='table' or type(outward.x)~='number' or type(outward.z)~='number'
         or outward.x~=outward.x or outward.z~=outward.z or math.abs(outward.x)==math.huge or math.abs(outward.z)==math.huge
@@ -91,61 +95,258 @@ function dock.new(terrain, endpoint, outward, access, classify, has_timer, cycle
         if a.lateral~=c.lateral then return a.lateral<c.lateral end
         if a.x~=c.x then return a.x<c.x end return a.z<c.z
     end)
-    local state={status='running',metrics={sites=0,observations=0,columns=0},candidates={}}
+    local state={status='running',truncated=false,candidates={},
+        metrics={sites=0,observations=0,columns=0,truncated=false,considered=0,survey_rejected=0,boat_rejected=0,deferred=0,survey_columns=0}}
+    local M=state.metrics
     local cache=shared.cache
     shared.active=true
-    local function column(x,z)
+
+    -- Survey view. A completed survey column is only a prefilter: it can reject a
+    -- site but never approves one. Each uncached lookup costs a work unit, since
+    -- the survey copies the column it returns. Unknown, masked, outside or
+    -- unexpected columns are false.
+    local view={}
+    local function survey(x,z)
+        local key=x..':'..z
+        local v=view[key]
+        if v~=nil then return v end
+        coroutine.yield('work')
+        M.survey_columns=M.survey_columns+1
+        v=false
+        local ok,c=pcall(terrain.get_column,x,z)
+        if ok and type(c)=='table' then
+            if c.status=='water' then
+                local f=type(c.blockers)=='table' and c.blockers[1]
+                if type(f)=='table' and f.material=='mcl_core:water_source' and integer(f.y) then v={w=f.y} end
+            elseif c.status=='ok' and integer(c.ground_y) and type(c.band)=='table' then
+                v={g=c.ground_y,band=c.band}
+            end
+        end
+        view[key]=v
+        return v
+    end
+    local function surveyed_water(x,z,w) local c=survey(x,z); return c and c.w==w or false end
+    -- Same conditions as the live land check: natural ground at the water level
+    -- or one above, natural support, and clear air up to water level + 4.
+    local function surveyed_land(x,z,w)
+        local c=survey(x,z)
+        if not c or not c.g or (c.g~=w and c.g~=w+1) then return false end
+        local band=c.band
+        if type(band[0])~='table' or band[0].kind~='natural' or type(band[-1])~='table' or band[-1].kind~='natural' then return false end
+        for o=1,w+4-c.g do if type(band[o])~='table' or band[o].kind~='air' then return false end end
+        return true
+    end
+
+    -- Boat water rule (survey data only): from the start cell, walk 4-connected
+    -- cells whose whole 3x3 neighbourhood is surveyed source water at level w.
+    -- Pass at BOAT_REACH nodes of straight-line distance; fail after
+    -- BOAT_CELLS visited cells or when the cells run out. Farthest cell first.
+    local open_cells={}
+    local function open(x,z,w)
+        local key=x..':'..z..':'..w
+        local v=open_cells[key]
+        if v==nil then
+            v=true
+            for a=-1,1 do for c=-1,1 do if v and not surveyed_water(x+a,z+c,w) then v=false end end end
+            open_cells[key]=v
+        end
+        return v
+    end
+    local function boat(x0,z0,w)
+        if not open(x0,z0,w) then return false end
+        local buckets,seen,top,visited={[0]={{x0,z0}}},{[x0..':'..z0]=true},0,0
+        while top>=0 do
+            local q=buckets[top]
+            local p=q and table.remove(q)
+            if not p then top=top-1
+            else
+                visited=visited+1
+                coroutine.yield('work')
+                if top>=BOAT_REACH then return true end
+                if visited>=BOAT_CELLS then return false end
+                for _,d in ipairs(STEPS4) do
+                    local x,z=p[1]+d[1],p[2]+d[2]
+                    local key=x..':'..z
+                    if not seen[key] and open(x,z,w) then
+                        seen[key]=true
+                        local r=math.floor(math.sqrt((x-x0)^2+(z-z0)^2))
+                        buckets[r]=buckets[r] or {}
+                        buckets[r][#buckets[r]+1]={x,z}
+                        if r>top then top=r end
+                    end
+                end
+            end
+        end
+        return false
+    end
+
+    -- Reachability ordering (never qualification): flood the surveyed
+    -- four-node lattice from the endpoint in 45 degree steps with grade at most
+    -- 1:4, never directly backwards and at most 8 nodes behind the endpoint.
+    -- A landing is easy to reach when it can be entered along its own heading.
+    local arrivals
+    local function flood()
+        arrivals={}
+        local sh=type(patch)=='table' and integer(patch.heading) and patch.heading>=0 and patch.heading<=7 and patch.heading or nil
+        local queue,seen,head={{endpoint.x,endpoint.z,sh,endpoint.y}},{},1
+        local px,pz=DIRS8[h][1],DIRS8[h][2]
+        while queue[head] do
+            local x,z,hh,y=queue[head][1],queue[head][2],queue[head][3],queue[head][4]
+            head=head+1
+            coroutine.yield('work')
+            for turn=sh and hh and -1 or 0,sh and hh and 1 or 7 do
+                local nh=((hh or 0)+turn)%8
+                local nx,nz=x+4*DIRS8[nh][1],z+4*DIRS8[nh][2]
+                local key=nx..':'..nz..':'..nh
+                if not seen[key] and (nh-h+3)%8<=6 and (nx-endpoint.x)*px+(nz-endpoint.z)*pz>=-8
+                    and math.abs(nx-endpoint.x)<=FLOOD_RADIUS and math.abs(nz-endpoint.z)<=FLOOD_RADIUS
+                    and nx>=b.min_x and nx<=b.max_x and nz>=b.min_z and nz<=b.max_z then
+                    local c=survey(nx,nz)
+                    if c and c.g and math.abs(c.g-y)<=1 then
+                        seen[key]=true
+                        queue[#queue+1]={nx,nz,nh,c.g}
+                        if nh%2==0 then arrivals[key]=arrivals[key] or {}; arrivals[key][y]=true end
+                    end
+                end
+            end
+        end
+    end
+    local function reachable(x,z,heading,deck)
+        if not arrivals then flood() end
+        local a=arrivals[x..':'..z..':'..heading]
+        return a~=nil and (a[deck-1] or a[deck] or a[deck+1]) or false
+    end
+
+    -- Live verification of one column, top of the bounds down to water_y-1,
+    -- stopping at the first bad node. role is 'water' or 'land' as the survey
+    -- predicted; the live nodes must agree. Everything is exact as before:
+    -- node identity, metadata, timer, protection, air up to the top, support and
+    -- full natural light at the top. Any nil, error or unknown fails closed.
+    local function clear(n) return n.kind=='air' and not n.protected and not n.has_metadata and not n.has_timer end
+    local function safe(n) return not n.protected and not n.has_metadata and not n.has_timer end
+    local function live(x,z,role,w)
         -- Cached lookups also consume a work unit; otherwise a large run of
         -- already inspected columns could monopolize one scheduler callback.
         coroutine.yield('work')
-        local key=x..':'..z
-        if cache[key] then return cache[key] end
-        local col={nodes={}}; cache[key]=col; state.metrics.columns=state.metrics.columns+1
-        for y=b.max_y,b.min_y,-1 do
+        local key=x..':'..z..':'..role..':'..w
+        local hit=cache[key]
+        if hit~=nil then return hit or nil end
+        local nodes,top,bad={},nil,false
+        for y=b.max_y,w-1,-1 do
             if shared.observations>=MAX_OBSERVATIONS then error('observation_budget: dock observation budget exhausted',0) end
             coroutine.yield('read')
-            state.metrics.observations=state.metrics.observations+1
+            M.observations=M.observations+1
             shared.observations=shared.observations+1
             local p={x=x,y=y,z=z}
             local ok,n=pcall(access.get_node,p)
-            if not ok or type(n)~='table' or type(n.name)~='string' then col.invalid=true; return col end
+            if not ok or type(n)~='table' or type(n.name)~='string' then bad=true; break end
             local mok,m=pcall(access.has_metadata,p); local pok,pr=pcall(access.is_protected,p,terrain.owner)
             local tok,t=pcall(has_timer,p)
-            if not mok or type(m)~='boolean' or not pok or type(pr)~='boolean' or not tok or type(t)~='boolean' then col.invalid=true; return col end
+            if not mok or type(m)~='boolean' or not pok or type(pr)~='boolean' or not tok or type(t)~='boolean' then bad=true; break end
             local cok,c=pcall(classify,n,m)
-            if not cok or type(c)~='table' or c.kind=='unknown' then col.invalid=true; return col end
-            col.nodes[y]={x=x,y=y,z=z,name=n.name,param2=n.param2 or 0,kind=c.kind,material=c.material,
+            if not cok or type(c)~='table' or c.kind=='unknown' then bad=true; break end
+            local node={x=x,y=y,z=z,name=n.name,param2=n.param2 or 0,kind=c.kind,material=c.material,
                 has_metadata=m,protected=pr,has_timer=t}
+            nodes[y]=node
+            if not top then
+                if node.kind=='air' then
+                    if not clear(node) then bad=true; break end
+                else
+                    top=y
+                    if role=='water' then
+                        if y~=w or node.name~='mcl_core:water_source' or not safe(node) then bad=true; break end
+                    elseif (y~=w and y~=w+1) or node.kind~='natural' or not safe(node) then bad=true; break end
+                end
+            elseif role=='land' and y==top-1 and (node.kind~='natural' or not safe(node)) then bad=true; break end
         end
-        local ok,light=pcall(access.get_natural_light,{x=x,y=b.max_y,z=z},0.5)
-        if not ok or light~=15 or col.nodes[b.max_y].kind~='air' then col.invalid=true; return col end
-        for y=b.max_y,b.min_y,-1 do
-            local n=col.nodes[y]
-            if n.kind~='air' then col.top=y; break end
+        if not bad and not top then bad=true end
+        if not bad then
+            local ok,light=pcall(access.get_natural_light,{x=x,y=b.max_y,z=z},0.5)
+            if not ok or light~=15 then bad=true end
         end
-        return col
+        if bad then cache[key]=false; return nil end
+        M.columns=M.columns+1
+        cache[key]=nodes
+        return nodes
     end
-    local function clear(n) return n and n.kind=='air' and not n.protected and not n.has_metadata and not n.has_timer end
-    local function safe(n) return n and not n.protected and not n.has_metadata and not n.has_timer end
-    local function water(c,w)
-        local n=c.nodes[w]
-        return not c.invalid and c.top==w and n and n.name=='mcl_core:water_source' and safe(n)
-            and clear(c.nodes[w+1]) and clear(c.nodes[w+2]) and clear(c.nodes[w+3]) and clear(c.nodes[w+4])
+
+    -- Survey-only geometry of one site: returns w, first water row and broad
+    -- water row, or nil. Mirrors the live rules of the original search.
+    local function shape(s,dx,dz,lx,lz)
+        local function pos(row,side) return s.x+dx*row+lx*side,s.z+dz*row+lz*side end
+        local function wet(row,side,w) local x,z=pos(row,side); return surveyed_water(x,z,w) end
+        local function dry(row,side,w) local x,z=pos(row,side); return surveyed_land(x,z,w) end
+        local first=s.direct and 2 or 1
+        local w
+        for row=first,4 do for side=-1,1 do
+            local x,z=pos(row,side); local c=survey(x,z)
+            if c and c.w then w=c.w; break end
+        end if w then break end end
+        if not w or w+4>b.max_y or (s.direct and w~=endpoint.y and w~=endpoint.y-1) then return nil end
+        if not s.direct then for side=-1,1 do if not dry(0,side,w) then return nil end end end
+        local k
+        for row=first,4 do
+            local full=true
+            for side=-1,1 do
+                if not wet(row,side,w) then
+                    full=false
+                    if not dry(row,side,w) then return nil end
+                end
+            end
+            if full then k=row; break end
+        end
+        if not k then return nil end
+        local broad
+        for start=k,k+(s.direct and 2 or 0) do
+            local all=true
+            for row=start,start+13 do for side=-4,4 do
+                if not wet(row,side,w) then all=false; break end
+            end if not all then break end end
+            if all then broad=start; break end
+        end
+        if not broad then return nil end
+        for row=k,broad-1 do for side=-1,1 do if not wet(row,side,w) then return nil end end end
+        return w,k,broad
     end
-    local function land(c,w)
-        if c.invalid or not c.top then return false end
-        local y=c.top; local n=c.nodes[y]
-        return (y==w or y==w+1) and n.kind=='natural' and safe(n)
-            and safe(c.nodes[y-1]) and c.nodes[y-1].kind=='natural'
-            and clear(c.nodes[y+1]) and clear(c.nodes[w+2]) and clear(c.nodes[w+3]) and clear(c.nodes[w+4])
+
+    -- Live check of a surveyed site. Returns a candidate or nil.
+    local function verify(s,dx,dz,h,w,k,broad)
+        local lx,lz=-dz,dx
+        M.sites=M.sites+1
+        local columns={}
+        for row=s.direct and 2 or 0,broad+13 do for side=-4,4 do
+            if row>=broad or math.abs(side)<=1 then
+                local x,z=s.x+dx*row+lx*side,s.z+dz*row+lz*side
+                local v=survey(x,z)
+                local role=v and v.w==w and 'water' or 'land'
+                local nodes=live(x,z,role,w)
+                if not nodes then return nil end
+                columns[#columns+1]=nodes
+            end
+        end end
+        local observations={}
+        for _,nodes in ipairs(columns) do
+            for y=b.max_y,w-1,-1 do
+                coroutine.yield('work')
+                observations[#observations+1]=copy(nodes[y])
+            end
+        end
+        local c={version=s.direct and 2 or 1,deck_start_row=s.direct and 2 or nil,broad_water_row=s.direct and broad or nil,material='mcl_core:wood',
+            landing={x=s.x,y=s.direct and endpoint.y or w+1,z=s.z},direction={x=dx,z=dz},arrival_heading=h,water_y=w,deck_y=w+1,
+            first_water_row=k,length=k+10,width=3,forward=s.forward,lateral=s.lateral,observations=observations}
+        return c
     end
+
     local function run()
+        local deferred={}
+        local function accept(c) state.candidates[#state.candidates+1]=c end
+        local function room() return M.sites<MAX_SITES and #state.candidates<MAX_RESULTS end
         for _,s in ipairs(sites) do
-            local dx,dz,h=s.dx or dx,s.dz or dz,s.heading or h
+            local dx,dz,hd=s.dx or dx,s.dz or dz,s.heading or h
             local lx,lz=-dz,dx
             coroutine.yield('work')
-            if state.metrics.sites>=MAX_SITES or #state.candidates>=MAX_RESULTS then break end
-            state.metrics.sites=state.metrics.sites+1
+            if not room() then break end
+            M.considered=M.considered+1
             -- Largest possible rectangle is rows 0..17, width nine.
             local inside=true
             for _,row in ipairs({s.direct and 2 or 0,s.direct and 19 or 17}) do for _,side in ipairs({-4,4}) do
@@ -153,56 +354,28 @@ function dock.new(terrain, endpoint, outward, access, classify, has_timer, cycle
                 if x<b.min_x or x>b.max_x or z<b.min_z or z>b.max_z then inside=false end
             end end
             if inside then
-                local function at(row,side) return column(s.x+dx*row+lx*side,s.z+dz*row+lz*side) end
-                local w
-                for row=s.direct and 2 or 1,4 do for side=-1,1 do
-                    local c=at(row,side); local n=c.top and c.nodes[c.top]
-                    if n and n.name=='mcl_core:water_source' then w=c.top; break end
-                end if w then break end end
-                if w and w+4<=b.max_y and (not s.direct or w==endpoint.y or w==endpoint.y-1) then
-                    local valid=true
-                    if not s.direct then for side=-1,1 do if not land(at(0,side),w) then valid=false end end end
-                    local k
-                    if valid then for row=s.direct and 2 or 1,4 do
-                        local full=true
-                        for side=-1,1 do local c=at(row,side)
-                            if not water(c,w) then full=false; if not land(c,w) then valid=false end end
-                        end
-                        if full then k=row; break end
-                        if not valid then break end
-                    end end
-                    local broad
-                    if k and valid then
-                        for start=k,k+(s.direct and 2 or 0) do
-                            local all=true
-                            for row=start,start+13 do for side=-4,4 do
-                                if not water(at(row,side),w) then all=false; break end
-                            end if not all then break end end
-                            if all then broad=start; break end
-                        end
-                        if broad then
-                            for row=k,broad-1 do for side=-1,1 do
-                                if not water(at(row,side),w) then valid=false end
-                            end end
-                        else valid=false end
-                    else valid=false end
-                    if valid then
-                        local observations={}
-                        for row=s.direct and 2 or 0,broad+13 do for side=-4,4 do
-                            if row>=broad or math.abs(side)<=1 then
-                                local c=at(row,side)
-                                for y=b.min_y,b.max_y do
-                                    coroutine.yield('work')
-                                    observations[#observations+1]=copy(c.nodes[y])
-                                end
-                            end
-                        end end
-                        state.candidates[#state.candidates+1]={version=s.direct and 2 or 1,deck_start_row=s.direct and 2 or nil,broad_water_row=s.direct and broad or nil,material='mcl_core:wood',landing={x=s.x,y=s.direct and endpoint.y or w+1,z=s.z},
-                            direction={x=dx,z=dz},arrival_heading=h,water_y=w,deck_y=w+1,first_water_row=k,
-                            length=k+10,width=3,forward=s.forward,lateral=s.lateral,observations=observations}
+                local w,k,broad=shape(s,dx,dz,lx,lz)
+                if not w then M.survey_rejected=M.survey_rejected+1
+                else
+                    -- Two rows past the tip (deck rows 0..length-1).
+                    local length=k+10
+                    if not boat(s.x+dx*(length+1),s.z+dz*(length+1),w) then M.boat_rejected=M.boat_rejected+1
+                    elseif not s.direct and not reachable(s.x,s.z,hd,w+1) then
+                        M.deferred=M.deferred+1
+                        deferred[#deferred+1]={s=s,dx=dx,dz=dz,h=hd,w=w,k=k,broad=broad}
+                    else
+                        local c=verify(s,dx,dz,hd,w,k,broad)
+                        if c then accept(c) end
                     end
                 end
             end
+        end
+        -- Landings needing a long loop are tried last, in the same order.
+        for _,d in ipairs(deferred) do
+            coroutine.yield('work')
+            if not room() then break end
+            local c=verify(d.s,d.dx,d.dz,d.h,d.w,d.k,d.broad)
+            if c then accept(c) end
         end
         state.status='succeeded'
     end
@@ -212,7 +385,16 @@ function dock.new(terrain, endpoint, outward, access, classify, has_timer, cycle
         if not integer(max_work) or max_work<1 then self.status='failed'; self.error={code='invalid_config',reason='invalid slice'}; shared.cache={}; shared.active=false; return self end
         for _=1,max_work do
             local ok,why=coroutine.resume(co)
-            if not ok then self.status='failed'; self.error={code=why:find('observation_budget',1,true) and 'observation_budget' or 'inspection_failed',reason=tostring(why)}; break end
+            if not ok then
+                local budget=tostring(why):find('observation_budget',1,true)
+                if budget and #self.candidates>0 then
+                    -- Sites already found are kept; the result says it was cut short.
+                    self.status='succeeded'; self.truncated=true; self.metrics.truncated=true
+                else
+                    self.status='failed'; self.error={code=budget and 'observation_budget' or 'inspection_failed',reason=tostring(why)}
+                end
+                break
+            end
             if coroutine.status(co)=='dead' then break end
         end
         if self.status~='running' then
