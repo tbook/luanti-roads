@@ -433,7 +433,7 @@ test('an endpoint beside the target has no landing room: no approach is offered 
     assert(#assert(w.dest.providers.road:nearby(h.road(b).endpoint, 512, 32)).items == 0)
     assert(h.run_cycle(b))
     local attempt, road = last_attempt(h, b)
-    assert(road.state == 'stopped' and #attempt.candidates == 0 and #attempt.targets == 2, road.state)
+    assert(road.state == 'stopped' and #attempt.candidates == 0 and #attempt.targets == 4, road.state) -- 96, 64, 48 and 32
     assert(road.stop.attempted[1].kind == 'fallback' and road.stop.reason, 'blocked, with every attempt explained')
     assert(attempt.scan.providers.road == 'ok' and attempt.scan.status == 'complete')
     assert(same(before, a_snapshot(h)) and writes_in_a(w) == nil and touches_a(h, b) == nil, 'never crosses or paves over the road')

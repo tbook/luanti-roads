@@ -213,8 +213,10 @@ smoothly toward these bounded goals. Do not relax the seam to make progress.
    destination. Re-scan even after successful partial progress next cycle.
 5. Attempt candidates sequentially. A failed route/composition uses its actual
    work allocation; release its snapshot before trying another. If no candidate
-   succeeds, try directional fallback (96 then 64 nodes). A successful candidate
-   produces at most one constructed segment, not a second fallback segment.
+   succeeds, try directional fallback (96 then 64 nodes), then a bridge, then the
+   short land targets (48 then 32 nodes, #166), then a terminal dock (#166 section
+   below). A successful candidate produces at most one constructed segment, not a
+   second fallback segment.
 6. Persist intent, revalidate guards and build. Publish a new endpoint only
    after full success and seam readback. A valid final attachment stops this
    road as `connected`. All attempts failing stops it as `blocked`, with the
@@ -225,8 +227,8 @@ Budget partition makes fallback a real attempt, not an unreachable code path:
 | Resource | Whole cycle ceiling | Destination portion | Reserved fallback portion |
 | --- | --- | --- | --- |
 | Distinct generated/surveyed mapchunks | 96 | at most 64 | at least 32 unused slots |
-| Search expansions | 150,000 | at most 100,000 (50,000 each) | 50,000 total |
-| Attempts | 4 | 2 | 2 |
+| Search expansions | 150,000 | at most 100,000 (50,000 each) | 62,000 total (#166; was 50,000) |
+| Attempts | 6 | 2 | 4 (96, 64, 48, 32) |
 
 Count unioned mapchunks before emerge, including failed/partial surveys. Count
 repeated search work, not only successful work. Fallback can reuse chunks from
@@ -629,7 +631,8 @@ Implemented in `src/growth.lua` (cycle orchestration), with presentation in
 - Chunks: one union across attempts. A destination attempt that would raise the
   union above 64 is refused with `survey_budget` before survey; fallback may reach
   96 and reuses counted chunks.
-- Expansions: a destination attempt gets `min(50,000, remaining - 50,000)`. Each
+- Expansions: a destination attempt gets `min(50,000, remaining - 62,000)` (#166
+  raised the reserve from 50,000). Each
   fallback attempt gets `floor(remaining / fallback attempts left)`, so unused
   destination allowance passes to fallback and the last attempt takes the rest.
   An exhausted allowance fails only its attempt.
@@ -940,3 +943,46 @@ or `replanned`) instead of `stopped`.
   `error.hold`. Automatic outward starts and village departures give the attempt back
   (`tried`, `starts`, `dirs`, and the village side) and retry that settlement or village
   after the same backoff, per settlement, without touching the persisted transient count.
+
+## #166 shorter and wider land targets
+
+A road that ended in woodland about 38 nodes short of a diagonal coast had no land target
+(96 and 64 ahead were open sea), no bridge site and no dock site. The cycle now tries
+shorter targets before it gives up.
+
+- **Order.** Destinations, long land targets (96, 64), bridge, short land targets (48, 32),
+  terminal dock, stop. A terminal dock ends the road for good, so it still comes last.
+- **Survey reuse.** The short phase reuses the first completed fallback survey and its
+  obstacle mask, exactly as bridge and dock discovery do (`dock_terrain`, `dock_mask`). It
+  adds no chunks and starts no survey; without a completed fallback survey the short
+  targets are logged as `skipped`. Every short target lies inside that survey (it covers
+  start to 96 ahead).
+- **Goals.** Each target tries lattice-aligned sideways offsets, nearest first: 0, +-8, +-16,
+  +-24 (as before, always inside the survey's 32-node margin). Targets of 64 nodes or less
+  also try +-32, +-40 and +-48, but only a goal whose column lies at least `GOAL_MARGIN`
+  (4) nodes inside the surveyed bounds. The survey margin is 32 nodes rounded out to
+  whole mapchunks, so how far sideways it reaches depends on where the road sits in its
+  chunks (32 to 111 nodes); wide goals therefore appear only when the survey really covers
+  them, and no survey is widened (that would add chunks and change every cycle). The 96
+  node target keeps its near offsets and behaves as before. The nominal goal still keeps
+  the whole allowance of its attempt; side goals are only tried when it is unusable, and
+  they share what remains (the denominator is now the number of kept goals).
+- **Progress.** Every directional goal must advance at least `MIN_ADVANCE` (32) along the
+  preferred direction. The shortest target is 32 ahead, so the check never fails for a
+  fallback target and only guards the lattice arithmetic.
+- **Budget.** Short targets have their own 12,000 expansions, split evenly over the targets
+  still to run (6,000 each, the second takes what the first leaves), and never spend the
+  12,000 kept for the dock: the allowance is capped at `remaining - 12,000`. The reserve
+  that destination attempts may not touch grew from 50,000 to 62,000 (30,000 long land,
+  8,000 bridge, 12,000 short land, 12,000 dock), so the long targets keep their 30,000. A
+  second destination attempt can lose up to 12,000 expansions of its 50,000 when the first
+  one spent everything. A dry but unreachable goal fails its own attempt only.
+- **Towns hold.** The #163 wait is decided before the bridge, so a hold that masked the
+  survey still waits and short targets are not attempted (they reuse the masked survey, so
+  they could only fail or build around the possible site). No bridge or dock is built.
+- **Records.** Each short target appears in the attempt's `targets` (`kind = "short"`, with
+  its length and outcome, or `skipped` with a reason) and the attempt stores a small
+  `short = {ran, used_expansions, remaining_expansions, reason}`. `/roads_grow status`
+  shows `N node fallback` per distance and a `Short land targets` line. Record size stays
+  bounded (two more target entries).
+- **Stop reason.** As before, the last concrete error of the last attempt that ran.

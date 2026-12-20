@@ -18,6 +18,10 @@ policy.TOTAL_LIMIT = 1024       -- descriptors inspected per cycle, shared by al
 policy.FINAL_RANGE = 192        -- planner endpoint separation limit
 policy.WAYPOINT_LENGTH = 96     -- distant steering target, nodes
 policy.FALLBACK_LENGTHS = {96, 64}
+policy.SHORT_LENGTHS = {48, 32} -- tried after the long targets and a bridge, before a terminal dock (#166)
+policy.NEAR_OFFSETS = {0, 8, -8, 16, -16, 24, -24}  -- sideways goal offsets, nearest first (inside any survey margin)
+policy.WIDE_OFFSETS = {32, -32, 40, -40, 48, -48}   -- only used where the survey covers them
+policy.WIDE_MAX_LENGTH = 64     -- the 96 node target keeps the near offsets only
 policy.MIN_ADVANCE = 32         -- a waypoint must close at least this distance
 policy.MAX_CANDIDATES = 2
 policy.KINDS = {"town", "village", "road"}   -- scan and report order
@@ -160,6 +164,29 @@ function policy.fallback(endpoint, preferred)
     for i, length in ipairs(policy.FALLBACK_LENGTHS) do
         result[i] = {length = length,
             target = {x = endpoint.x + length * preferred.x, z = endpoint.z + length * preferred.z}}
+    end
+    return result
+end
+
+-- Directional targets shorter than the long fallbacks, longest first. They are
+-- only used after the long targets and a bridge have failed.
+function policy.short(endpoint, preferred)
+    local result = {}
+    for i, length in ipairs(policy.SHORT_LENGTHS) do
+        result[i] = {length = length,
+            target = {x = endpoint.x + length * preferred.x, z = endpoint.z + length * preferred.z}}
+    end
+    return result
+end
+
+-- Sideways goal offsets for a directional target of `length`, nearest first.
+-- Offsets beyond NEAR_OFFSETS are listed last; the caller keeps only those the
+-- survey covers with margin.
+function policy.offsets(length)
+    local result = {}
+    for _, o in ipairs(policy.NEAR_OFFSETS) do result[#result + 1] = o end
+    if length <= policy.WIDE_MAX_LENGTH then
+        for _, o in ipairs(policy.WIDE_OFFSETS) do result[#result + 1] = o end
     end
     return result
 end

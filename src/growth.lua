@@ -14,13 +14,15 @@ local MAX_CHUNKS = 96             -- distinct mapchunks in the whole cycle
 local DEST_CHUNKS = 64            -- destination attempts stop here; 32 stay for fallback
 local MAX_EXPANSIONS = 150000
 local DEST_EXPANSIONS = 50000     -- per destination attempt
-local RESERVED_EXPANSIONS = 50000 -- never spent by destination attempts
+local RESERVED_EXPANSIONS = 62000 -- never spent by destination attempts
 local DOCK_EXPANSIONS = 12000
+local SHORT_EXPANSIONS = 12000    -- short land targets (#166), after the bridge and before the dock
 local DOCK_PER_CANDIDATE = 4000
 local BRIDGE_EXPANSIONS = 8000    -- two candidates of 4000 each, taken from the land fallback
 local BRIDGE_PER_CANDIDATE = 4000
-local LAND_FALLBACK_EXPANSIONS = RESERVED_EXPANSIONS - DOCK_EXPANSIONS - BRIDGE_EXPANSIONS
-local MAX_ATTEMPTS = 4            -- 2 destination + 2 fallback
+local LAND_FALLBACK_EXPANSIONS = RESERVED_EXPANSIONS - DOCK_EXPANSIONS - BRIDGE_EXPANSIONS - SHORT_EXPANSIONS
+local MAX_ATTEMPTS = 6            -- 2 destination + 2 long fallback + 2 short fallback
+local GOAL_MARGIN = 4             -- a goal beyond the near offsets keeps this many surveyed nodes around it
 local MAX_REJECTED = 8            -- rejected destinations kept in an attempt summary
 local MAX_CENTERLINE = 1024
 local MAX_COLUMNS = 50000
@@ -654,6 +656,12 @@ function growth.new(ops)
     end
 
     ------------------------------------------------------------ summaries
+    -- Small durable summary of the short land phase (#166); the lengths tried are
+    -- listed with the attempt's targets.
+    local function short_summary(short)
+        return {ran = short.ran or false, used_expansions = short.used_expansions,
+            remaining_expansions = short.remaining_expansions, reason = short.reason}
+    end
     local function trimmed(road)
         local attempts = {}
         for i = math.max(1, #(road.attempts or {}) - store.LIMITS.attempts + 1), #(road.attempts or {}) do
@@ -670,7 +678,7 @@ function growth.new(ops)
         local act = self.active and self.active.road_id == road_id and self.active or nil
         local latest = road.attempts and road.attempts[#road.attempts] or nil
         local view = act and {scan = act.scan, candidates = act.candidates, rejected = act.rejected, dock = act.dock,
-            bridge = act.bridge} or latest or {}
+            bridge = act.bridge, short = act.short and short_summary(act.short) or nil} or latest or {}
         local timings
         if act then
             timings = copy(act.timings)
@@ -689,13 +697,14 @@ function growth.new(ops)
             retired = copy(road.retired), attempts = trimmed(road), next_seq = road.next_seq,
             stage = act and act.stage or nil, timings = timings, active = act ~= nil, explanation = CONSERVATIVE[road.state],
             scan = copy(view.scan), candidates = copy(view.candidates), rejected = copy(view.rejected), dock = copy(view.dock),
-            bridge = copy(view.bridge),
+            bridge = copy(view.bridge), short = copy(view.short),
             result = latest and latest.result or nil, connected = copy(road.connected), completion = copy(road.completion),
             budgets = {chunks = MAX_CHUNKS, expansions = MAX_EXPANSIONS, destination_chunks = DEST_CHUNKS,
                 reserved_chunks = MAX_CHUNKS - DEST_CHUNKS, destination_expansions = DEST_EXPANSIONS,
                 reserved_expansions = RESERVED_EXPANSIONS, attempts = MAX_ATTEMPTS,
                 dock_expansions = DOCK_EXPANSIONS, dock_per_candidate = DOCK_PER_CANDIDATE,
                 bridge_expansions = BRIDGE_EXPANSIONS, bridge_per_candidate = BRIDGE_PER_CANDIDATE,
+                short_expansions = SHORT_EXPANSIONS,
                 used_chunks = act and act.agg.chunks or nil, used_expansions = act and act.agg.expansions or nil}}
     end
     -- The latest segment's bridge, when it is one. Reads one segment record, so it
@@ -763,7 +772,8 @@ function growth.new(ops)
             result = result, scan = copy(act.scan), candidates = copy(act.candidates), rejected = copy(act.rejected),
             targets = copy(act.log), chunks = act.agg.chunks, expansions = act.agg.expansions,
             dock = copy(act.dock or {ran = false, remaining_expansions = DOCK_EXPANSIONS}),
-            bridge = copy(act.bridge or {ran = false, remaining_expansions = BRIDGE_EXPANSIONS})}
+            bridge = copy(act.bridge or {ran = false, remaining_expansions = BRIDGE_EXPANSIONS}),
+            short = act.short and short_summary(act.short) or {ran = false, remaining_expansions = SHORT_EXPANSIONS}}
         while #road.attempts > store.LIMITS.attempts do table.remove(road.attempts, 1) end
     end
 
@@ -939,7 +949,7 @@ function growth.new(ops)
         act.stage, act.stage_at = stage, now
     end
 
-    local next_attempt, next_bridge, next_dock
+    local next_attempt, next_bridge, next_short, next_dock
 
     local function record_attempt(act, outcome, err)
         local a = act.attempt or {}
@@ -975,6 +985,11 @@ function growth.new(ops)
         if not RETRYABLE_LAND[err.code] then
             record_attempt(act, err.code, err)
             return finish_zero(act, err)
+        end
+        if act.attempt and act.attempt.kind == "short" then
+            act.search, act.goals = nil, nil
+            record_attempt(act, err.code, err)
+            return later(act, function() next_short(act) end, 0)
         end
         act.survey, act.search, act.terrain = nil, nil, nil
         record_attempt(act, err.code, err)
@@ -1343,6 +1358,7 @@ function growth.new(ops)
         act.attempt_expansions = act.attempt_expansions + delta
         act.agg.expansions = act.agg.expansions + delta
         if act.attempt.kind == "fallback" then act.land_expansions = act.land_expansions + delta end
+        if act.attempt.kind == "short" then act.short.used_expansions = act.short.used_expansions + delta end
         if result.status == "running" then return later(act, function() search_slice(act) end, 0) end
         if result.status == "succeeded" then return compose_route(act, result.route) end
         if result.status == "cancelled" then return finish_zero(act, error_result("cancelled", "search cancelled"), "cancelled") end
@@ -1373,6 +1389,33 @@ function growth.new(ops)
             claims[#claims + 1] = {id = claim.id, kind = claim.kind, side = claim.side or "destination"}
         end
         return claims
+    end
+
+    -- Goals of one directional attempt: the target and lattice-aligned sideways
+    -- offsets, nearest first. They share the survey and obstacle masks. Near
+    -- offsets stay inside the survey's 32-node margin. Wider ones (#166) are kept
+    -- only when the surveyed bounds cover them with GOAL_MARGIN to spare. Every
+    -- goal must advance at least MIN_ADVANCE along the preferred direction.
+    local function directional_goals(act, terrain)
+        local a, start = act.attempt, act.patch.endpoint
+        if a.kind ~= "fallback" and a.kind ~= "short" then return {{x = a.target.x, z = a.target.z}} end
+        local dx, dz = a.target.x - start.x, a.target.z - start.z
+        local side_x, side_z = 0, 0
+        if math.abs(dx) >= math.abs(dz) then side_z = 1 else side_x = 1 end
+        local pref, b = act.road.preferred, terrain.bounds
+        local goals = {}
+        for _, offset in ipairs(policy.offsets(a.length)) do
+            local g = {x = a.target.x + side_x * offset, z = a.target.z + side_z * offset}
+            local covered = true
+            if math.abs(offset) > policy.NEAR_OFFSETS[#policy.NEAR_OFFSETS] then
+                covered = type(b) == "table" and g.x - GOAL_MARGIN >= b.min_x and g.x + GOAL_MARGIN <= b.max_x
+                    and g.z - GOAL_MARGIN >= b.min_z and g.z + GOAL_MARGIN <= b.max_z
+            end
+            if covered and (g.x - start.x) * pref.x + (g.z - start.z) * pref.z >= policy.MIN_ADVANCE then
+                goals[#goals + 1] = g
+            end
+        end
+        return goals
     end
 
     local function resolve_and_search(act, terrain)
@@ -1444,18 +1487,7 @@ function growth.new(ops)
                             ground = copy(start), resolved = copy(start)},
                         goal = copy(arrival.goal)}}
             else
-                -- Directional goals share the original survey and obstacle masks.
-                -- Offsets are lattice aligned and remain inside its 32-node margin.
-                local offsets = act.attempt.kind == "fallback" and {0, 8, -8, 16, -16, 24, -24} or {0}
-                act.goals = {}
-                local dx = act.attempt.target.x - start.x
-                local dz = act.attempt.target.z - start.z
-                local side_x, side_z = 0, 0
-                if math.abs(dx) >= math.abs(dz) then side_z = 1 else side_x = 1 end
-                for _, offset in ipairs(offsets) do
-                    act.goals[#act.goals + 1] = {x = act.attempt.target.x + side_x * offset,
-                        z = act.attempt.target.z + side_z * offset}
-                end
+                act.goals = directional_goals(act, wrapped)
                 act.goal_index, act.goal_error, act.endpoint_error, act.water_error = 0, nil, nil, nil
                 return next_goal(act)
             end
@@ -1622,7 +1654,7 @@ function growth.new(ops)
         end
         local left = 0
         for i = act.index, #act.list do if act.list[i].kind == "fallback" then left = left + 1 end end
-        return math.floor(math.max(0, math.min(remaining - DOCK_EXPANSIONS - BRIDGE_EXPANSIONS,
+        return math.floor(math.max(0, math.min(remaining - DOCK_EXPANSIONS - BRIDGE_EXPANSIONS - SHORT_EXPANSIONS,
             LAND_FALLBACK_EXPANSIONS - act.land_expansions)) / math.max(1, left))
     end
 
@@ -1722,7 +1754,7 @@ function growth.new(ops)
                 or act.agg.expansions >= MAX_EXPANSIONS then
                 act.bridge.reason = not act.dock_terrain and "no completed fallback survey"
                     or "bridge discovery unavailable or cycle exhausted"
-                return next_dock(act)
+                return next_short(act)
             end
             local ok, why = check_seam(act.patch, act.start_owner)
             if not ok then return finish_zero(act, why) end
@@ -1732,7 +1764,7 @@ function growth.new(ops)
                 act.road.preferred, wrapped, ops.classify, ops.has_timer, {}, act.patch, ops.bridge_geometry)
             if not made or not job then
                 act.bridge.reason = "bridge discovery could not start"
-                return next_dock(act)
+                return next_short(act)
             end
             act.bridge_job = job
             set_stage(act, "bridge_discovery")
@@ -1748,7 +1780,7 @@ function growth.new(ops)
                 act.bridge_job = nil
                 if result.status ~= "succeeded" then
                     act.bridge.reason = "bridge discovery failed: " .. tostring(result.error and result.error.code)
-                    return next_dock(act)
+                    return next_short(act)
                 end
                 act.bridge_candidates = result.candidates
                 act.bridge.qualified = #result.candidates
@@ -1760,10 +1792,10 @@ function growth.new(ops)
         end
         act.bridge_index = act.bridge_index + 1
         local candidate = act.bridge_candidates and act.bridge_candidates[act.bridge_index]
-        if not candidate then return next_dock(act) end
+        if not candidate then return next_short(act) end
         local remaining = math.min(BRIDGE_PER_CANDIDATE, BRIDGE_EXPANSIONS - act.bridge.used_expansions,
             MAX_EXPANSIONS - act.agg.expansions)
-        if remaining < 1 then return next_dock(act) end
+        if remaining < 1 then return next_short(act) end
         local good, why = check_seam(act.patch, act.start_owner)
         if not good then return finish_zero(act, why) end
         act.attempt = {kind = "bridge", candidate = candidate}
@@ -1797,6 +1829,54 @@ function growth.new(ops)
         act.search, act.search_expansions = search, 0
         set_stage(act, "bridge_search")
         return search_slice(act)
+    end
+
+    -- Short land targets (#166), tried after the long targets and any bridge and
+    -- before a terminal dock. They reuse the first completed fallback survey and
+    -- obstacle mask like bridges and docks, so they add no chunks. They have their
+    -- own expansion share; the dock's share is never spent here. Targets that
+    -- cannot run are listed in the attempt record as skipped.
+    local function skip_short(act, from, reason)
+        for i = from, #act.short.list do
+            local f = act.short.list[i]
+            act.log[#act.log + 1] = {kind = "short", length = f.length, outcome = "skipped", reason = reason,
+                chunks_new = 0, expansions = 0}
+        end
+        act.short.reason = reason
+    end
+
+    next_short = function(act)
+        if not act.short then
+            local list = policy.short(act.patch.endpoint, act.road.preferred)
+            act.short = {list = list, index = 0, used_expansions = 0, remaining_expansions = SHORT_EXPANSIONS}
+        end
+        local short = act.short
+        short.remaining_expansions = SHORT_EXPANSIONS - short.used_expansions
+        short.index = short.index + 1
+        local f = short.list[short.index]
+        if not f then return next_dock(act) end
+        if not act.dock_terrain then
+            skip_short(act, short.index, "no completed fallback survey")
+            return next_dock(act)
+        end
+        local budget = math.min(short.remaining_expansions, MAX_EXPANSIONS - act.agg.expansions - DOCK_EXPANSIONS)
+        local allowance = math.floor(math.max(0, budget) / (#short.list - short.index + 1))
+        if allowance < 1 then
+            skip_short(act, short.index, "short target allowance exhausted or reserved for the dock")
+            return next_dock(act)
+        end
+        local ok, why = check_seam(act.patch, act.start_owner)
+        if not ok then return finish_zero(act, why) end
+        act.attempt = {kind = "short", length = f.length, target = copy(f.target)}
+        act.attempt_chunks, act.attempt_expansions = 0, 0
+        act.attachment, act.joined, act.claims = nil, nil, copy(act.base_claims)
+        act.terrain, act.mask = act.dock_terrain, act.dock_mask
+        act.allowance = allowance
+        short.ran = true
+        act.goals = directional_goals(act, act.terrain)
+        act.goal_index, act.goal_error, act.endpoint_error, act.water_error = 0, nil, nil, nil
+        set_stage(act, "resolving")
+        return next_goal(act)
     end
 
     -- Reuse the first completed directional survey. Discovery loads existing

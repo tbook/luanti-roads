@@ -657,7 +657,7 @@ local function road_summary(state, activation)
     return {road_id = A, state = state, revision = 1, endpoint = {x = 0, y = 0, z = 0}, local_heading = 0,
         preferred = {x = 1, z = 0}, source = {settlement_id = 's', exit_id = 'e'}, origin_op_id = 'op', segments = 1,
         activation = activation, attempts = {}, budgets = {chunks = 96, destination_chunks = 64, reserved_chunks = 32,
-        expansions = 150000, destination_expansions = 50000, reserved_expansions = 50000, attempts = 4}}
+        expansions = 150000, destination_expansions = 50000, reserved_expansions = 62000, attempts = 6}}
 end
 
 test('status text explains disabled automatic growth, queued waiting, arming and blocked endpoints', function()

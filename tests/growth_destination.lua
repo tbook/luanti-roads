@@ -311,13 +311,17 @@ test('destination attempts reserve bounded land and dock allowances', function()
     install_attachment(h)
     failing_planner(h, 'expansion_budget')
     assert(h.run_cycle(road_id))
-    assert(#h.allowances == 4)
-    assert(h.allowances[1] == 50000 and h.allowances[2] == 50000, 'each destination attempt is capped at 50,000')
+    -- 2 destination + 2 long fallback + 2 short fallback searches.
+    assert(#h.allowances == 6)
+    assert(h.allowances[1] == 50000 and h.allowances[2] == 38000,
+        'a destination attempt never touches the 62,000 reserved for fallback')
     assert(h.allowances[3] == 15000 and h.allowances[4] == 15000, 'land fallback shares 30,000')
+    assert(h.allowances[5] == 6000 and h.allowances[6] == 6000, 'short targets share 12,000')
     local road = h.road(road_id)
     assert(road.state == 'stopped' and road.stop.code == 'expansion_budget' and h.builds == 0)
-    assert(#road.stop.attempted == 4 and road.stop.attempted[1].kind == 'destination' and road.stop.attempted[4].kind == 'fallback')
-    assert(road.attempts[1].expansions == 130000)
+    assert(#road.stop.attempted == 6 and road.stop.attempted[1].kind == 'destination' and road.stop.attempted[4].kind == 'fallback'
+        and road.stop.attempted[5].kind == 'short' and road.stop.attempted[6].length == 32)
+    assert(road.attempts[1].expansions == 50000 + 38000 + 30000 + 12000 and road.attempts[1].short.used_expansions == 12000)
 
     -- Unspent destination allowance does not enlarge the bounded land share.
     h = harness()
@@ -326,11 +330,11 @@ test('destination attempts reserve bounded land and dock allowances', function()
     install_attachment(h, {reject = 'scripted'})
     failing_planner(h, 'bounded_no_route')
     assert(h.run_cycle(road_id))
-    assert(#h.allowances == 2 and h.allowances[1] == 15000
-        and h.allowances[2] == 30000 - 10,
+    assert(#h.allowances == 4 and h.allowances[1] == 15000
+        and h.allowances[2] == 30000 - 10 and h.allowances[3] == 6000 and h.allowances[4] == 12000 - 10,
         'the second fallback attempt takes everything the first left')
     local stop = h.road(road_id).stop
-    assert(stop.code == 'bounded_no_route' and #stop.attempted == 4 and h.surveys == 2)
+    assert(stop.code == 'bounded_no_route' and #stop.attempted == 6 and h.surveys == 2) -- 2 rejected destinations, 2 long and 2 short targets
 end)
 
 test('a destination that exhausts its own allowance does not end the cycle: fallback still builds', function()
@@ -441,10 +445,10 @@ test('a wholly blocked cycle stops with the last concrete error and every attemp
     failing_planner(h, 'bounded_no_route')
     assert(h.run_cycle(road_id))
     local road = h.road(road_id)
-    assert(road.state == 'stopped' and road.stop.code == 'bounded_no_route' and #road.stop.attempted == 4)
+    assert(road.state == 'stopped' and road.stop.code == 'bounded_no_route' and #road.stop.attempted == 6)
     local kinds = {}
     for i, e in ipairs(road.stop.attempted) do kinds[i] = e.kind..(e.length and (':'..e.length) or '')..':'..e.outcome end
-    assert(table.concat(kinds, ' ') == 'destination:144:bounded_no_route destination:152:bounded_no_route fallback:96:bounded_no_route fallback:64:bounded_no_route', table.concat(kinds, ' '))
+    assert(table.concat(kinds, ' ') == 'destination:144:bounded_no_route destination:152:bounded_no_route fallback:96:bounded_no_route fallback:64:bounded_no_route short:48:bounded_no_route short:32:bounded_no_route', table.concat(kinds, ' '))
     assert(h.builds == 0 and h.writes == 0 and road.pending == nil and road.revision == 1 and h.jobs.active == nil)
     assert(h.growth_store:claim('exit:town-b/b/west') == nil and h.growth_store:claim('exit:town-c/c/west') == nil)
     -- Revisits do not retry; only a deliberate retry does.
@@ -454,7 +458,7 @@ test('a wholly blocked cycle stops with the last concrete error and every attemp
     local cmds = commands_for(h)
     local ok, text = cmds.roads_grow.func('admin', 'status '..road_id)
     assert(ok and text:find('Blocked: bounded_no_route', 1, true) and text:find('Attempted: destination b/west (final) bounded_no_route; '
-        .. 'destination c/west (final) bounded_no_route; 96 node fallback bounded_no_route; 64 node fallback bounded_no_route.', 1, true), text)
+        .. 'destination c/west (final) bounded_no_route; 96 node fallback bounded_no_route; 64 node fallback bounded_no_route; 48 node fallback bounded_no_route; 32 node fallback bounded_no_route.', 1, true), text)
     h.planner_wrap = nil
     ok, text = cmds.roads_grow.func('admin', 'retry '..road_id)
     assert(ok and text:find('Retry started', 1, true), text)
@@ -580,9 +584,9 @@ test('/roads_grow shows the scan, selection, rejections, fallback and limits for
     assert(text:find('scan possibly_truncated (town=ok, village=absent, road=absent); 3 descriptors inspected.', 1, true), text)
     assert(text:find('Selected: town town-c approach c/west, final attachment, 144 nodes away.', 1, true), text)
     assert(text:find('Next candidate: town town-b approach b/west, waypoint attachment, 400 nodes away (waypoint: partial progress only).', 1, true), text)
-    assert(text:find('Directional fallback (96 then 64 nodes) follows', 1, true), text)
+    assert(text:find('Directional fallback (96 then 64 nodes, then 48 and 32 after a bridge attempt) follows', 1, true), text)
     assert(text:find('Rejected town approach s/east: outside_cone.', 1, true), text)
-    assert(text:find('Limits per cycle: 96 chunks (64 for destinations, 32 reserved for fallback), 150000 expansions (50000 per destination attempt, 50000 reserved for fallback), 4 attempts (used', 1, true), text)
+    assert(text:find('Limits per cycle: 96 chunks (64 for destinations, 32 reserved for fallback), 150000 expansions (50000 per destination attempt, 62000 reserved for fallback), 6 attempts (used', 1, true), text)
     h.run_until(function() return h.growth.active == nil end)
     ok, text = cmds.roads_grow.func('admin', 'status '..road_id)
     assert(ok and text:find('revision 2, endpoint (144.0, 0.0, 0.0)', 1, true), text)

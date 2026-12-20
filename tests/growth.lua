@@ -298,7 +298,7 @@ test('directional fallback tries bounded dry alternatives and reports water', fu
     local h = harness()
     local road_id = h.adopted()
     h.column_override = function(x)
-        if x == 144 or x == 112 then return {status = 'water', reason = 'obstruction above ground'} end
+        if x == 144 or x == 112 or x == 96 or x == 80 then return {status = 'water', reason = 'obstruction above ground'} end
     end
     h.run_cycle(road_id)
     assert(h.road(road_id).state == 'stopped' and h.road(road_id).stop.reason:find('water'))
@@ -344,7 +344,7 @@ test('a water nominal target and unreachable dry goals both appear in the stop',
     local h = harness()
     local road_id = h.adopted()
     h.column_override = function(x, z)
-        if (x == 144 or x == 112) and z == 0 then return {status = 'water'} end
+        if (x == 144 or x == 112 or x == 96 or x == 80) and z == 0 then return {status = 'water'} end
     end
     h.planner_wrap = function()
         return {step = function() return {status = 'failed', error = {code = 'bounded_no_route', reason = 'frontier exhausted'},
@@ -361,7 +361,7 @@ test('water observations identify alternate targets accurately', function()
         local h = harness()
         local road_id = h.adopted()
         h.column_override = function(x, z)
-            if x == 144 or x == 112 then
+            if x == 144 or x == 112 or x == 96 or x == 80 then
                 if z == 0 and nominal_unknown then return {status = 'unknown'} end
                 if z == 8 then return {status = 'water'} end
             end
@@ -380,7 +380,7 @@ test('water in a rejected goal cap survives later route failures', function()
     local h = harness()
     local road_id = h.adopted()
     h.column_override = function(x, z)
-        if (x == 144 or x == 112) and z == 1 then return {status = 'water'} end
+        if (x == 144 or x == 112 or x == 96 or x == 80) and z == 1 then return {status = 'water'} end
     end
     h.planner_wrap = function()
         return {step = function() return {status = 'failed', error = {code = 'bounded_no_route', reason = 'unreachable'},
@@ -401,7 +401,7 @@ test('unreachable dry nominal goals do not trigger lateral searches', function()
             metrics = {expansions = 1}} end}
     end
     h.run_cycle(road_id)
-    assert(count == 2 and h.surveys == 2 and h.road(road_id).stop.code == 'bounded_no_route')
+    assert(count == 4 and h.surveys == 2 and h.road(road_id).stop.code == 'bounded_no_route') -- 96, 64, 48 and 32 once each
 end)
 
 test('the nominal goal retains its full attempt search budget', function()
@@ -559,15 +559,15 @@ test('an edited seam stops extension without consuming anything or repairing it'
 end)
 
 test('the obstacle index masks stored roads and refuses dense or oversized coverage before surveying', function()
-    -- A long stored road across the corridor blocks both directional targets.
+    -- A long stored road across the corridor blocks every directional target (96, 64, 48 and 32).
     local h = harness()
     local road_id = h.adopted()
-    add_obstacle(h, 'wall:s1', wall(100, -200, 200))
+    add_obstacle(h, 'wall:s1', wall(64, -200, 200))
     local first_events = #h.events
     assert(h.run_cycle(road_id))
     local road = h.road(road_id)
     assert(road.state == 'stopped' and road.stop.code, 'blocked, not extended')
-    assert(road.revision == 1 and h.builds == 0 and h.nodes['100:0:0'] == nil)
+    assert(road.revision == 1 and h.builds == 0 and h.nodes['64:0:0'] == nil)
     assert(h.growth_store:entry('wall:s1') and #road.attempts == 1 and road.attempts[1].outcome == 'blocked')
     assert(h.growth_store:counts().segments == 2)
 
@@ -598,13 +598,14 @@ test('the obstacle index masks stored roads and refuses dense or oversized cover
     -- An obstacle registered while the search runs is caught by the composed-footprint recheck.
     h = harness()
     road_id = h.adopted()
-    h.on_planner = function() add_obstacle(h, 'late:s1', wall(100, -200, 200)) end
+    h.on_planner = function() add_obstacle(h, 'late:s1', wall(64, -200, 200)) end
     h.run_cycle(road_id)
     road = h.road(road_id)
     assert(road.state == 'stopped' and h.builds == 0 and road.attempts[1].targets[1].outcome == 'road_overlap',
         road.stop and road.stop.code)
-    -- The fallback target then sees the registered wall in its own complete coverage and is blocked.
-    assert((road.stop.code == 'bounded_no_route' or road.stop.code == 'expansion_budget') and road.revision == 1, road.stop.code)
+    -- The 64 node target then sees the registered wall in its own complete coverage and is blocked. The short
+    -- targets reuse the first fallback survey and mask, so the composed-footprint recheck catches the wall again.
+    assert(road.attempts[1].targets[2].outcome ~= 'road_overlap' and road.stop.code == 'road_overlap' and road.revision == 1, road.stop.code)
 end)
 
 ------------------------------------------------------------------ failures

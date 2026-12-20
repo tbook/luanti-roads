@@ -31,7 +31,7 @@ local function fail_ordinary(h)
     end
 end
 
--- Order: ordinary attempts first, then the bridge, then the dock.
+-- Order: long land attempts, the bridge, the short land attempts (#166), then the dock.
 do
     local order = {}
     local stub_bridge = {new = function()
@@ -77,7 +77,8 @@ do
         if what == 'dock_discovery' and not first_dock then first_dock = i end
     end
     assert(last_ordinary and first_bridge and first_dock, table.concat(order, ','))
-    assert(last_ordinary < first_bridge and first_bridge < first_dock, table.concat(order, ','))
+    assert(first_bridge < first_dock, table.concat(order, ','))
+    assert(table.concat(order, ',') == 'ordinary,ordinary,bridge_discovery,bridge,ordinary,ordinary,dock_discovery,dock', table.concat(order, ','))
     assert(bridge_expansions and bridge_expansions <= 4000)
     assert(s.state == 'stopped' and h.writes == 0 and h.builds == 0)
     assert(s.bridge.ran and s.bridge.qualified == 1 and #s.bridge.routes == 1 and s.bridge.routes[1].code == 'bounded_no_route')
