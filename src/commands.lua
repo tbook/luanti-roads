@@ -5,6 +5,8 @@ local commands={}
 
 local function fmt_point(p)
     if type(p)~="table" then return "unknown" end
+    -- A rejected directional goal is a column (x, z) without a height.
+    if type(p.y)~="number" and type(p.x)=="number" and type(p.z)=="number" then return string.format("(%.1f, ?, %.1f)",p.x,p.z) end
     return string.format("(%.1f, %.1f, %.1f)",p.x,p.y,p.z)
 end
 local function fmt_target(t)
@@ -143,14 +145,14 @@ function commands.growth_destination_lines(s)
     end
     local candidates=type(s.candidates)=="table" and s.candidates or {}
     if #candidates==0 then
-        lines[#lines+1]="Selected: none; directional fallback (96 then 64 nodes) is attempted."
+        lines[#lines+1]="Selected: none; directional fallback (96 then 64 nodes, then 48 and 32 nodes) is attempted."
     else
         for i,c in ipairs(candidates) do
             lines[#lines+1]=string.format("%s: %s %s approach %s, %s attachment, %s nodes away%s.",i==1 and "Selected" or "Next candidate",
                 tostring(c.kind),tostring(c.id),tostring(c.approach_id),tostring(c.mode),tostring(c.distance),
                 c.mode=="waypoint" and " (waypoint: partial progress only)" or "")
         end
-        lines[#lines+1]="Directional fallback (96 then 64 nodes) follows if no destination attempt succeeds."
+        lines[#lines+1]="Directional fallback (96 then 64 nodes, then 48 and 32 nodes) follows if no destination attempt succeeds."
     end
     local rejected=type(s.rejected)=="table" and s.rejected or {}
     local total=tonumber(scan.rejected_total) or #rejected
@@ -228,6 +230,12 @@ function commands.growth_summary(s,auto)
                 ..(r.reason and (" - "..r.reason) or "").." ("..tostring(r.expansions or 0).." expansions)."
         end
         if bridge.far then lines[#lines+1]="Bridge landing "..fmt_point(bridge.landing)..", far bank "..fmt_point(bridge.far).."." end
+    end
+    local short=type(s.short)=="table" and s.short or nil
+    if short and short.ran then
+        lines[#lines+1]=string.format("Short land targets: %d of %d search expansions remain%s.",
+            short.remaining_expansions or 0, tonumber(s.budgets and s.budgets.short_expansions) or 0,
+            short.reason and ("; "..short.reason) or "")
     end
     local dock=type(s.dock)=="table" and s.dock or nil
     if dock then
