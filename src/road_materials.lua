@@ -3,7 +3,8 @@
 -- check that used to compare against the cobble names goes through here. Skinning
 -- picks a family from the biome under each column (see BIOME_RULES; desert maps
 -- to smooth red sandstone) and wears a share of cobble full blocks to other
--- families (see WEAR); all families are listed so recognition and skinning share
+-- families (see WEAR); a jungle road is split into mossy edges and cobble centre
+-- (see TWO_TONE); all families are listed so recognition and skinning share
 -- one table.
 --
 -- Each non-cobble family's `full` block is not painted onto the open surface by
@@ -92,6 +93,14 @@ materials.WEAR = {rate=0.15, mix={
     {id='stone_brick', weight=15},
 }}
 
+-- Two-tone: a family listed here is split across the road's width. Edge columns
+-- take the family with probability edge_share, centre columns with centre_share;
+-- otherwise the column takes `inner`. Shares are probabilities of the listed family.
+-- An `inner` cobble pick still wears (about 10% of cobble wears to mossy), so the
+-- shares are set a little low: the road shows about 20% mossy in the centre and
+-- 80% at the edges.
+materials.TWO_TONE = {mossy_cobble={inner='cobble', centre_share=0.11, edge_share=0.78}}
+
 -- Deterministic hash of a column (x, z) into [0, HASH_MOD). Pure Lua 5.1 and
 -- exact: every product stays below 2^53. Multiply-and-fold rounds are
 -- non-linear, so the output has no stripes or grid. y is never an input.
@@ -110,6 +119,12 @@ local function salted_hash(x, z, salt)
     return scramble((h + salt) % HASH_MOD)
 end
 function materials.wear_hash(x, z) return salted_hash(x, z, 7919) end
+-- Two-tone pick: its own salt, sampled at a shifted column with one more scramble
+-- so it is not correlated with wear or blending.
+local TWO_TONE_SALT = 611953
+local function two_tone_hash(x, z)
+    return scramble(salted_hash(x - 31337, z + 7, TWO_TONE_SALT)) / HASH_MOD
+end
 -- Border mixing must not be correlated with wear. A different final salt alone
 -- is not enough (the two came out mutually exclusive), so the blend hash also
 -- samples the field at a shifted column and runs one more scramble round.
@@ -195,6 +210,36 @@ function materials.wear_family(x, z)
     return by_id[materials.WEAR.mix[#materials.WEAR.mix].id]
 end
 
+-- Edge test for a road column. Count contiguous road columns through it along X
+-- and along Z (each run capped at RUN_CAP steps either way). The shorter run is the
+-- cross-section: a column at either end of it is an edge. On a tie (diagonals keep
+-- 4 nodes per X column and Z row) it is an edge at the end of either run. A segment
+-- end is long along travel, so its middle columns stay centre.
+local RUN_CAP = 8
+local function column_key(x, z) return x .. ':' .. z end
+local function run(road, x, z, dx, dz)
+    local before, after = 0, 0
+    while before < RUN_CAP and road[column_key(x - (before + 1) * dx, z - (before + 1) * dz)] do before = before + 1 end
+    while after < RUN_CAP and road[column_key(x + (after + 1) * dx, z + (after + 1) * dz)] do after = after + 1 end
+    return before + after + 1, before == 0 or after == 0
+end
+local function is_edge(road, x, z)
+    local lx, ex = run(road, x, z, 1, 0)
+    local lz, ez = run(road, x, z, 0, 1)
+    if lx < lz then return ex end
+    if lz < lx then return ez end
+    return ex or ez
+end
+-- The family a column really uses: a TWO_TONE family is replaced by its inner
+-- family on centre or edge columns the hash does not pick.
+local function two_tone(road, x, z, f)
+    local t = f and materials.TWO_TONE[f.id]
+    if not t then return f end
+    local share = is_edge(road, x, z) and t.edge_share or t.centre_share
+    if two_tone_hash(x, z) < share then return f end
+    return by_id[t.inner]
+end
+
 -- Skinning: the node name for one layout column. The answer depends only on
 -- (x, z) and kind (no randomness) so rebuilds and repairs reproduce the same
 -- blocks. `base` is the biome family (default cobble). Slabs and stairs use it.
@@ -210,6 +255,8 @@ end
 function materials.skin(layout, biome_at)
     local result = {}
     local sample = biome_at and materials.family_sampler(biome_at)
+    local road = {}
+    for _, q in ipairs(layout) do road[column_key(q.x, q.z)] = true end
     for i, q in ipairs(layout) do
         local kind = materials.kind_of(q.name)
         if not kind then return nil, 'layout contains a non-road node' end
@@ -217,8 +264,9 @@ function materials.skin(layout, biome_at)
             -- A fixed (preserved) node keeps its own family.
             result[i] = {x=q.x, y=q.y, z=q.z, name=q.name, param2=q.param2}
         else
-            local name, param2 = materials.skin_node(q.x, q.y, q.z, kind, q.param2,
-                sample and sample(q.x, q.y, q.z))
+            local base = sample and sample(q.x, q.y, q.z)
+            base = two_tone(road, q.x, q.z, base)
+            local name, param2 = materials.skin_node(q.x, q.y, q.z, kind, q.param2, base)
             if not name then return nil, 'family has no node for shape' end
             result[i] = {x=q.x, y=q.y, z=q.z, name=name, param2=param2}
         end

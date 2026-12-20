@@ -242,8 +242,9 @@ do
     for _,q in ipairs(out) do
         if q.x<=21 then assert(fam(q)=='smooth_red_sandstone'); desert=desert+1
         elseif q.x>=38 then
-            -- Jungle is mossy cobble; a full block here is never worn to a third family.
-            assert(fam(q)=='mossy_cobble'); jungle=jungle+1
+            -- Jungle is two-tone: mossy or cobble, and cobble may wear to its usual mix.
+            assert(fam(q)=='mossy_cobble' or fam(q)=='cobble' or fam(q)=='polished_andesite' or fam(q)=='stone_brick')
+            jungle=jungle+1
         elseif fam(q)~=(q.x<30 and 'smooth_red_sandstone' or 'mossy_cobble') then mixed=mixed+1 end
         -- Slabs follow the family chosen for their column.
         if materials.kind_of(q.name)=='slab' then assert(q.name==materials.family(fam(q)).slab) end
@@ -284,6 +285,105 @@ do
     -- Wear only replaces cobble: a mud-brick road never wears.
     local mud=assert(materials.skin(layout,function() return 'Swampland' end))
     for _,q in ipairs(mud) do assert(materials.family_of(q.name).id=='mud_brick') end
+end
+
+-- Two-tone jungle roads: outer lines of a 4-wide road are mostly mossy, inner lines
+-- mostly cobble (wear lifts the cobble share a little, so inner is about 28%).
+do
+    local function jungle() return 'Jungle' end
+    local function skinned(cols,biome)
+        return assert(materials.skin(assert(shapes.layout(cols)),biome))
+    end
+    -- Mossy share of full blocks whose line(q) equals want.
+    local function mossy_share(out,line,want)
+        local m,n=0,0
+        for _,q in ipairs(out) do
+            if materials.kind_of(q.name)=='full' and line(q)==want then
+                n=n+1
+                if materials.family_of(q.name).id=='mossy_cobble' then m=m+1 end
+            end
+        end
+        assert(n>0, 'no full blocks on line '..tostring(want))
+        return m/n
+    end
+    local function outer(share) return share>=0.72 and share<=0.88 end
+    local function inner(share) return share>=0.12 and share<=0.28 end
+    local function by_z(q) return q.z end
+    local function by_x(q) return q.x end
+    local function by_diag(q) return q.x-q.z end
+
+    -- Straight 4-wide road along X, then along Z.
+    local cols={}
+    for x=0,219 do for z=0,3 do cols[#cols+1]={x=x,y=0,z=z} end end
+    local along_x=skinned(cols,jungle)
+    assert(outer(mossy_share(along_x,by_z,0)) and inner(mossy_share(along_x,by_z,1))
+        and inner(mossy_share(along_x,by_z,2)) and outer(mossy_share(along_x,by_z,3)))
+    cols={}
+    for z=0,219 do for x=0,3 do cols[#cols+1]={x=x,y=0,z=z} end end
+    local along_z=skinned(cols,jungle)
+    assert(outer(mossy_share(along_z,by_x,0)) and inner(mossy_share(along_z,by_x,1))
+        and inner(mossy_share(along_z,by_x,2)) and outer(mossy_share(along_z,by_x,3)))
+
+    -- Diagonal 4-wide road built from raster segments; lines of constant x-z run along it.
+    local seen,dcols={},{}
+    for i=0,59 do
+        local seg=assert(raster.segment({x=4*i,y=0,z=4*i},{x=4*i+4,y=0,z=4*i+4}))
+        for _,p in ipairs(seg.columns) do
+            local k=p.x..':'..p.z
+            if not seen[k] then seen[k]=true; dcols[#dcols+1]={x=p.x,y=0,z=p.z} end
+        end
+    end
+    local diag=skinned(dcols,jungle)
+    assert(outer(mossy_share(diag,by_diag,-1)) and outer(mossy_share(diag,by_diag,2)))
+    assert(inner(mossy_share(diag,by_diag,0)) and inner(mossy_share(diag,by_diag,1)))
+
+    -- Segment ends are not edges: the inner columns at each end stay mostly cobble.
+    -- Each road sits at its own offset so the hash is sampled afresh.
+    local end_m,end_n=0,0
+    for k=0,19 do
+        local x0=k*1000
+        cols={}
+        for x=x0,x0+199 do for z=0,3 do cols[#cols+1]={x=x,y=0,z=z} end end
+        for _,q in ipairs(skinned(cols,jungle)) do
+            if (q.x==x0 or q.x==x0+199) and (q.z==1 or q.z==2) then
+                end_n=end_n+1
+                if materials.family_of(q.name).id=='mossy_cobble' then end_m=end_m+1 end
+            end
+        end
+    end
+    assert(end_n==80 and end_m/end_n<0.45, 'segment end inner mossy share '..end_m/end_n)
+
+    -- Deterministic: the same layout skins to the same names; a fresh pass agrees.
+    local again=skinned(dcols,jungle)
+    for i,q in ipairs(diag) do assert(again[i].name==q.name and again[i].param2==q.param2) end
+
+    -- Slabs follow their column's pick: a full block and a slab share (x, z).
+    local pair={}
+    for x=0,59 do for z=0,3 do
+        pair[#pair+1]={x=x,y=0,z=z,name='mcl_core:cobble',param2=0}
+        pair[#pair+1]={x=x,y=1,z=z,name='mcl_stairs:slab_cobble',param2=0}
+    end end
+    local both=assert(materials.skin(pair,jungle))
+    for i=1,#pair,2 do
+        local f,s=both[i],both[i+1]
+        -- Slabs never wear, so a worn full block still sits beside a cobble or mossy slab.
+        assert(s.name=='mcl_stairs:slab_cobble' or s.name=='mcl_stairs:slab_mossycobble')
+        assert(f.name=='mcl_core:cobble' or materials.family_of(f.name).id=='mossy_cobble'
+            or materials.family_of(f.name).id=='polished_andesite' or materials.family_of(f.name).id=='stone_brick')
+    end
+
+    -- Other biomes are unchanged: desert stays smooth sandstone, and a plains road
+    -- matches a road skinned with no biome at all.
+    cols={}
+    for x=0,59 do for z=0,3 do cols[#cols+1]={x=x,y=0,z=z} end end
+    local layout=assert(shapes.layout(cols))
+    for _,q in ipairs(assert(materials.skin(layout,function() return 'Desert' end))) do
+        assert(materials.family_of(q.name).id=='smooth_red_sandstone')
+    end
+    local plain=assert(materials.skin(layout))
+    for i,q in ipairs(assert(materials.skin(layout,function() return 'Plains' end))) do
+        assert(q.name==plain[i].name)
+    end
 end
 
 print('ok - road materials')
