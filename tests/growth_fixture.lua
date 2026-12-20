@@ -59,7 +59,23 @@ local function harness(options)
             if x < bounds.min_x or x > bounds.max_x or z < bounds.min_z or z > bounds.max_z then return {status = 'outside'} end
             if h.column_override then
                 local overridden = h.column_override(x, z)
-                if overridden then return overridden end
+                if overridden then
+                    -- Like the real survey, a water column reports its topmost water node as its first blocker.
+                    if overridden.status == 'water' and not overridden.blockers then
+                        overridden = copy(overridden)
+                        for y = 8, -8, -1 do
+                            local n = node_at(x, y, z)
+                            if n.name ~= 'air' then
+                                local e = surface.classify(n, false)
+                                if e.kind == 'water' then
+                                    overridden.blockers = {{y = y, kind = 'water', material = n.name, param2 = n.param2 or 0}}
+                                end
+                                break
+                            end
+                        end
+                    end
+                    return overridden
+                end
             end
             local id = x..':'..z
             if cache[id] then return cache[id] end

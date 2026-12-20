@@ -243,6 +243,11 @@ function commands.growth_summary(s,auto)
             dock.ran and "ran" or "not run", dock.sites or 0, dock.qualified or 0, dock.rejected or 0,
             dock.observations or 0, dock.remaining_expansions or 0, 12000,
             dock.reason and ("; "..dock.reason) or "")
+        if dock.considered then
+            lines[#lines+1]=string.format("Dock search: %d lattice positions considered, %d read live; %d rejected for boat water, %d tried late (long loop)%s.",
+                dock.considered, dock.sites or 0, dock.boat_rejected or 0, dock.deferred or 0,
+                dock.truncated and "; truncated by the observation budget" or "")
+        end
         for _,r in ipairs(dock.routes or {}) do
             lines[#lines+1]="Dock landing "..fmt_point(r.landing)..": "..tostring(r.code)
                 ..(r.reason and (" - "..r.reason) or "").." ("..tostring(r.expansions or 0).." expansions)."
