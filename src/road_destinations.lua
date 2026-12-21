@@ -124,9 +124,11 @@ function destinations.new(ops)
         -- The open (or stopped) endpoint of the road's latest segment, when the
         -- last edge is straight and flat and the stored endpoint agrees.
         -- A bridge's centerline is the approach only: its last edge is the far step
-        -- {P, P4} in bridge.far, and the road ends on P4 (the far bank).
+        -- {P, P4} in bridge.far, and the road ends on P4 (the far bank). A track (#177) likewise
+        -- ends on its far road; the track itself is one node wide and is never joined.
         local hs, c = record.headings, record.centerline
-        local far = type(record.bridge) == "table" and record.bridge.far or nil
+        local far = type(record.bridge) == "table" and record.bridge.far
+            or type(record.track) == "table" and record.track.far or nil
         if far then
             hs, c = far.headings, far.centerline
         end

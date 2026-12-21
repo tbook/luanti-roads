@@ -227,7 +227,7 @@ Budget partition makes fallback a real attempt, not an unreachable code path:
 | Resource | Whole cycle ceiling | Destination portion | Reserved fallback portion |
 | --- | --- | --- | --- |
 | Distinct generated/surveyed mapchunks | 96 | at most 64 | at least 32 unused slots |
-| Search expansions | 150,000 | at most 100,000 (50,000 each) | 62,000 total (#166; was 50,000) |
+| Search expansions | 150,000 | at most 100,000 (50,000 each) | 74,000 total (#177; 62,000 at #166, 50,000 before) |
 | Attempts | 6 | 2 | 4 (96, 64, 48, 32) |
 
 Count unioned mapchunks before emerge, including failed/partial surveys. Count
@@ -631,7 +631,7 @@ Implemented in `src/growth.lua` (cycle orchestration), with presentation in
 - Chunks: one union across attempts. A destination attempt that would raise the
   union above 64 is refused with `survey_budget` before survey; fallback may reach
   96 and reuses counted chunks.
-- Expansions: a destination attempt gets `min(50,000, remaining - 62,000)` (#166
+- Expansions: a destination attempt gets `min(50,000, remaining - 74,000)` (#166
   raised the reserve from 50,000). Each
   fallback attempt gets `floor(remaining / fallback attempts left)`, so unused
   destination allowance passes to fallback and the last attempt takes the rest.
@@ -1013,3 +1013,47 @@ unchanged).
   the partial segment's seam like from any other.
 - **Measured** (growth_sim, 120 starts): still growing 6% to 16%, mean nodes per started road
   about +24. Allowing escape endpoints 0 nodes of advance (the prototype) was no better.
+
+
+## #177 tracks
+
+When every land target, the bridge and the short targets have failed, growth tries a
+one-node-wide *track* over the terrain the planner refused (steep ground, ridges, cuts too
+deep for the earthwork limit), before the dock. The fallback order is: long land targets,
+bridge, short land targets, track, dock. A track is a plan of version 6, a "direct" plan like
+a bridge: `request.track = {version = 1, path, far = {centerline, headings}}`, a one-node
+`centerline = {seam endpoint}` and no ordinary edges.
+
+- **Search** (`src/track.lua`, a pure module injected as `ops.track`, 12,000 expansions of
+  the cycle's reserve). An A*-like search over 4-neighbour cells (x, z, y), at most 96 ahead,
+  64 to each side and 24 back of the seam endpoint. A cell must be level with the seam cells
+  it touches and may not step onto them; a step changes height by at most one node and two
+  height changes may not be consecutive at a turn. Column validity is
+  `edges.check_surfaces` (same cut/fill, water, protection, support and headroom rules as
+  an ordinary road, memoized). The search ends at the first cell R at least 16 nodes ahead,
+  at ground height, with three level cells before it, from which two ordinary edges
+  (`edges.evaluate`, no seam) fit; those two edges are the *far road* and become the new
+  seam. The heuristic is `g - advance` (non-admissible: it prefers progress over cheap).
+  Flat or short tracks on ordinary ground are allowed; they only happen after the ordinary
+  planner failed.
+- **Shape rule** (`track.layout`). The surface follows the ground one node at a time. A
+  cell whose previous neighbour is lower is a stair with its high side away from that
+  neighbour; likewise for the next neighbour; lower on both sides is a slab; otherwise a
+  full block (the ends count as level). The biome's cobble family is used
+  (`road_materials.skin`). Every contact between a track cell and a road cell is level, so
+  any shape pairing is within half a node.
+- **Plan and build.** `plans.compose` lays the far road with the ordinary edge code (no
+  heading, no seam), checks the track against the seam and far road (`track.check`), adds
+  path and far-road cells to the footprint and derives the next seam from the far road alone
+  (as for a bridge). `build.lua` revalidates the far road, the path, and every written
+  shape against `track.layout`. The segment record carries `track`; schema stays 1.
+- **Records and status.** `targets` entries have `kind = "track"`; the attempt stores
+  `track = {ran, used_expansions, remaining_expansions, length, climb, reason}` and
+  `/roads_grow status` prints a `Track fallback` line. A track that fails (no route,
+  budget, composition) falls on to the dock; a joined road never attaches to a track.
+- **Not built.** Tracks climb and descend, they do not bend between height changes, they do
+  not cross water (a bridge is the answer) and they are never extended from the middle.
+- **Measured** (growth_sim, 120 starts, against #176): still growing 16% to 36%, stopped on
+  land 43% to 26%, mean nodes per started road 194 to 232 (paired +38, range +23 to +56),
+  reaching 400 nodes 17% to 23%; 49 of 97 track attempts built (1,029 nodes, 223 of climb);
+  docks 5 to 4; CPU per road typical 1.0 s to 1.3 s, p90 2.1 s to 2.6 s, max 3.3 s to 3.5 s.

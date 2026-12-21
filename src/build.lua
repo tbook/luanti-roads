@@ -3,6 +3,7 @@
 local build={}
 local seam,raster,dock_geometry,bridge_geometry
 local materials=dofile((debug.getinfo(1,'S').source:match('^@(.*)[/\\]') or '.')..'/road_materials.lua')
+local tracks=dofile((debug.getinfo(1,'S').source:match('^@(.*)[/\\]') or '.')..'/track.lua')
 -- Two-node plants cleared as a pair. Keys are canonical materials (surface.lua).
 local TALL_TOP={['mcl_flowers:double_fern']='mcl_flowers:double_fern_top',
     ['mcl_flowers:double_grass']='mcl_flowers:double_grass_top'}
@@ -141,6 +142,19 @@ function build.new(plan,ops,done)
     if plan.version~=5 and (plan.bridge~=nil or (type(plan.request)=='table' and plan.request.bridge~=nil)) then
         return nil,fail('build_failed','bridge requires version 5')
     end
+    -- Version 6 is a track (#177): a one-node-wide path plus the ordinary road that resumes after it.
+    local tracked=plan.version==6
+    if not tracked and (plan.track~=nil or (type(plan.request)=='table' and plan.request.track~=nil)) then
+        return nil,fail('build_failed','track requires version 6')
+    end
+    if tracked and (type(plan.request)~='table' or type(plan.track)~='table' or not equal(plan.track,plan.request.track)
+        or plan.bridge~=nil or plan.dock~=nil or plan.request.bridge~=nil or plan.request.terminal_dock~=nil
+        or not dense_array(plan.track.path,tracks.MAX_PATH) or type(plan.track.far)~='table'
+        or not dense_array(plan.track.far.centerline,9) or not dense_array(plan.track.far.headings,8)
+        or #plan.track.far.centerline~=#plan.track.far.headings+1 or #plan.track.far.headings<2) then
+        return nil,fail('build_failed','invalid track plan')
+    end
+    local seamed=plan.version==3 or tracked
     local terminal=plan.version==4
     local direct=terminal and type(plan.dock)=='table' and type(plan.dock.geometry)=='table' and plan.dock.geometry.version==2
     local dock_evidence,dock_exact
@@ -180,18 +194,18 @@ function build.new(plan,ops,done)
     elseif plan.bridge~=nil or (plan.request and plan.request.bridge~=nil) then
         return nil,fail('build_failed','bridge requires version 5')
     end
-    local approach_direct=direct or bridge_direct
+    local approach_direct=direct or bridge_direct or tracked
     local e=plan.endpoints or {}
     local provenance=plan.request and plan.request.provenance or {}
     local has_connector=(e.start and e.start.connector) or (e.goal and e.goal.connector)
-    if (plan.version~=1 and plan.version~=2 and plan.version~=3 and plan.version~=4 and plan.version~=5)
+    if (plan.version~=1 and plan.version~=2 and plan.version~=3 and plan.version~=4 and plan.version~=5 and not tracked)
         or (plan.version==1 and (plan.connector_version~=nil or has_connector))
         or (plan.version==2 and (plan.connector_version~=1 or not has_connector))
         or (plan.version==3 and (plan.seam_version~=1 or (e.start and e.start.connector)
             or plan.connector_version~=((e.goal and e.goal.connector) and 1 or nil)))
         or (plan.version==4 and (plan.seam_version~=1 or has_connector or plan.connector_version~=nil))
-        or (plan.version==5 and (plan.seam_version~=1 or has_connector or plan.connector_version~=nil))
-        or (plan.version~=3 and plan.version~=4 and plan.version~=5 and plan.seam_version~=nil)
+        or ((plan.version==5 or tracked) and (plan.seam_version~=1 or has_connector or plan.connector_version~=nil))
+        or (plan.version~=3 and plan.version~=4 and plan.version~=5 and not tracked and plan.seam_version~=nil)
         or plan.connector or plan.connectors or e.connector or e.connectors
         or provenance.connector or provenance.connectors
         or (e.start and e.start.connectors) or (e.goal and e.goal.connectors)
@@ -219,7 +233,7 @@ function build.new(plan,ops,done)
             end
         end
     end
-    if plan.version==3 or terminal or bridge then
+    if plan.version==3 or terminal or bridge or tracked then
         local request=plan.request
         local patch=request and request.start_seam
         local ok=seam and raster and seam.validate(raster,patch)
@@ -454,8 +468,52 @@ function build.new(plan,ops,done)
             end
             return entry,written[id]
         end
+        if tracked then
+            -- The far road starts fresh where the track ends: ordinary edges, no seam.
+            local far=plan.track.far
+            local prior,previous_heading
+            for i,h in ipairs(far.headings) do
+                local a,b=far.centerline[i],far.centerline[i+1]
+                if not valid_position(a) or not valid_position(b) or type(h)~='number' or h~=math.floor(h) or h<0 or h>7
+                    or b.x-a.x~=4*dirs[h+1][1] or b.z-a.z~=4*dirs[h+1][2]
+                    or (previous_heading and math.min(math.abs(h-previous_heading),8-math.abs(h-previous_heading))>1) then
+                    return nil,fail('build_failed','invalid track far road heading')
+                end
+                local edge=raster.segment(a,b)
+                if not edge or edge.grade>0.25 or (prior and not raster.join(prior,edge)) then
+                    return nil,fail('build_failed','invalid track far road geometry')
+                end
+                for _,p in ipairs(edge.columns) do
+                    local k=p.x..':'..p.z
+                    if route_surfaces[k] and route_surfaces[k].y~=p.y then
+                        return nil,fail('build_failed','conflicting track far road heights')
+                    end
+                    route_surfaces[k]=p
+                end
+                prior,previous_heading=edge,h
+            end
+        end
         if not build.validate_surface_steps(route_surfaces) then
             return nil,fail('build_failed','adjacent growth surfaces exceed one node')
+        end
+        local track_cells={}
+        if tracked then
+            -- The track itself: connected, level with the roads either side, shapes as its path dictates.
+            local far_map={}
+            for k,q in pairs(route_surfaces) do far_map[k]=q.y end
+            local seam_map=tracks.column_map(patch.surfaces)
+            for k in pairs(far_map) do
+                if seam_map[k]~=nil then return nil,fail('build_failed','track far road overlaps the seam') end
+            end
+            if not tracks.check(plan.track.path,seam_map,far_map) then
+                return nil,fail('build_failed','invalid track path')
+            end
+            for i,q in ipairs(tracks.layout(plan.track.path)) do
+                if not valid_position(q) then return nil,fail('build_failed','invalid track cell') end
+                local k=q.x..':'..q.z
+                route_surfaces[k]={x=q.x,y=q.y,z=q.z}
+                track_cells[k]={kind=materials.kind_of(q.name),param2=q.param2}
+            end
         end
         local preserved_nodes={}
         for _,q in ipairs(patch.preserved) do preserved_nodes[key(q)]=q end
@@ -526,6 +584,11 @@ function build.new(plan,ops,done)
             local fern_top=surface and p.y==surface.y+4 and bottom
                 and bottom.kind=='replaceable' and TALL_TOP[bottom.material]
                 and entry.kind=='replaceable' and entry.material==TALL_TOP[bottom.material]
+            local cell=track_cells[p.x..':'..p.z]
+            if cell and p.kind=='road' and p.y==surface.y
+                and (materials.kind_of(p.name or materials.default.full)~=cell.kind or (p.param2 or 0)~=cell.param2) then
+                return nil,fail('build_failed','track shape differs from its path')
+            end
             local deck_write=(terminal and p.kind=='dock' or bridge and p.kind=='deck') and deck[key(p)]
             local deck_clear=bridge and p.kind=='air' and bridge_columns[p.x..':'..p.z]
                 and p.y>bridge_g.deck_y and p.y<=bridge_g.deck_y+3 and entry.kind=='replaceable'
@@ -661,14 +724,14 @@ function build.new(plan,ops,done)
         for _,p in ipairs(plan.writes) do
             if p.kind=='air' then clears[p.x..':'..p.y..':'..p.z]=true end
         end
-        local seam_index=(plan.version==3 or terminal or bridge) and seam.preserved_index(plan.request.start_seam.preserved) or nil
+        local seam_index=(seamed or terminal or bridge) and seam.preserved_index(plan.request.start_seam.preserved) or nil
         for _,p in ipairs(plan.expectations) do
             local node=ops.access.get_node(p)
             local meta=node and ops.access.has_metadata(p)
             local entry=ops.classify(node,meta)
             local timer=ops.has_timer(p)
-            if timer or ((terminal or bridge) and timer~=false) or (plan.version==3 and p.name~=nil and timer~=false) then
-                return finish(fail(plan.version==3 and p.name~=nil and 'seam_changed' or 'stale_plan',
+            if timer or ((terminal or bridge) and timer~=false) or (seamed and p.name~=nil and timer~=false) then
+                return finish(fail(seamed and p.name~=nil and 'seam_changed' or 'stale_plan',
                     'a node timer is active or unknown in the construction footprint'))
             end
             local protected=ops.access.is_protected(p,plan.owner)
@@ -676,12 +739,12 @@ function build.new(plan,ops,done)
                 local is_dock=(terminal and dock_exact or bridge and bridge_exact or {})[p.x..':'..p.y..':'..p.z]
                 local same_name=node and (node.name==p.name
                     or (not is_dock and seam~=nil and seam.canonical(node.name)==seam.canonical(p.name)))
-                if (plan.version~=2 and plan.version~=3 and not terminal and not bridge) or not node
+                if (plan.version~=2 and not seamed and not terminal and not bridge) or not node
                     or (not (same_name and node.param2==p.param2)
                         and not (seam_index and seam_index[p.x..':'..p.y..':'..p.z]
                             and seam.matches_node(p,node,seam_index))) or meta~=p.has_metadata
                     or protected~=p.protected then
-                    return finish(fail(plan.version==3 and 'seam_changed' or 'stale_plan','preserved node changed at '..p.x..','..p.y..','..p.z))
+                    return finish(fail(seamed and 'seam_changed' or 'stale_plan','preserved node changed at '..p.x..','..p.y..','..p.z))
                 end
             else
             -- A replaceable plant or snow layer that vanished after the survey (melted,

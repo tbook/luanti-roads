@@ -181,3 +181,18 @@ ends short of the wall and is walkable from the road's start. The wall is then r
 the second cycle must grow on from that segment, inspect as `matches_intended`, and be
 walkable end to end. The server runs with a private user path so a worktree checkout does
 not collide with another `roads` mod.
+
+## Track scenario (#177)
+
+`--scenario track` (single launch, not part of `all`) builds a seed road on flat ground that
+runs into a ten-high ridge across a 29-wide corridor (one node up per node ahead, a forty node
+plateau, one node down per node; everything beside the corridor is an obstacle, so the only
+way on is over the ridge). The real growth cycles must put one-node-wide tracks up and down it
+(`GROWTH_TRIAL_TRACK_CYCLE` lines) and then carry the road on beyond. After every cycle an
+exact walking oracle over the real nodes (surface height per half node along each shared edge
+from the actual node names and facedirs, three clear nodes above, no step above half a node,
+so no jump) must walk from the road's start to its end and back, which covers both joins of a
+track with the three-wide road. The stair node box facing is also checked against the engine's
+registered node. This scenario enables road shapes (`composition.shapes`), as `init.lua` does.
+Not covered: terrain that is not an artificial ridge (see `tools/growth_sim` for real v7
+terrain), real players walking it, and restart after a track.

@@ -313,8 +313,8 @@ test('destination attempts reserve bounded land and dock allowances', function()
     assert(h.run_cycle(road_id))
     -- 2 destination + 2 long fallback searches, then each short target searches its nominal goal and six sideways goals.
     assert(#h.allowances == 4 + 7 + 7)
-    assert(h.allowances[1] == 50000 and h.allowances[2] == 38000,
-        'a destination attempt never touches the 62,000 reserved for fallback')
+    assert(h.allowances[1] == 50000 and h.allowances[2] == 26000,
+        'a destination attempt never touches the 74,000 reserved for fallback')
     assert(h.allowances[3] == 15000 and h.allowances[4] == 15000, 'land fallback shares 30,000')
     local short_total = 0
     for i = 5, #h.allowances do short_total = short_total + h.allowances[i] end
@@ -324,7 +324,7 @@ test('destination attempts reserve bounded land and dock allowances', function()
     assert(road.state == 'stopped' and road.stop.code == 'expansion_budget' and h.builds == 0)
     assert(#road.stop.attempted == 6 and road.stop.attempted[1].kind == 'destination' and road.stop.attempted[4].kind == 'fallback'
         and road.stop.attempted[5].kind == 'short' and road.stop.attempted[6].length == 32)
-    assert(road.attempts[1].expansions == 50000 + 38000 + 30000 + 12000 and road.attempts[1].short.used_expansions == 12000)
+    assert(road.attempts[1].expansions == 50000 + 26000 + 30000 + 12000 and road.attempts[1].short.used_expansions == 12000)
 
     -- Unspent destination allowance does not enlarge the bounded land share.
     h = harness()
@@ -589,7 +589,7 @@ test('/roads_grow shows the scan, selection, rejections, fallback and limits for
     assert(text:find('Next candidate: town town-b approach b/west, waypoint attachment, 400 nodes away (waypoint: partial progress only).', 1, true), text)
     assert(text:find('Directional fallback (96 then 64 nodes, then 48 and 32 nodes) follows', 1, true), text)
     assert(text:find('Rejected town approach s/east: outside_cone.', 1, true), text)
-    assert(text:find('Limits per cycle: 96 chunks (64 for destinations, 32 reserved for fallback), 150000 expansions (50000 per destination attempt, 62000 reserved for fallback), 6 attempts (used', 1, true), text)
+    assert(text:find('Limits per cycle: 96 chunks (64 for destinations, 32 reserved for fallback), 150000 expansions (50000 per destination attempt, 74000 reserved for fallback), 6 attempts (used', 1, true), text)
     h.run_until(function() return h.growth.active == nil end)
     ok, text = cmds.roads_grow.func('admin', 'status '..road_id)
     assert(ok and text:find('revision 2, endpoint (144.0, 0.0, 0.0)', 1, true), text)
