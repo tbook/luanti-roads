@@ -70,6 +70,14 @@ as before. Growth records `considered`, live-read `sites`, `boat_rejected`,
 `deferred` and `truncated` in the dock diagnostics and shows them in
 `/roads_grow status`.
 
+Every rejected site is counted by reason in `metrics.reasons`: `outside` (the rectangle leaves the
+survey), `no_water`, `frozen` (water whose first blocker is `mcl_core:ice`; ice is not dockable
+water), `water_level`, `landing` (the landing is not dry natural ground, usually because the
+site itself is water), `shore` (a shore row is neither water nor land), `narrow_water` (no open
+rectangle of water). Growth sums them over the dock phase (`dock.reasons`). When no candidate
+works growth may repeat discovery from a seam further back, with the same cycle token; see
+`road_growth_design.md`, Shore docks (#181).
+
 Ordinary shore candidates are version 1 data. The landing is row zero; direction points
 from land toward water, and `arrival_heading` uses planner heading indices. The
 three-wide deck occupies rows zero through `length - 1` inclusive. All rows from

@@ -325,6 +325,67 @@ function seam.validate(raster, patch)
     return true
 end
 
+-- A seam recaptured from a road that is already built (#181): the last two edges up to the lattice
+-- point `tail[#tail]`, read from the live world through `read(p)` (a node table or nil). The band is
+-- the surface node, its support (natural ground) and three nodes of clear air (thin snow counts as
+-- air). Anything else makes the point unusable. The caller checks protection, metadata and timers
+-- with seam.check_patch, which also keeps the patch honest later.
+function seam.capture(raster, tail, read, classify)
+    if type(raster)~='table' or type(raster.segment)~='function' or type(raster.join)~='function'
+        or not array(tail,3) or #tail<2 or type(read)~='function' or type(classify)~='function' then
+        return changed('invalid seam capture request')
+    end
+    for _,p in ipairs(tail) do if not point(p) then return changed('invalid seam capture tail') end end
+    local dirs={{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}}
+    local previous,endpoint=tail[#tail-1],tail[#tail]
+    local heading
+    for i,d in ipairs(dirs) do
+        if endpoint.x-previous.x==4*d[1] and endpoint.z-previous.z==4*d[2] then heading=i-1 end
+    end
+    if not heading then return changed('seam capture tail is not a lattice step') end
+    local joined
+    for i=1,#tail-1 do
+        local edge,err=raster.segment(tail[i],tail[i+1])
+        if not edge or edge.grade>0.25 then return changed('invalid seam capture geometry',err and err.position) end
+        if joined then
+            joined,err=raster.join(joined,edge)
+            if not joined then return changed('conflicting seam capture geometry',err and err.position) end
+        else joined=edge end
+    end
+    local patch={version=1,tail={},endpoint={x=endpoint.x,y=endpoint.y,z=endpoint.z},heading=heading,
+        surfaces={},bands={},preserved={}}
+    for i,p in ipairs(tail) do patch.tail[i]={x=p.x,y=p.y,z=p.z} end
+    for _,p in ipairs(joined.columns) do
+        patch.surfaces[#patch.surfaces+1]={x=p.x,y=p.y,z=p.z}
+        patch.bands[#patch.bands+1]={x=p.x,z=p.z,min_y=p.y-1}
+        for y=p.y-1,p.y+3 do
+            local pos={x=p.x,y=y,z=p.z}
+            local ok,node=pcall(read,pos)
+            if not ok or type(node)~='table' or type(node.name)~='string' or node.name=='' or node.name=='ignore'
+                or not integer(node.param2) or node.param2<0 or node.param2>255 then
+                return changed('seam node could not be read',pos)
+            end
+            local name,param2=node.name,node.param2
+            if y==p.y then
+                if not road_node_ok(name,param2) then return changed('seam surface is not a road node',pos) end
+            elseif y<p.y then
+                local called,entry=pcall(classify,{name=name,param2=param2},false)
+                if not called or type(entry)~='table' or entry.kind~='natural' then
+                    return changed('seam support is not natural ground',pos)
+                end
+            else
+                if name==seam.THIN_SNOW and param2==0 then name='air' end
+                if name~='air' then return changed('seam clearance is not air',pos) end
+            end
+            patch.preserved[#patch.preserved+1]={x=p.x,y=y,z=p.z,name=name,param2=param2,
+                has_metadata=false,protected=false}
+        end
+    end
+    local valid,err=seam.validate(raster,patch)
+    if not valid then return nil,err end
+    return patch
+end
+
 -- The caller is responsible for authenticating the patch's geometry and
 -- loading existing mapblocks. This function never loads or generates terrain.
 function seam.check_patch(preserved, access, owner, has_timer)

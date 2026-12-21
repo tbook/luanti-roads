@@ -38,7 +38,8 @@ both is not a pair). A counter name ending in `*` in `COUNTERS` sums every count
 Adding a counter: call `count('name')` in `simhost/sim.lua` (where each road
 is run; `status`/records are in scope). It is written into the `ROAD` line as
 `name=N`; add a row to `COUNTERS` in `summary.py`. Names with a `:` are
-aggregated as counters (`target:KIND:OUTCOME` for every planned target,
+aggregated as counters (`dock:*` is the dock phase of stopped roads: sites by reason, qualified, routes, and
+`dock:built:BACK/SIDE` for docks built from a restart; `dockrej:*` the dock planner's rejections) (`target:KIND:OUTCOME` for every planned target,
 `stop:`, `reject:`).
 
 ## Terrain data

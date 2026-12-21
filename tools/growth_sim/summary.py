@@ -163,7 +163,9 @@ def main():
             lo, hi = boot(d)
             print(f'{"  paired difference":{w}s}  {sum(d) / len(d):+14.0f}  (95% range {lo:+.0f} to {hi:+.0f})')
     for title, prefix in (('stop reasons', 'stop:'), ('search rejections (stopped cycles)', 'reject:'),
-                           ('bridge discovery (sites, qualified, rejection reasons)', 'bridge:')):
+                           ('bridge discovery (sites, qualified, rejection reasons)', 'bridge:'),
+                          ('dock phase', 'dock:'),
+                          ('dock planner rejections', 'dockrej:')):
         print(f'\n{title}:')
         names = sorted(set().union(*[reasons(t[1], prefix) for t in tabs]))
         for nme in names:

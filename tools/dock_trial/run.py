@@ -6,6 +6,7 @@ This keeps the four acceptance geometries repeatable while exercising the real
 engine-backed survey, growth service, candidate discovery, planner and builder.
 """
 import argparse
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -17,7 +18,7 @@ BASE = ROOT / 'tools' / 'growth_trial'
 ap = argparse.ArgumentParser(description=__doc__)
 ap.add_argument('--luanti', default='/Applications/luanti.app/Contents/MacOS/luanti')
 ap.add_argument('--mg-name', choices=('flat', 'v7'), required=True)
-ap.add_argument('--case', choices=('beach', 'steep', 'narrow', 'unreachable'), required=True)
+ap.add_argument('--case', choices=('beach', 'steep', 'narrow', 'unreachable', 'restart'), required=True)
 ap.add_argument('--seed', default='120')
 ap.add_argument('--port', type=int, default=30126)
 args = ap.parse_args()
@@ -87,7 +88,7 @@ local function dock_fill(kind)
                 local id
                 if y > math.max(gy, 0) then
                     id = air
-                elseif (x <= 256 or x >= 300 or (kind == 'narrow' and x >= 267)) and math.abs(z) <= 1 then
+                elseif (x <= (kind == 'restart' and 253 or 256) or x >= 300 or (kind == 'narrow' and x >= 267)) and math.abs(z) <= 1 then
                     id = y == gy and dirt or stone
                 else
                     id = y >= -3 and water or stone
@@ -107,11 +108,11 @@ end
 
 local function dock_one(done, mod_storage)
     local kind = core.settings:get('roads_trial_dock_case')
-    assert(kind == 'beach' or kind == 'steep' or kind == 'narrow' or kind == 'unreachable', 'invalid dock case')
+    assert(kind == 'beach' or kind == 'steep' or kind == 'narrow' or kind == 'unreachable' or kind == 'restart', 'invalid dock case')
     dock_fill(kind)
     local trap = {mod_storage = mod_storage}
     local counters = {surveys = 0, builds = 0}
-    local s = services(trap, counters)
+    local s = services(trap, counters, {shapes = kind == 'restart'})
     check(s.outward:start({settlement_id = SID, exit_id = EXIT, requester = 'trial',
         policy = {version = 1, seed = 1}, candidates = {{x = 248, z = 0}}}))
     wait(function() return s.outward:status() == nil end, function()
@@ -137,10 +138,23 @@ local function dock_one(done, mod_storage)
                 surveys=counters.surveys, elapsed_seconds=(core.get_us_time()-started)/1000000,
                 globalsteps=global_steps, max_globalstep_seconds=max_step}
             core.log('action', 'DOCK_TRIAL_RESULT ' .. core.serialize(report))
-            if kind == 'beach' then
+            if kind == 'beach' or kind == 'restart' then
                 assert(status.state == 'terminal' and status.dock and status.dock.ran
                     and status.dock.landing and status.dock.tip and counters.writes > 0,
                     'low beach did not produce a terminal dock: '..core.serialize(report))
+                if kind == 'restart' then
+                    -- The road ends 6 nodes from the water (x 253 is the last land), so the direct dock and every
+                    -- site from 8 ahead fail: the dock comes from the seam 8 nodes back (#181), and a walk over
+                    -- the real nodes from the middle of the road must reach the dock tip.
+                    assert(status.dock.restart and status.dock.restart.back == 8 and status.dock.restart.side == 0
+                        and status.dock.reasons.landing > 0, 'dock did not come from a restart: '..core.serialize(report))
+                    FULL_ROAD['mcl_core:wood'] = true
+                    local reached = exact_walk(endpoint.x - 20, 0, {x1 = endpoint.x - 40, x2 = 300, z1 = -12, z2 = 12})
+                    local tip = status.dock.tip
+                    assert(reached[endpoint.x .. ':0'], 'cannot walk to the old road end')
+                    assert(reached[tip.x .. ':' .. tip.z], 'cannot walk from the road onto the dock tip: '..core.serialize(report))
+                    core.log('action', 'DOCK_TRIAL_WALK ' .. core.serialize({from = endpoint.x - 20, tip = tip, restart = status.dock.restart}))
+                end
             else
                 assert(status.state == 'stopped' and counters.writes == 0
                     and status.dock and status.dock.ran,
@@ -189,8 +203,13 @@ service_text = (trial / 'service.lua').read_text().replace('seed=args_seed,', "s
 (trial / 'service.lua').write_text(service_text)
 
 print(f'Disposable {args.mg_name} {args.case} world (seed {args.seed}): {world}', flush=True)
+# A private user path with only the games directory, so other checkouts of this mod are not loaded too.
+user = world / 'userpath'
+user.mkdir()
+(user / 'games').symlink_to(Path.home() / 'Library' / 'Application Support' / 'minetest' / 'games', target_is_directory=True)
+env = dict(os.environ, LUANTI_USER_PATH=str(user), MINETEST_USER_PATH=str(user))
 result = subprocess.run([args.luanti, '--server', '--world', str(world), '--config', str(config),
-    '--logfile', ''], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900)
+    '--logfile', ''], env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900)
 log = world / 'dock-trial-output.txt'
 log.write_text(result.stdout)
 for line in result.stdout.splitlines():

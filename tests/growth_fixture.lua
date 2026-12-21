@@ -225,7 +225,7 @@ local function harness(options)
             survey = h.survey, start_survey = h.start_survey, new_planner = new_planner, compose = compose,
             dock_candidates = options.dock_candidates,
             bridge_candidates = options.bridge_candidates, bridge_geometry = options.bridge_candidates and bridge_geometry or nil,
-            track = options.track and track or nil,
+            track = options.track and track or nil, dock_restarts = options.dock_restarts == true,   -- dock restarts (#181) only where a test asks
             start_build = h.start_build, save_interval = function() return 5.3 end, towns = options.growth_towns,
             wrap_terrain = options.growth_towns and (options.wrap_terrain or function(t) return t end) or nil,
             find_operation = function(id) return outward_service and outward_service:operation(id) end,

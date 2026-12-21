@@ -77,3 +77,12 @@ predated this measurement hook. These are engine-step intervals, not a
 controlled latency benchmark. The disposable scenarios were not inspected on
 foot. The product owner subsequently tested the dock in Testlandia and accepted
 that playtest as completing the walking check.
+
+## Restart case (#181)
+
+`--case restart` ends the land corridor at x=253 (water from x=254), so the road end is 6
+nodes from the water: the direct dock and every site from 8 nodes ahead fail. The trial requires a
+terminal state, a dock that came from a restart 8 nodes back (`dock.restart`, a `landing` rejection
+reason), and an exact walk over the real nodes (`growth_trial`'s walking oracle, road shapes on,
+the deck counts as a full block) from the middle of the road to the dock tip (`DOCK_TRIAL_WALK`).
+The server runs with a private user path so a worktree checkout does not clash with the main one.
