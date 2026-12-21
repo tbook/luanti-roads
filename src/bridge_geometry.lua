@@ -6,6 +6,7 @@ local bridge = {}
 local materials=dofile((debug.getinfo(1,'S').source:match('^@(.*)[/\\]') or '.')..'/road_materials.lua')
 local LIMIT = 31000
 local MAX_SPAN = 16
+local MAX_LEAD = 3
 local MAX_EXPECTATIONS = 50000
 bridge.MAX_SPAN = MAX_SPAN
 -- Two-node plants cleared as a pair (canonical materials, see surface.lua).
@@ -28,7 +29,8 @@ end
 -- may be ground from row 2 (near bank) and/or from some row through F-1 (far
 -- bank); a ground run that starts after an open row must reach F-1, so ground
 -- that ends before the far bank is isolated. A row of ground in all three lanes
--- is never a deck row. Returns a tracker: tracker(ground) checks a row and returns
+-- is a deck row only as one of the first MAX_LEAD rows (near bank running on past
+-- row 1), otherwise it is the far bank. Returns a tracker: tracker(ground) checks a row and returns
 -- true, or nil and a reason. tracker.cross(ground, center_open) then records the
 -- row, where center_open means air or water at deck_y-1 in the centre column.
 -- tracker.crossed() is true once some row had no ground in any lane and an open
@@ -37,13 +39,22 @@ function bridge.ground_tracker()
     local crossed = false
     -- 0: ground since row 2, 1: open row seen, 2: ground run after an open row.
     local state = {[-1] = 0, [0] = 0, [1] = 0}
+    local lead, leading = 0, true
     local tracker = {}
+    function tracker.leading() return leading end
     function tracker.cross(ground, center_open)
         if center_open and not (ground[-1] or ground[0] or ground[1]) then crossed = true end
     end
     function tracker.crossed() return crossed end
     setmetatable(tracker, {__call = function(_, ground)
-        if ground[-1] and ground[0] and ground[1] then return nil, 'bridge deck row is all ground' end
+        if ground[-1] and ground[0] and ground[1] then
+            -- The near bank may run on past row 1 (landings lie on a 4-node grid): up to
+            -- MAX_LEAD all-ground rows at the start are planked over as deck.
+            lead = lead + 1
+            if not leading or lead > MAX_LEAD then return nil, 'bridge deck row is all ground' end
+            return true
+        end
+        leading = false
         for side = -1, 1 do
             if ground[side] then
                 if state[side] == 1 then state[side] = 2 end

@@ -320,8 +320,16 @@ for _, d in ipairs(DIRECTIONS) do
     rejected(run({{4, 1}}), 'bridge deck has isolated ground', 'isolated mid-span ground')
     rejected(run({{2, 1}, {4, 1}}), 'bridge deck has isolated ground', 'near ground then isolated ground')
     rejected(run({{5, 1}, {6, 1}}), 'bridge deck has isolated ground', 'ground that stops short of the far bank')
-    -- A row of ground in all three lanes is not a deck row.
-    rejected(run({{2, -1}, {2, 0}, {2, 1}}), 'bridge deck row is all ground', 'full ground row')
+    -- A row of ground in all three lanes is a deck row only at the start (near bank
+    -- running on past the approach cap), at most three rows.
+    local function rows(first, last)
+        local cells = {}
+        for r = first, last do for side = -1, 1 do cells[#cells + 1] = {r, side} end end
+        return cells
+    end
+    accepted(run(rows(2, 2)), 'one leading ground row')
+    accepted(run(rows(2, 4)), 'three leading ground rows')
+    rejected(candidate(d, 8, {overrides=ground_ov(rows(2, 5))}), 'bridge deck row is all ground', 'four leading ground rows')
     rejected(run({{5, -1}, {5, 0}, {5, 1}}), 'bridge deck row is all ground', 'full ground row mid-span')
     -- Some deck row must still be open beneath its centre column.
     local all = {}

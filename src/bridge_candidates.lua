@@ -278,10 +278,12 @@ function bridge.new(terrain, endpoint, outward, access, classify, has_timer, cyc
 
         -- Ragged banks: natural ground at deck_y in a lane is a deck column when it
         -- continues from the near bank or reaches the far bank (bridge_geometry).
+        -- The sky check is the costliest read, so it waits until the site is otherwise sound.
+        local columns = {}
         local track = geometry.ground_tracker()
         local far_row
         for row = 2, geometry.MAX_SPAN + 2 do
-            if row >= 3 then
+            if row >= 3 and not track.leading() then
                 local far = true
                 for side = -1, 1 do
                     local g, a = cell(row, side, 0), cell(row, side, 1)
@@ -320,7 +322,7 @@ function bridge.new(terrain, endpoint, outward, access, classify, has_timer, cyc
                     if not l or is_lava(l.name) then return no('lava below') end
                     use(l)
                 end
-                if not open_column(row, side) then return no('no open sky') end
+                columns[#columns + 1] = {row, side}
                 if side == 0 then center_open = s.kind == 'air' or s.kind == 'water' end
             end
             track.cross(ground, center_open)
@@ -334,6 +336,9 @@ function bridge.new(terrain, endpoint, outward, access, classify, has_timer, cyc
         end
         if not far_row then return no('no far bank') end
         if not track.crossed() then return no('no gap beneath') end
+        for _, c in ipairs(columns) do
+            if not open_column(c[1], c[2]) then return no('no open sky') end
+        end
 
         local span = far_row - 2
         local cand = {version = 1, kind = site.direct and 'direct' or 'routed', material = 'mcl_core:wood', width = 3,
@@ -368,7 +373,7 @@ function bridge.new(terrain, endpoint, outward, access, classify, has_timer, cyc
             for _ = 1, max_work do
                 local ok, why = coroutine.resume(co)
                 if not ok then
-                    self.status = 'failed'
+                                self.status = 'failed'
                     self.error = {code = tostring(why):find('observation_budget', 1, true) and 'observation_budget' or 'inspection_failed',
                         reason = tostring(why)}
                     break

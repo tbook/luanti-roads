@@ -212,10 +212,10 @@ end
 -- 10. Observation budget: a flat world reads every deck column to the top of a
 --     tall window, so the job fails with observation_budget and no candidates.
 do
-    local tall = {min_x=-80, max_x=80, min_z=-80, max_z=80, min_y=0, max_y=G + 200}
+    local tall = {min_x=-80, max_x=80, min_z=-80, max_z=80, min_y=0, max_y=G + 1200}
     -- Ground at the landings (rows 0-4), then an open chasm from row 6 on, so
     -- every site walks far and reads its tall light columns.
-    local chasm = {dx=1, dz=0, bounds=tall, gap=function(row) return row >= 6 and 'chasm' or nil end}
+    local chasm = {dx=1, dz=0, bounds=tall, gap=function(row) return row >= 6 and row < 12 and 'chasm' or nil end}
     local job, stats, cycle, access, terrain = discover(chasm)
     assert(job.status == 'failed' and job.error.code == 'observation_budget', 'budget: failed')
     assert(not job.error.reason:find('%.lua'), 'budget: reason has no source path')
@@ -413,7 +413,9 @@ do
     refused(ragged(function(row, lat) return lat == 1 and row == 9 end), 'isolated mid-span ground')
     refused(ragged(function(row, lat) return lat == 1 and (row == 6 or row == 9) end), 'near ground then isolated ground')
     refused(ragged(function(row, lat) return lat == 1 and row >= 7 and row <= 12 end), 'ground that stops short of the far bank')
-    refused(ragged(function(row, lat) return row == 6 end), 'full ground row')
+    -- The near bank may run on past the approach cap (alignment of the 4-node grid):
+    -- leading ground rows become deck (the three-row limit is tested in bridge_geometry).
+    accepted(ragged(function(row, lat) return row == 6 end), 'one leading ground row')
     -- A full ground row is a far bank: the bridge ends there, it is not crossed.
     local short = lateral0(ragged(function(row, lat) return row == 8 end))
     assert(short and short.span == 2, 'a full ground row ends the span')
