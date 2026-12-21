@@ -325,6 +325,29 @@ from the far bank to (357,0,0). Result line `BRIDGE_TRIAL_PASS ragged`. The
 the real riverbank nodes from the playtest (discovery, route, composition and the
 real builder) as a pure Lua test.
 
+### Alignment fix and measurements (#179)
+
+Rejection counters (`metrics.rejections`, shown by `tools/growth_sim`) on 129
+bridge-discovery cycles in 120 simulated starts found 7,083 sites. The top
+reasons were a landing that is blocked (2,205), has no ground (890) or is not
+open above (1,469), and a deck row of ground in all three lanes (1,501). The last
+one was an alignment defect: the near bank often runs on past the approach cap,
+so row 2 was solid ground and the site was refused. Up to three leading
+all-ground rows (`MAX_LEAD`) are now planked over as deck (the bank is level, so
+the walk is unchanged). The sky-column reads, the costliest, now happen only
+after a site is otherwise sound; without that the deeper walks exhausted the
+observation budget in the simulator. After the fix the all-ground rejections fall
+from 1,501 to 701 (the rest are four or more rows of ground, which is plain
+land), and the engine case `--case lead` builds such a bridge.
+
+Still not built in the simulator on natural terrain: 5 sites qualified, 4 routed
+attempts followed and all ended in the planner (`bounded_no_route`, 1 to 11
+expansions), because a routed landing lies beyond the terrain that stopped the
+road. On a made-up 6-wide chasm (`chasm=6`) bridges are built (3 before, 4 after
+the fix). Uneven banks (up to 3) would add candidate sites in 34 of 77 roads, but
+only 5 roads had a direct site (the kind that does not depend on the planner);
+uneven decks and spans to 32 were not built for that reason.
+
 ### Answers to the open questions
 
 - **Light and leaves.** A single `mcl_core:leaves` node 15 nodes above the deck

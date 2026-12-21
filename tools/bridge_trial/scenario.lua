@@ -28,7 +28,7 @@ local function bridge_carve(kind, x0, x1, a, b)
     local stone, water, air = core.get_content_id('mcl_core:stone'), core.get_content_id('mcl_core:water_source'), core.get_content_id('air')
     for z = a.z, b.z do for y = a.y, top do for x = x0, x1 do
         local id
-        if kind == 'river' or kind == 'wide' or kind == 'ragged' then
+        if kind == 'river' or kind == 'wide' or kind == 'ragged' or kind == 'lead' then
             id = y >= 0 and air or (y >= -4 and water or stone)   -- surface y=-1, bed y=-5
         else
             id = y >= -20 and air or stone                         -- dry chasm, floor y=-21
@@ -166,10 +166,10 @@ end
 
 local function bridge_one(done, mod_storage)
     local kind = core.settings:get('roads_trial_bridge_case')
-    assert(kind == 'river' or kind == 'chasm' or kind == 'wide' or kind == 'probes' or kind == 'ragged', 'invalid bridge case')
+    assert(kind == 'river' or kind == 'chasm' or kind == 'wide' or kind == 'probes' or kind == 'ragged' or kind == 'lead', 'invalid bridge case')
     bridge_fill(a, b)
     if kind == 'probes' then return bridge_probes(done) end
-    local SPAN = (kind == 'river' or kind == 'ragged') and 6 or (kind == 'wide' and 20 or 9)
+    local SPAN = (kind == 'river' or kind == 'ragged') and 6 or (kind == 'wide' and 20 or (kind == 'lead' and 8 or 9))
     local trap = {mod_storage = mod_storage}
     local counters = {surveys = 0, builds = 0, writes = 0}
     local s = services(trap, counters)
@@ -185,7 +185,8 @@ local function bridge_one(done, mod_storage)
         census(E, 40, 'seed')
         local gx0, gx1 = E.x + 2, E.x + 1 + SPAN
         -- Row 1 (E.x+1) stays natural; the gap is rows 2..SPAN+1; the far bank follows.
-        bridge_carve(kind, gx0, gx1, a, b)
+        -- 'lead': the near bank runs on for two rows past the approach cap, so those rows are planked over.
+        bridge_carve(kind, kind == 'lead' and gx0 + 2 or gx0, gx1, a, b)
         local plant_bottom, single_plant
         if kind == 'ragged' then
             -- Banks not square to the road: ground juts to deck level in a side lane at each end

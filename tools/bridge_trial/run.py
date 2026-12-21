@@ -21,7 +21,7 @@ HERE = Path(__file__).resolve().parent
 ap = argparse.ArgumentParser(description=__doc__)
 ap.add_argument('--luanti', default='/Applications/luanti.app/Contents/MacOS/luanti')
 ap.add_argument('--mg-name', choices=('flat', 'v7'), default='flat')
-ap.add_argument('--case', choices=('river', 'chasm', 'wide', 'probes', 'ragged'), required=True)
+ap.add_argument('--case', choices=('river', 'chasm', 'wide', 'probes', 'ragged', 'lead'), required=True)
 ap.add_argument('--seed', default='120')
 ap.add_argument('--port', type=int, default=30126)
 args = ap.parse_args()
@@ -44,8 +44,8 @@ def replace(text, old, new):
 
 init_text = (trial / 'init.lua').read_text()
 init_text = replace(init_text,
-    "or core.settings:get('roads_trial_scenario')=='village_departures' then",
-    "or core.settings:get('roads_trial_scenario')=='village_departures' or core.settings:get('roads_trial_scenario')=='bridge' then")
+    "or core.settings:get('roads_trial_scenario')=='track' then",
+    "or core.settings:get('roads_trial_scenario')=='track' or core.settings:get('roads_trial_scenario')=='bridge' then")
 (trial / 'init.lua').write_text(init_text)
 
 t = (BASE / 'service.lua').read_text()
