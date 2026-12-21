@@ -38,6 +38,41 @@ end
 function plans.set_seam_dependency(s) seam=s end
 function plans.set_shapes_dependency(s) shapes=s end
 
+-- Mile marker spot: beside the lattice point nearest the middle of the leg, on
+-- the right of the direction of travel, at least one node clear of every road
+-- surface. Returns nil (no marker) whenever the surveyed spot is unsuitable.
+function plans.marker(terrain, route, surfaces, seam_surfaces, node_name)
+    local n = #route.headings
+    if n < 4 then return nil end
+    local mid = math.floor((#route.centerline + 1) / 2)
+    local c, d = route.centerline[mid], dirs[route.headings[math.min(mid, n)] + 1]
+    local rx, rz = d[2], -d[1]
+    local seam_map = {}
+    for _, p in ipairs(seam_surfaces or {}) do seam_map[key(p.x, p.z)] = true end
+    local function road(x, z) return surfaces[key(x, z)] ~= nil or seam_map[key(x, z)] end
+    for k = 2, 5 do
+        local x, z = c.x + k * rx, c.z + k * rz
+        local clear = true
+        for ox = -1, 1 do
+            for oz = -1, 1 do if road(x + ox, z + oz) then clear = false end end
+        end
+        if clear then
+            local col = terrain.get_column(x, z)
+            if type(col) ~= 'table' or col.status ~= 'ok' or type(col.band) ~= 'table'
+                or not integer(col.ground_y) or math.abs(col.ground_y - c.y) > 1 then return nil end
+            local ground, here = col.band[0], col.band[1]
+            if type(ground) ~= 'table' or ground.kind ~= 'natural' or ground.protected ~= false
+                or materials.is_road_full(ground.material) or type(here) ~= 'table' or here.protected ~= false
+                or not (here.kind == 'air' or here.kind == 'replaceable' and not TALL_TOP[here.material]
+                    and here.node_param2 == nil) then return nil end
+            return {x = x, y = col.ground_y + 1, z = z, name = node_name,
+                ground = {kind = 'natural', material = ground.material},
+                here = {kind = here.kind, material = here.material}}
+        end
+    end
+    return nil
+end
+
 function plans.compose(terrain, route, config)
     if not raster or not edges or type(terrain) ~= 'table' or type(terrain.get_column) ~= 'function'
         or type(config) ~= 'table' or config.road_material == nil then
@@ -597,6 +632,14 @@ function plans.compose(terrain, route, config)
         end
     end
     if #expectations>50000 then return fail('composition_budget','expectation allocation limit reached',nil,{limit=50000,observed=#expectations}) end
+    -- Optional mile marker (never fatal): one wall post beside the middle of a
+    -- plain growth leg. It is kept apart from writes and expectations; the
+    -- builder rechecks it against the world and silently drops it if it is stale.
+    local marker
+    if growth and not terminal and not bridge and type(config.marker_node)=='string' then
+        local ok,m=pcall(plans.marker,terrain,route,surfaces,request.start_seam.surfaces,config.marker_node)
+        if ok then marker=m end
+    end
     table.sort(writes,sort_nodes); table.sort(expectations,sort_nodes)
     counts.write_count = #writes
     local metrics = copy(route.metrics)
@@ -641,6 +684,7 @@ function plans.compose(terrain, route, config)
         request=saved_request, endpoints=copy(request.provenance), survey_bounds=copy(terrain.bounds),
         centerline=copy(route.centerline), headings=copy(route.headings), parameters=parameters,
         cost=route.cost, metrics=metrics, writes=writes, expectations=expectations,
+        marker=marker,
         dock=terminal and {geometry=saved_dock} or nil,
         bridge=bridge and {geometry=saved_bridge,far=bridge_far} or nil}
 end
