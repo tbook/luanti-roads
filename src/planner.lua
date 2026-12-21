@@ -186,6 +186,8 @@ function planner.new(terrain, request, config)
         heap={}, records={}, serial=0, pending=nil, terminal=nil,
         metrics={expansions=0, states=1, heap_peak=1, stale_entries=0, rejections={}},
         start_rejections={}}
+    -- One edge memo per job (config.memo=false disables it, for equivalence tests).
+    if config.memo ~= false and edges.new_memo then self.memo = edges.new_memo() end
     a,b = self.request.start,self.request.goal
     local goal_i, goal_j = dx/4,dz/4
     local function heuristic(i,j) return 4 * math.sqrt((goal_i-i)^2 + (goal_j-j)^2) end
@@ -271,7 +273,7 @@ function planner.new(terrain, request, config)
                 if rec.heading == nil then headings = root_headings or {0,1,2,3,4,5,6,7}
                 else headings = {rec.heading,(rec.heading+1)%8,(rec.heading+7)%8} end
                 for _,h in ipairs(headings) do
-                    local edge = edges.evaluate(terrain,a,rec,h,{weights=weights, road_material=road_material, constraints=constraints,
+                    local edge = edges.evaluate(terrain,a,rec,h,{memo=self.memo, weights=weights, road_material=road_material, constraints=constraints,
                         start_seam=growth and self.request.start_seam or nil, initial=rec.parent==nil,
                         terminal_goal=terminal and {x=b.x,y=b.y,z=b.z,heading=terminal.arrival_heading} or nil})
                     if not edge.ok then

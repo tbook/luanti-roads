@@ -433,6 +433,27 @@ local function validate_columns(terrain, columns, counts, road_material)
     return nil
 end
 
+-- Memoized validate_columns: one cached verdict (and its cut/fill counts) per
+-- x, z, road height. The key is valid only for one terrain, material and job.
+local function memo_columns(terrain, columns, counts, road_material, memo)
+    if not memo then return validate_columns(terrain, columns, counts, road_material) end
+    local cache = memo.columns
+    for _, p in ipairs(columns) do
+        local id = p.x .. ":" .. p.z .. ":" .. p.y
+        local r = cache[id]
+        if not r then
+            local one = {cut = 0, fill = 0, cut_positions = {}}
+            local issue, why, position = validate_columns(terrain, {p}, one, road_material)
+            r = {issue, why, position, one.cut, one.fill}
+            cache[id] = r
+        end
+        if r[1] then return r[1], r[2], r[3] end
+        counts.cut = counts.cut + r[4]
+        counts.fill = counts.fill + r[5]
+    end
+    return nil
+end
+
 function edges.check_surfaces(terrain, columns, road_material)
     local code, reason, position = validate_columns(terrain, columns, nil, road_material)
     if code then return nil, fail(code, reason, position) end
@@ -494,7 +515,45 @@ local function heading_index(heading)
         and heading >= 0 and heading <= 7 and heading + 1 or nil
 end
 
-function edges.evaluate(terrain, anchor, state, next_heading, config)
+-- Segment geometry depends only on the offset, so one template per offset is
+-- translated to each position.
+local function template_segment(memo, from, to)
+    if not memo then return raster.segment(from, to) end
+    local id = (to.x - from.x) .. ":" .. (to.y - from.y) .. ":" .. (to.z - from.z)
+    local t = memo.templates[id]
+    if not t then
+        local err
+        t, err = raster.segment({x = 0, y = 0, z = 0},
+            {x = to.x - from.x, y = to.y - from.y, z = to.z - from.z})
+        if not t then return nil, err end
+        memo.templates[id] = t
+    end
+    local columns = {}
+    for i, c in ipairs(t.columns) do columns[i] = {x = c.x + from.x, y = c.y + from.y, z = c.z + from.z} end
+    return {columns = columns, length = t.length, grade = t.grade}
+end
+
+-- True when a segment can touch the start seam (its columns lie within 1 node
+-- of the lattice line; 3 is a safe margin around the seam's bounding box).
+local function near_seam(memo, seam, from, to)
+    if not memo then return true end
+    local box = memo.seam_box
+    if not box then
+        box = {x0 = math.huge, x1 = -math.huge, z0 = math.huge, z1 = -math.huge}
+        for _, p in ipairs(seam.surfaces) do
+            box.x0, box.x1 = math.min(box.x0, p.x), math.max(box.x1, p.x)
+            box.z0, box.z1 = math.min(box.z0, p.z), math.max(box.z1, p.z)
+        end
+        memo.seam_box = box
+    end
+    return math.max(from.x, to.x) + 3 >= box.x0 and math.min(from.x, to.x) - 3 <= box.x1
+        and math.max(from.z, to.z) + 3 >= box.z0 and math.min(from.z, to.z) - 3 <= box.z1
+end
+
+-- Full evaluation. Returns the edge and, for a successful edge, the cost before
+-- the turn, cut and fill terms so cached edges can be re-costed bit-exactly.
+local function evaluate_uncached(terrain, anchor, state, next_heading, config)
+    local memo = config and config.memo
     if not raster then
         return fail("invalid_config", "raster dependency has not been injected")
     end
@@ -540,15 +599,15 @@ function edges.evaluate(terrain, anchor, state, next_heading, config)
 
     local segment, err
     if is_terminal then segment,err=raster.terminal_segment(from,to)
-    else segment,err=raster.segment(from,to) end
+    else segment,err=template_segment(memo,from,to) end
     if not segment then return fail(err.code, err.reason, err.position) end
-    if config and config.start_seam then
+    if config and config.start_seam and near_seam(memo,config.start_seam,from,to) then
         local joined
         joined,err=raster.join({columns=config.start_seam.surfaces},segment)
         if not joined then return fail(err.code,err.reason,err.position) end
     end
     local counts = {cut = 0, fill = 0, cut_positions = {}}
-    local issue, why, position = validate_columns(terrain, segment.columns, counts, config and config.road_material)
+    local issue, why, position = memo_columns(terrain, segment.columns, counts, config and config.road_material, memo)
     if issue then return fail(issue, why, position) end
     issue, why, position = check_constraints(terrain, segment.columns, config and config.constraints, config and config.road_material)
     if issue then return fail(issue, why, position) end
@@ -576,8 +635,8 @@ function edges.evaluate(terrain, anchor, state, next_heading, config)
         or math.min(math.abs(next_heading - state.heading), 8 - math.abs(next_heading - state.heading))
     local normalized_grade = grade / MAX_GRADE
     local turn_ratio = change -- one heading index is exactly 45 degrees
-    local cost = segment.length + weights.slope * segment.length * normalized_grade * normalized_grade
-        + weights.turn * turn_ratio * turn_ratio + weights.cut * counts.cut + weights.fill * counts.fill
+    local base = segment.length + weights.slope * segment.length * normalized_grade * normalized_grade
+    local cost = base + weights.turn * turn_ratio * turn_ratio + weights.cut * counts.cut + weights.fill * counts.fill
     return {
         ok = true,
         next_state = {i = state.i + dir[1], j = state.j + dir[2], heading = next_heading},
@@ -592,7 +651,82 @@ function edges.evaluate(terrain, anchor, state, next_heading, config)
             cut_count = counts.cut,
             fill_count = counts.fill,
         },
-    }
+    }, base
+end
+
+-- One memo belongs to one planner job (one terrain snapshot, weights, road
+-- material, constraints and start seam). Pass it as config.memo; never keep it
+-- past that job. Its size is bounded by the planner's search limits.
+function edges.new_memo()
+    return {edges = {}, joins = {}, columns = {}, templates = {}}
+end
+
+-- With a memo, an edge is evaluated once per position, outgoing heading, start
+-- height and slope (independent of the incoming heading), and the turn cost and
+-- the geometric join with the previous segment are applied on top. The memo is
+-- bypassed for a start without heading, a terminal goal and the start lattice
+-- point (whose previous segment lies outside the validated route).
+-- Heights are part of every key so a later variable road height cannot reuse an
+-- edge, join or column evaluated at another height.
+function edges.evaluate(terrain, anchor, state, next_heading, config)
+    local memo = config and config.memo
+    local heading = type(state) == "table" and state.heading
+    if not memo or not heading_index(heading) or not heading_index(next_heading) or config.terminal_goal
+        or type(state.i) ~= "number" or type(state.j) ~= "number" or (state.i == 0 and state.j == 0) then
+        return (evaluate_uncached(terrain, anchor, state, next_heading, config))
+    end
+    local change = math.min(math.abs(next_heading - heading), 8 - math.abs(next_heading - heading))
+    if change > 1 then return (evaluate_uncached(terrain, anchor, state, next_heading, config)) end
+
+    local id = state.i .. ":" .. state.j .. ":" .. next_heading .. ":" .. (state.y or "g") .. ":" .. (state.dy or "g")
+    local entry = memo.edges[id]
+    if not entry then
+        local edge, base = evaluate_uncached(terrain, anchor,
+            {i = state.i, j = state.j, y = state.y, dy = state.dy}, next_heading, config)
+        entry = {edge = edge, base = base}
+        memo.edges[id] = entry
+    end
+    local edge = entry.edge
+    if not edge.ok then return edge end
+
+    if not (config.start_seam and config.initial) then
+        local incoming = DIRECTIONS[heading + 1]
+        local x, z = anchor.x + 4 * state.i, anchor.z + 4 * state.j
+        local from, code, reason = world_point(terrain, x, z)
+        if not from then return fail(code, reason, {x = x, z = z}) end
+        local previous
+        previous, code, reason = world_point(terrain, x - 4 * incoming[1], z - 4 * incoming[2])
+        if not previous then return fail(code, reason, {x = x - 4 * incoming[1], z = z - 4 * incoming[2]}) end
+        local fy = state.y or from.y
+        local py = state.py or previous.y
+        local dy = edge.metrics.ascent - edge.metrics.descent
+        local jid = heading .. ":" .. (fy - py) .. ":" .. next_heading .. ":" .. dy
+        local join = memo.joins[jid]
+        if join == nil then
+            local dir = DIRECTIONS[next_heading + 1]
+            local a = raster.segment({x = -4 * incoming[1], y = py - fy, z = -4 * incoming[2]}, {x = 0, y = 0, z = 0})
+            local b = raster.segment({x = 0, y = 0, z = 0}, {x = 4 * dir[1], y = dy, z = 4 * dir[2]})
+            local joined, err = raster.join(a, b)
+            join = joined and true or err
+            memo.joins[jid] = join
+        end
+        if join ~= true then
+            local at = join.position
+            return fail(join.code, join.reason, at and {x = at.x + x, y = at.y + fy, z = at.z + z})
+        end
+    end
+    if change == 0 then return edge end
+
+    local weights = config_weights(config)
+    local out = {}
+    for k, v in pairs(edge) do out[k] = v end
+    out.next_state = {i = edge.next_state.i, j = edge.next_state.j, heading = edge.next_state.heading}
+    out.metrics = {}
+    for k, v in pairs(edge.metrics) do out.metrics[k] = v end
+    out.metrics.turn_count = 1
+    out.cost = entry.base + weights.turn * change * change
+        + weights.cut * edge.metrics.cut_count + weights.fill * edge.metrics.fill_count
+    return out
 end
 
 -- Wiring injects the already-loaded geometry module, so importing this pure

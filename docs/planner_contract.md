@@ -188,6 +188,14 @@ local report = search:step({max_expansions=1000, deadline=...}, clock)
 search:cancel()
 ```
 
+Within one planner job, edge evaluations, column checks, geometric joins and
+segment templates are memoized (`edges.new_memo`, passed as `config.memo`). Keys
+include position, heading and road height. The memo is created with the job and
+discarded with it, so terrain is never reused across jobs, and its size is bounded
+by the search limits. Results (route, cost, expansions, rejections, errors) are
+identical to unmemoized planning; `config.memo=false` disables it for tests.
+`plans.compose` uses no memo and stays an independent check.
+
 `Endpoint` is `{requested={x,y,z}, ground={x,y,z}, resolved={x,y,z}}`.
 `requested` preserves the player's original feet position, including fractional
 coordinates; `ground` is the inspected natural surface under that requested
