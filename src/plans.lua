@@ -3,6 +3,7 @@
 local plans = {}
 local raster, edges, seam, shapes
 local materials=dofile((debug.getinfo(1,'S').source:match('^@(.*)[/\\]') or '.')..'/road_materials.lua')
+local tracks=dofile((debug.getinfo(1,'S').source:match('^@(.*)[/\\]') or '.')..'/track.lua')
 -- Two-node plants cleared as a pair. Keys are canonical materials (surface.lua).
 local TALL_TOP = {['mcl_flowers:double_fern']='mcl_flowers:double_fern_top',
     ['mcl_flowers:double_grass']='mcl_flowers:double_grass_top'}
@@ -84,7 +85,8 @@ function plans.compose(terrain, route, config)
         return fail('invalid_config', 'max_writes must be an integer between 1 and 10000')
     end
     if type(route) ~= 'table' or type(route.centerline) ~= 'table' or #route.centerline < (((route.request and route.request.terminal_dock and route.request.terminal_dock.version==2)
-            or (route.request and type(route.request.bridge)=='table' and route.request.bridge.kind=='direct')) and 1 or 2)
+            or (route.request and type(route.request.bridge)=='table' and route.request.bridge.kind=='direct')
+            or (route.request and route.request.track~=nil)) and 1 or 2)
         or type(route.headings) ~= 'table' or #route.headings ~= #route.centerline - 1
         or type(route.request) ~= 'table' or type(route.request.provenance) ~= 'table'
         or type(route.parameters) ~= 'table' or type(route.metrics) ~= 'table' or not finite(route.cost) then
@@ -97,9 +99,17 @@ function plans.compose(terrain, route, config)
     local terminal=request.terminal_dock
     local bridge=request.bridge
     local bridge_direct=bridge~=nil and type(bridge)=='table' and bridge.kind=='direct'
-    local direct=(terminal and terminal.version==2) or bridge_direct
+    -- A track (#177) is a direct approach too: the centerline is the seam endpoint alone.
+    local track=request.track
+    local direct=(terminal and terminal.version==2) or bridge_direct or track~=nil
     if bridge~=nil and terminal~=nil then
         return fail('invalid_config','a request cannot carry both a terminal dock and a bridge')
+    end
+    if track~=nil and (bridge~=nil or terminal~=nil or type(track)~='table' or type(track.path)~='table'
+        or type(track.far)~='table' or type(track.far.centerline)~='table' or type(track.far.headings)~='table'
+        or #track.far.headings<2 or #track.far.headings>8 or #track.far.centerline~=#track.far.headings+1
+        or config.road_material~=materials.default.full) then
+        return fail('composition_failed','invalid track request')
     end
     local dock_evidence
     if terminal~=nil then
@@ -148,6 +158,9 @@ function plans.compose(terrain, route, config)
             or (not bridge_direct and (not attached or route.headings[#route.headings]~=bridge.heading)) then
             return fail('composition_failed','invalid bridge approach')
         end
+    end
+    if track and (not growth or pb.connector or request.goal_attachment~=nil or not same(request.start,request.goal)) then
+        return fail('composition_failed','invalid track approach')
     end
     local final_headings
     if growth then
@@ -213,47 +226,55 @@ function plans.compose(terrain, route, config)
         return fail('composition_failed','the final heading does not satisfy the goal attachment',copy(route.centerline[#route.centerline]))
     end
     local surfaces, surface_list = {}, {}
-    local anchor = route.centerline[1]
-    for i=1,#route.headings do
-        local a,b,h = route.centerline[i],route.centerline[i+1],route.headings[i]
-        if not point(a) or not point(b) or not integer(h) or h<0 or h>7 then
-            return fail('composition_failed', 'invalid centerline or heading')
-        end
-        local d = dirs[h+1]
-        if b.x-a.x~=4*d[1] or b.z-a.z~=4*d[2] then
-            return fail('composition_failed', 'heading does not match centerline', b)
-        end
-        local state = {i=(a.x-anchor.x)/4, j=(a.z-anchor.z)/4,
-            heading=route.headings[i-1] or (growth and request.start_heading or nil)}
-        local edge = edges.evaluate(terrain, anchor, state, h,
-            {weights=route.parameters.weights, road_material=config.road_material, constraints=constraints,
-                start_seam=growth and request.start_seam or nil,initial=i==1,
-                terminal_goal=terminal and i==#route.headings and {x=b.x,y=b.y,z=b.z,heading=terminal.arrival_heading} or nil})
-        if not edge.ok then return fail('composition_failed', 'edge rejected: '..tostring(edge.code)..': '..tostring(edge.reason), edge.position) end
-        local ca, cb = terrain.get_column(a.x,a.z), terrain.get_column(b.x,b.z)
-        if ca.ground_y ~= a.y or (cb.ground_y ~= b.y and not (terminal and i==#route.headings
-            and b.y==cb.ground_y+1)) then
-            return fail('composition_failed', 'centerline height differs from terrain', a)
-        end
-        local segment, err
-        if terminal and i==#route.headings then segment,err=raster.terminal_segment(a,b)
-        else segment,err=raster.segment(a,b) end
-        if not segment then return fail('composition_failed', err.reason, err.position) end
-        for _,p in ipairs(segment.columns) do
-            local id = key(p.x,p.z)
-            local old = surfaces[id]
-            if old and old.y ~= p.y then
-                return fail('composition_failed', 'overlapping surface heights conflict', copy(p))
-            elseif not old then
-                -- Every surface requires a road node and at least four expectations.
-                -- This independent bound prevents a no-op route exhausting memory.
-                if #surface_list >= 50000 then
-                    return fail('composition_budget', 'surface allocation limit reached', copy(p), {limit=50000, observed=#surface_list+1})
+    -- Lay the edges of one lattice route into `surfaces`. The route's own edges join the growth
+    -- seam; the far road of a track (#177) starts fresh, with no seam and no incoming heading.
+    local function lay(centerline,headings,first_heading,start_seam)
+        local anchor = centerline[1]
+        for i=1,#headings do
+            local a,b,h = centerline[i],centerline[i+1],headings[i]
+            if not point(a) or not point(b) or not integer(h) or h<0 or h>7 then
+                return fail('composition_failed', 'invalid centerline or heading')
+            end
+            local d = dirs[h+1]
+            if b.x-a.x~=4*d[1] or b.z-a.z~=4*d[2] then
+                return fail('composition_failed', 'heading does not match centerline', b)
+            end
+            local state = {i=(a.x-anchor.x)/4, j=(a.z-anchor.z)/4,
+                heading=headings[i-1] or first_heading}
+            local edge = edges.evaluate(terrain, anchor, state, h,
+                {weights=route.parameters.weights, road_material=config.road_material, constraints=constraints,
+                    start_seam=start_seam,initial=i==1,
+                    terminal_goal=terminal and i==#headings and {x=b.x,y=b.y,z=b.z,heading=terminal.arrival_heading} or nil})
+            if not edge.ok then return fail('composition_failed', 'edge rejected: '..tostring(edge.code)..': '..tostring(edge.reason), edge.position) end
+            local ca, cb = terrain.get_column(a.x,a.z), terrain.get_column(b.x,b.z)
+            if ca.ground_y ~= a.y or (cb.ground_y ~= b.y and not (terminal and i==#headings
+                and b.y==cb.ground_y+1)) then
+                return fail('composition_failed', 'centerline height differs from terrain', a)
+            end
+            local segment, err
+            if terminal and i==#headings then segment,err=raster.terminal_segment(a,b)
+            else segment,err=raster.segment(a,b) end
+            if not segment then return fail('composition_failed', err.reason, err.position) end
+            for _,p in ipairs(segment.columns) do
+                local id = key(p.x,p.z)
+                local old = surfaces[id]
+                if old and old.y ~= p.y then
+                    return fail('composition_failed', 'overlapping surface heights conflict', copy(p))
+                elseif not old then
+                    -- Every surface requires a road node and at least four expectations.
+                    -- This independent bound prevents a no-op route exhausting memory.
+                    if #surface_list >= 50000 then
+                        return fail('composition_budget', 'surface allocation limit reached', copy(p), {limit=50000, observed=#surface_list+1})
+                    end
+                    local q = copy(p); surfaces[id] = q; surface_list[#surface_list+1] = q
                 end
-                local q = copy(p); surfaces[id] = q; surface_list[#surface_list+1] = q
             end
         end
+        return true
     end
+    local laid,lay_err=lay(route.centerline,route.headings,growth and request.start_heading or nil,
+        growth and request.start_seam or nil)
+    if not laid then return nil,lay_err end
     for _,endpoint in ipairs({pa,pb}) do
         if endpoint.connector then
             local ok,err=edges.check_surfaces(terrain,endpoint.connector.transition.surfaces,config.road_material)
@@ -332,6 +353,19 @@ function plans.compose(terrain, route, config)
             end
         end
     end
+    -- Track (#177): the far road starts fresh where the track ends. It takes part in the step
+    -- check and the shape layout below; the track's own cells are added after both.
+    local seam_map,far_map
+    if track then
+        local laid,why=lay(track.far.centerline,track.far.headings,nil,nil)
+        if not laid then return nil,why end
+        seam_map=tracks.column_map(request.start_seam.surfaces)
+        far_map={}
+        for id,q in pairs(surfaces) do
+            if seam_map[id]~=nil then return fail('composition_failed','far road overlaps the seam',copy(q)) end
+            far_map[id]=q.y
+        end
+    end
     table.sort(surface_list, sort_nodes)
     for _,p in ipairs(surface_list) do
         for _,d in ipairs({{1,0},{0,1}}) do
@@ -401,6 +435,23 @@ function plans.compose(terrain, route, config)
                 if plain[key(q.x,q.z)] and materials.kind_of(name) == 'full' then name = materials.default.full end
                 if not materials.is_road_full(name) or name ~= materials.default.full then shaped[key(q.x,q.z)] = {name=name, param2=q.param2} end
             end
+        end
+    end
+    -- Track cells: one-node-wide, checked against the roads either side, shaped by their neighbours
+    -- along the path and not part of the layout above (it fails when lanes lie side by side).
+    if track then
+        local ok,why=tracks.check(track.path,seam_map,far_map)
+        if not ok then return fail('composition_failed',why) end
+        local cells,err=edges.check_surfaces(terrain,track.path,config.road_material)
+        if not cells then return fail('composition_failed','track rejected: '..tostring(err.reason),err.position) end
+        local skinned
+        skinned,why=materials.skin(tracks.layout(track.path),config.biome_at)
+        if not skinned then return fail('composition_failed','track shapes unavailable: '..tostring(why)) end
+        for _,q in ipairs(skinned) do
+            if #surface_list>=50000 then return fail('composition_budget','surface allocation limit reached',q) end
+            local p={x=q.x,y=q.y,z=q.z}
+            surfaces[key(p.x,p.z)]=p; surface_list[#surface_list+1]=p
+            if q.name~=materials.default.full then shaped[key(q.x,q.z)]={name=q.name,param2=q.param2} end
         end
     end
     local writes, expectations = {}, {}
@@ -636,7 +687,7 @@ function plans.compose(terrain, route, config)
     -- plain growth leg. It is kept apart from writes and expectations; the
     -- builder rechecks it against the world and silently drops it if it is stale.
     local marker
-    if growth and not terminal and not bridge and type(config.marker_node)=='string' then
+    if growth and not terminal and not bridge and not track and type(config.marker_node)=='string' then
         local ok,m=pcall(plans.marker,terrain,route,surfaces,request.start_seam.surfaces,config.marker_node)
         if ok then marker=m end
     end
@@ -679,13 +730,14 @@ function plans.compose(terrain, route, config)
         for k,v in pairs(request) do if k~='terminal_dock' then saved_request[k]=copy(v) end end
         saved_request.terminal_dock=copy(saved_dock)
     else saved_request=copy(request) end
-    return {version=bridge and 5 or terminal and 4 or growth and 3 or has_connector and 2 or 1, seam_version=growth and 1 or nil,
+    return {version=track and 6 or bridge and 5 or terminal and 4 or growth and 3 or has_connector and 2 or 1, seam_version=growth and 1 or nil,
         connector_version=has_connector and 1 or nil, planner_version=1, raster_version=1, owner=terrain.owner,
         request=saved_request, endpoints=copy(request.provenance), survey_bounds=copy(terrain.bounds),
         centerline=copy(route.centerline), headings=copy(route.headings), parameters=parameters,
         cost=route.cost, metrics=metrics, writes=writes, expectations=expectations,
         marker=marker,
         dock=terminal and {geometry=saved_dock} or nil,
-        bridge=bridge and {geometry=saved_bridge,far=bridge_far} or nil}
+        bridge=bridge and {geometry=saved_bridge,far=bridge_far} or nil,
+        track=track and copy(track) or nil}
 end
 return plans

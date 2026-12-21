@@ -9,9 +9,14 @@ import argparse, glob, os, random, statistics, sys
 CACHE = os.path.expanduser('~/Library/Caches/roads-growth-sim')
 WORLDS = ['testlandia', 'world5', 'world4', 'creative', 'seed120', 'seed777']
 # (row name, ROAD key, how to show).  'sum' = total over roads, 'roads' = roads with count > 0.
+# A key ending in * adds up every counter with that prefix.
 COUNTERS = [('bridges built', 'target:bridge:composed', 'sum'),
             ('docks built', 'target:dock:composed', 'sum'),
-            ('partial segments', 'target:partial:segment', 'sum')]
+            ('partial segments', 'target:partial:segment', 'sum'),
+            ('track attempts', 'target:track:*', 'sum'),
+            ('tracks built', 'target:track:composed', 'sum'),
+            ('track nodes', 'track:nodes', 'sum'),
+            ('track climb', 'track:climb', 'sum')]
 GRID = {}
 
 
@@ -116,7 +121,10 @@ def table(R, keys):
          ('stopped at water', f'{E("sea") / n:.0%}'), ('ended in dock', f'{E("dock") / n:.0%}'),
          ('mean nodes grown', f'{sum(adv) / n:.0f}'), ('reach 400 nodes', f'{sum(x >= 400 for x in adv) / n:.0%}')]
     for name, key, how in COUNTERS:
-        v = [r['c'].get(key, 0) for r in roads]
+        if key.endswith('*'):
+            v = [sum(n for k, n in r['c'].items() if k.startswith(key[:-1])) for r in roads]
+        else:
+            v = [r['c'].get(key, 0) for r in roads]
         t.append((name, str(sum(v)) if how == 'sum' else str(sum(x > 0 for x in v))))
     t += [('cpu/road typical', f'{statistics.median(cpu):.1f}s'), ('cpu/road p90', f'{pct(cpu, .9):.1f}s'),
           ('cpu/road max', f'{max(cpu):.1f}s'), ('cpu total', f'{sum(cpu):.0f}s')]
@@ -149,7 +157,9 @@ def main():
     for i, (k, _) in enumerate(tabs[0][0]):
         print(f'{k:{w}s}  ' + '  '.join(f'{t[0][i][1]:>14s}' for t in tabs))
         if k == 'mean nodes grown' and len(Rs) == 2:
-            d = [Rs[1][x]['adv'] - Rs[0][x]['adv'] for x in keys]
+            # Starts that got a road in either run, as in the means above.
+            d = [Rs[1][x]['adv'] - Rs[0][x]['adv'] for x in keys
+                 if Rs[0][x]['end'] != 'nostart' or Rs[1][x]['end'] != 'nostart']
             lo, hi = boot(d)
             print(f'{"  paired difference":{w}s}  {sum(d) / len(d):+14.0f}  (95% range {lo:+.0f} to {hi:+.0f})')
     for title, prefix in (('stop reasons', 'stop:'), ('search rejections (stopped cycles)', 'reject:')):

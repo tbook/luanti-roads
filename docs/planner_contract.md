@@ -291,6 +291,10 @@ dock only) lets a search that exhausts its frontier or expansion budget succeed 
 state reached; the route then has `partial = true` and `request.goal` names that state. See
 `docs/road_growth_design.md`, "#176 partial routes".
 
+Plan version 6 (#177) is a growth-only "direct" plan like version 5: `plan.track` (and
+`request.track`) holds the one-node path and the two ordinary far-road edges; the next seam
+is derived from the far road. See `docs/road_growth_design.md`, "#177 tracks".
+
 Local edge rejection codes are `outside`, `unknown`, `water`, `structure`,
 `grade`, `earthwork`, `support`, `clearance`, `protected`, `profile_conflict`,
 and `step_height`. Aggregate rejection counts in search diagnostics; exhausting

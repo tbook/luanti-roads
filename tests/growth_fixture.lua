@@ -12,6 +12,7 @@ local build = dofile('src/build.lua')
 local surface = dofile('src/surface.lua')
 local dock_geometry = dofile('src/dock_geometry.lua')
 local bridge_geometry = dofile('src/bridge_geometry.lua')
+local track = dofile('src/track.lua')
 local outward = dofile('src/outward.lua')
 local outward_store = dofile('src/outward_store.lua')
 local growth = dofile('src/growth.lua')
@@ -19,6 +20,7 @@ local growth_store = dofile('src/growth_store.lua')
 local growth_policy = dofile('src/growth_policy.lua')
 local fx = dofile('tests/outward_fixture.lua')
 assert(edges.set_raster(raster)); assert(planner.set_edges(edges)); assert(plans.set_dependencies(raster, edges))
+assert(track.set_dependencies(raster, edges))
 planner.set_seam_dependencies(seam, raster); plans.set_seam_dependency(seam); build.set_seam_dependencies(seam, raster)
 seam.set_canonical_name(surface.canonical) -- as init.lua does
 build.set_dock_dependency(dock_geometry)
@@ -223,6 +225,7 @@ local function harness(options)
             survey = h.survey, start_survey = h.start_survey, new_planner = new_planner, compose = compose,
             dock_candidates = options.dock_candidates,
             bridge_candidates = options.bridge_candidates, bridge_geometry = options.bridge_candidates and bridge_geometry or nil,
+            track = options.track and track or nil,
             start_build = h.start_build, save_interval = function() return 5.3 end, towns = options.growth_towns,
             wrap_terrain = options.growth_towns and (options.wrap_terrain or function(t) return t end) or nil,
             find_operation = function(id) return outward_service and outward_service:operation(id) end,

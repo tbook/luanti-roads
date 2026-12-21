@@ -7,11 +7,11 @@ local fx=dofile(A.sim..'/fx.lua')
 local raster,seam,edges,planner,plans,build,surface=load'raster',load'seam',load'edges',load'planner',load'plans',load'build',load'surface'
 local dock_geometry,bridge_geometry,dock_candidates,bridge_candidates=load'dock_geometry',load'bridge_geometry',load'dock_candidates',load'bridge_candidates'
 local outward,outward_store,growth,growth_store,policy=load'outward',load'outward_store',load'growth',load'growth_store',load'growth_policy'
-local survey,shapes,materials=load'survey',load'road_shapes',load'road_materials'
+local survey,shapes,materials,track=load'survey',load'road_shapes',load'road_materials',load'track'
 assert(edges.set_raster(raster)); assert(planner.set_edges(edges)); assert(plans.set_dependencies(raster,edges))
 seam.set_canonical_name(surface.canonical); planner.set_seam_dependencies(seam,raster); plans.set_seam_dependency(seam)
 seam.set_classify(surface.classify); plans.set_shapes_dependency(shapes); build.set_seam_dependencies(seam,raster)
-build.set_dock_dependency(dock_geometry); build.set_bridge_dependency(bridge_geometry)
+build.set_dock_dependency(dock_geometry); build.set_bridge_dependency(bridge_geometry); assert(track.set_dependencies(raster,edges))
 local function copy(v) if type(v)~='table' then return v end local r={} for k,x in pairs(v) do r[k]=copy(x) end return r end
 local COBBLE=materials.default.full
 local kinds=setmetatable({},{__index=function(t,n) local e=surface.classify({name=n,param2=0},false); t[n]=e; return e end})
@@ -90,7 +90,7 @@ local function harness(anchor,dir,touched)
   h.growth=assert(growth.new({policy=policy,providers={},attachments={},destination_unavailable=function() end,store=h.growth_store,jobs=h.jobs,
     now=function() return h.time end,after=h.after,raster=raster,seam=seam,access=h.access,has_timer=has_timer,classify=surface.classify,load_area=function() end,
     world_config=function() return config end,survey=h.survey,start_survey=h.start_survey,new_planner=new_planner,compose=compose,
-    dock_candidates=dock_candidates,bridge_candidates=bridge_candidates,bridge_geometry=bridge_geometry,start_build=h.start_build,
+    dock_candidates=dock_candidates,bridge_candidates=bridge_candidates,bridge_geometry=bridge_geometry,track=track,start_build=h.start_build,
     save_interval=function() return 5.3 end,find_operation=function(id) return service and service:operation(id) end,log=function() end}))
   local D={api_version=1,settlement_id='auto:0:0',exit_id='x',source='test',direction=dir,anchor=copy(anchor),columns={{x=anchor.x,z=anchor.z},{x=anchor.x,z=anchor.z+1}},
     length=3,profile={{y=anchor.y,name=COBBLE,param2=0}},center=copy(anchor),town_type='village'}
@@ -160,6 +160,14 @@ while starts<A.n and tried<A.n*60 do
               if t.partial then count('target:partial:segment') end
             end
             local e2=r.endpoint
+            if a and a.outcome=='built' then
+              local rec=h.growth_store:load_record(r.last_segment_id)
+              if rec and rec.track then
+                local lo,hi=1e9,-1e9
+                for _,p in ipairs(rec.track.path) do lo=math.min(lo,p.y); hi=math.max(hi,p.y) end
+                count('track:nodes',#rec.track.path); count('track:climb',hi-lo)
+              end
+            end
             out:write(string.format('CYCLE\t%d\t%d\t%s\t%d,%d,%d\t%d,%d,%d\t%d\t%s\t%s\n',starts,n,r.state,e1.x,e1.y,e1.z,e2.x,e2.y,e2.z,a and a.expansions or 0,table.concat(tg,' '),tostring(a and a.reason)))
             if r.state=='stopped' then for _,j in ipairs(h.jobsx) do for k,v in pairs(j.metrics.rejections) do count('reject:'..k,v) end end end
             if r.state~='open' then final=r.state; why=r.stop and r.stop.code or ''; break end

@@ -42,6 +42,9 @@ local village_adapter, village_destinations = load('village_adapter'), load('vil
 local natural_ground, village_departures, village_departures_auto = load('natural_ground'), load('village_departures'), load('village_departures_auto')
 local growth_scheduler = load('growth_scheduler')
 local growth_registration = load('growth_registration')
+local track = load('track')
+assert(track.set_dependencies(raster, edges))
+plans.set_shapes_dependency(load('road_shapes'))
 local access = surface.engine_access(core)
 local SID, EXIT = 'trial:0:0', '+x:200:0'
 local COBBLE, DIRT = 'mcl_core:cobble', 'mcl_core:dirt'
@@ -221,7 +224,7 @@ local function services(trap, counters, opts)
             access = access, classify = surface.classify, has_timer = timer, write = function(p, n) core.swap_node(p, n) end}, callback)
     end
     local config = {world = {chunksize = 5}, planner = {weights = {slope = 4, turn = 2, cut = 1, fill = 1}, road_material = COBBLE},
-        composition = {road_material = COBBLE}}
+        composition = {road_material = COBBLE, shapes = opts.shapes == true}}
     -- Scripted towns_api v1: which published settlements exist is a per-cycle choice.
     local visible = {}
     local api = {version = 1}
@@ -290,7 +293,7 @@ local function services(trap, counters, opts)
     end
     local service = check(growth.new({policy = growth_policy, providers = providers, attachments = attachments,
         destination_unavailable = unavailable, towns = adapter, wrap_terrain = towns_adapter.wrap_terrain,
-        store = gstore, jobs = slot_jobs, now = now, after = core.after, raster = raster, seam = seam,
+        store = gstore, jobs = slot_jobs, now = now, after = core.after, raster = raster, seam = seam, track = track,
         access = access, has_timer = timer, classify = surface.classify, load_area = core.load_area,
         world_config = function() return config end, survey = survey, start_survey = start_survey, new_planner = new_planner,
         compose = compose, start_build = start_build, save_interval = interval,
@@ -1342,6 +1345,164 @@ local function partial_one(done, mod_storage)
     end)
 end
 
+
+------------------------------------------------------------------ track scenario
+-- #177 in its own disposable world (roads_trial_scenario = track): a seed road on flat ground
+-- runs into a steep ridge (one node up per node ahead, ten high, a forty node plateau, one
+-- node down per node) that spans the whole surveyed area, so no ordinary route climbs it. Growth
+-- cycles must carry the road over it with one-node-wide tracks, up and down, and then on across
+-- the plain beyond. A walking oracle that uses the real node names and facedirs (half-node
+-- surface heights along each shared edge, three clear nodes above, no step above half a node)
+-- must walk the whole road from its start to its end, and back, so both joins with the
+-- three-wide road are covered.
+local RIDGE_X = 290   -- first column of the upslope
+local function ridge_height(x)
+    if x < RIDGE_X then return 0 end
+    if x < RIDGE_X + 10 then return x - RIDGE_X + 1 end
+    if x < RIDGE_X + 50 then return 10 end
+    if x < RIDGE_X + 60 then return 10 - (x - (RIDGE_X + 49)) end
+    return 0
+end
+local STAIR_HIGH = {[0] = {0, 1}, [1] = {1, 0}, [2] = {0, -1}, [3] = {-1, 0}}
+local function surface_cell(x, z)
+    for y = 14, -4, -1 do
+        local n = core.get_node({x = x, y = y, z = z})
+        if n.name ~= 'air' then
+            local kind
+            if FULL_ROAD[n.name] then kind = 'full'
+            elseif n.name == 'mcl_stairs:slab_cobble' and n.param2 < 4 then kind = 'slab'
+            elseif n.name == 'mcl_stairs:stair_cobble' and n.param2 < 4 then kind = 'stair' end
+            if not kind then return nil end
+            for dy = 1, 3 do
+                if core.get_node({x = x, y = y + dy, z = z}).name ~= 'air' then return nil end
+            end
+            return {x = x, y = y, z = z, kind = kind, param2 = n.param2}
+        end
+    end
+end
+-- Surface height (in half nodes) of a cell on the side (sx, sz) of its centre.
+local function side_height(c, sx, sz)
+    if c.kind == 'full' then return 2 * c.y + 1 end
+    if c.kind == 'slab' then return 2 * c.y end
+    local f = STAIR_HIGH[c.param2]
+    return 2 * c.y + ((sx * f[1] + sz * f[2]) > 0 and 1 or 0)
+end
+local function can_step(a, b)
+    local dx, dz = b.x - a.x, b.z - a.z
+    for _, t in ipairs({-1, 1}) do
+        local ha, hb
+        if dx ~= 0 then ha, hb = side_height(a, dx, t), side_height(b, -dx, t)
+        else ha, hb = side_height(a, t, dz), side_height(b, t, -dz) end
+        if math.abs(ha - hb) > 1 then return false end
+    end
+    return true
+end
+-- Exact walk: returns the set of reached "x:z" keys.
+local function exact_walk(sx, sz, box)
+    core.load_area({x = box.x1, y = -8, z = box.z1}, {x = box.x2, y = 16, z = box.z2})
+    local cells, seen, queue = {}, {}, {}
+    local function cell(x, z)
+        local id = x .. ':' .. z
+        if cells[id] == nil then cells[id] = surface_cell(x, z) or false end
+        return cells[id]
+    end
+    local first = cell(sx, sz)
+    if not first then return seen end
+    seen[sx .. ':' .. sz] = true; queue[1] = first
+    local i = 1
+    while i <= #queue do
+        local c = queue[i]; i = i + 1
+        for _, d in ipairs({{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) do
+            local x, z = c.x + d[1], c.z + d[2]
+            local n = x >= box.x1 and x <= box.x2 and z >= box.z1 and z <= box.z2 and cell(x, z)
+            if n and not seen[x .. ':' .. z] and can_step(c, n) then seen[x .. ':' .. z] = true; queue[#queue + 1] = n end
+        end
+    end
+    return seen
+end
+local function track_one(done, mod_storage)
+    fill_junction_area()
+    -- The engine's own stair node box must have its high half on +z at facedir 0.
+    local box = core.registered_nodes['mcl_stairs:stair_cobble'].node_box
+    local high_z = false
+    for _, b in ipairs(box and box.fixed or {}) do if b[2] >= 0 and b[3] >= 0 and b[6] > 0.4 then high_z = true end end
+    assert(high_z, 'unexpected stair node box ' .. core.serialize(box))
+    -- The road runs in a corridor (|z| <= 14) from x 240 on; beyond it every column is an obstacle, so
+    -- the only way on is over the ridge across the corridor (and no survey edge is reachable sideways).
+    local vm = core.get_voxel_manip()
+    local emin, emax = vm:read_from_map(J.a, J.b)
+    local area = VoxelArea:new({MinEdge = emin, MaxEdge = emax}); local data = vm:get_data()
+    local stone, wall = core.get_content_id('mcl_core:stone'), core.get_content_id(layout.WALL_NODE)
+    for x = 240, J.b.x do
+        for z = J.a.z, J.b.z do
+            if math.abs(z) > 14 then data[area:index(x, 1, z)] = wall
+            else for y = 1, ridge_height(x) do data[area:index(x, y, z)] = stone end end
+        end
+    end
+    vm:set_data(data); vm:write_to_map(); vm:update_map()
+    local BOX = {x1 = 200, x2 = 500, z1 = -100, z2 = 100}
+    local s = services({mod_storage = mod_storage}, {surveys = 0, builds = 0}, {roads = true, shapes = true})
+    local tracks = {}
+    build_road(s, J.A, function(A)
+        local function step(n)
+            local before = check(s.service:status(A)).endpoint
+            cycle(s, A, function()
+                local st = check(s.service:status(A))
+                assert(st.state == 'open', core.serialize(st))
+                local attempt = st.attempts[#st.attempts]
+                local last = attempt.targets[#attempt.targets]
+                local record = check(s.gstore:load_record(st.last_segment_id))
+                local info = {n = n, kind = last.kind, partial = last.partial, from = before.x, to = st.endpoint.x, y = st.endpoint.y}
+                if record.track then
+                    local path = record.track.path
+                    info.track = {length = #path, from_y = path[1].y, to_y = path[#path].y, first = path[1], last = path[#path]}
+                    tracks[#tracks + 1] = info.track
+                    -- One node wide: away from both joins, the only road beside a path cell is the path.
+                    local own = {}
+                    for _, c in ipairs(path) do own[c.x .. ':' .. c.z] = true end
+                    for i = 3, #path - 2 do
+                        for _, d in ipairs({{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) do
+                            local x, z = path[i].x + d[1], path[i].z + d[2]
+                            assert(own[x .. ':' .. z] or not surface_cell(x, z), 'track is wider than one node at ' .. x .. ',' .. z)
+                        end
+                    end
+                end
+                core.log('action', 'GROWTH_TRIAL_TRACK_CYCLE ' .. core.serialize(info))
+                local forward = exact_walk(220, 0, BOX)
+                if not forward[st.endpoint.x .. ':' .. st.endpoint.z] then
+                    for z = st.endpoint.z - 2, st.endpoint.z + 2 do
+                        local row = {}
+                        for x = 296, st.endpoint.x + 2 do
+                            local c = surface_cell(x, z)
+                            row[#row + 1] = (forward[x .. ':' .. z] and '+' or '-') .. (c and (c.y .. c.kind:sub(1, 1)) or '.')
+                        end
+                        core.log('action', 'GROWTH_TRIAL_TRACK_ROW z=' .. z .. ' ' .. table.concat(row, ' '))
+                    end
+                end
+                assert(forward[st.endpoint.x .. ':' .. st.endpoint.z], 'cannot walk from the road start to the endpoint without jumping: ' .. core.serialize(info))
+                local back = exact_walk(st.endpoint.x, st.endpoint.z, BOX)
+                assert(back['220:0'], 'cannot walk back from the endpoint to the road start without jumping')
+                if record.track then
+                    for _, c in ipairs(record.track.path) do
+                        assert(forward[c.x .. ':' .. c.z] and back[c.x .. ':' .. c.z], 'track cell not walkable both ways ' .. c.x .. ',' .. c.y .. ',' .. c.z)
+                    end
+                    local inspected = s.grow('inspect ' .. A)
+                    assert(inspected:find('World: matches_intended', 1, true), inspected)
+                end
+                local up, down = false, false
+                for _, t in ipairs(tracks) do if t.to_y > t.from_y then up = true elseif t.to_y < t.from_y then down = true end end
+                if up and down and st.endpoint.x >= RIDGE_X + 60 + 16 then
+                    core.log('action', 'GROWTH_TRIAL_TRACK_DONE ' .. core.serialize({cycles = n, tracks = #tracks, endpoint = st.endpoint}))
+                    return done()
+                end
+                assert(n < 12, 'the road did not cross the ridge in 12 cycles: ' .. core.serialize(st.endpoint))
+                step(n + 1)
+            end)
+        end
+        step(1)
+    end)
+end
+
 return function(phase, done, mod_storage)
     local scenario = core.settings:get('roads_trial_scenario')
     local junction = scenario == 'junction'
@@ -1350,15 +1511,18 @@ return function(phase, done, mod_storage)
     local village = scenario == 'village'
     local departures = scenario == 'village_departures'
     local partial = scenario == 'partial'
+    local ridge = scenario == 'track'
     -- The partial scenario's 96 node survey reaches past the junction area's east edge.
-    if partial then J.a = {x = 96, y = -32, z = -110}; J.b = {x = 520, y = 31, z = 110} end
-    if junction or village or partial then a, b = J.a, J.b end
+    if partial or ridge then J.a = {x = 96, y = -32, z = -110}; J.b = {x = 520, y = 31, z = 110} end
+    if junction or village or partial or ridge then a, b = J.a, J.b end
     if departures then a, b = DEP.a, DEP.b end
     if scheduler then b = {x = 800, y = 31, z = 70}; sched_towns() end
     core.emerge_area(a, b, function(_, _, left)
         if left ~= 0 then return end
         core.after(0, guarded(function()
-            if partial then
+            if ridge then
+                track_one(done, mod_storage)
+            elseif partial then
                 partial_one(done, mod_storage)
             elseif departures then
                 departures_one(done, mod_storage)

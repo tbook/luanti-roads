@@ -122,6 +122,7 @@ local function growth_target(t)
     if t.kind=="destination" then
         return "destination "..tostring(t.approach_id).." ("..tostring(t.mode)..")"
     end
+    if t.kind=="track" then return "one-node-wide track" end
     return tostring(t.length).." node fallback"..(t.partial and " (partial route)" or "")
 end
 
@@ -236,6 +237,13 @@ function commands.growth_summary(s,auto)
         lines[#lines+1]=string.format("Short land targets: %d of %d search expansions remain%s.",
             short.remaining_expansions or 0, tonumber(s.budgets and s.budgets.short_expansions) or 0,
             short.reason and ("; "..short.reason) or "")
+    end
+    local track=type(s.track)=="table" and s.track or nil
+    if track and track.ran then
+        lines[#lines+1]=string.format("Track fallback: %d of %d search expansions remain%s%s.",
+            track.remaining_expansions or 0, tonumber(s.budgets and s.budgets.track_expansions) or 0,
+            track.length and string.format("; built %d nodes, height range %d", track.length, track.climb or 0) or "",
+            track.reason and ("; "..track.reason) or "")
     end
     local dock=type(s.dock)=="table" and s.dock or nil
     if dock then

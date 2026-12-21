@@ -49,7 +49,9 @@ case). Full-block road writes carry no explicit `name` or `param2`, as before.
 `src/build.lua` accepts allowlisted shaped road writes in plan versions 1 and
 3, and in version 2 (connector routes) outside connector transition columns.
 Version 3 rejects shaped writes in arrival transition columns, and
-`seam.derive` records allowlisted shaped nodes in the growth tail.
+`seam.derive` records allowlisted shaped nodes in the growth tail. Version 6 (#177 tracks)
+writes the stairs and slabs `track.layout` dictates along a one-node path, and the builder
+refuses any other shape on those cells.
 
 ## Remaining limits
 
