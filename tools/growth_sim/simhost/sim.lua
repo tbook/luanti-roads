@@ -157,6 +157,7 @@ while starts<A.n and tried<A.n*60 do
             for _,t in ipairs(a and a.targets or {}) do
               tg[#tg+1]=t.kind..(t.length or '')..'='..t.outcome..'('..(t.expansions or 0)..')'
               count('target:'..t.kind..':'..t.outcome)
+              if t.partial then count('target:partial:segment') end
             end
             local e2=r.endpoint
             out:write(string.format('CYCLE\t%d\t%d\t%s\t%d,%d,%d\t%d,%d,%d\t%d\t%s\t%s\n',starts,n,r.state,e1.x,e1.y,e1.z,e2.x,e2.y,e2.z,a and a.expansions or 0,table.concat(tg,' '),tostring(a and a.reason)))

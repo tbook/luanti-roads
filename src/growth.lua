@@ -954,7 +954,7 @@ function growth.new(ops)
     local function record_attempt(act, outcome, err)
         local a = act.attempt or {}
         act.log[#act.log + 1] = {kind = a.kind, mode = a.mode, approach_id = a.approach_id, length = a.length, outcome = outcome, reason = err and err.reason,
-            position = err and copy(err.position), chunks_new = act.attempt_chunks or 0,
+            partial = a.partial or nil, position = err and copy(err.position), chunks_new = act.attempt_chunks or 0,
             expansions = act.attempt_expansions or 0}
         act.last_error = err
         act.outcomes[#act.outcomes + 1] = outcome
@@ -1292,6 +1292,7 @@ function growth.new(ops)
             destination = act.attempt.kind == "destination" and {kind = act.attempt.descriptor.kind,
                 id = act.attempt.descriptor.id, approach_id = act.attempt.approach_id, mode = act.attempt.mode,
                 revision = act.attempt.descriptor.revision, position = copy(act.attempt.descriptor.position)} or nil,
+            partial = act.attempt.partial or nil,
             attachment = arrival, attempts = copy(act.log), aggregate = copy(act.agg),
             writes = #plan.writes, state = "prepared", created_at = store:now()}
         local bytes, save_err = store:save_record(record)
@@ -1360,7 +1361,10 @@ function growth.new(ops)
         if act.attempt.kind == "fallback" then act.land_expansions = act.land_expansions + delta end
         if act.attempt.kind == "short" then act.short.used_expansions = act.short.used_expansions + delta end
         if result.status == "running" then return later(act, function() search_slice(act) end, 0) end
-        if result.status == "succeeded" then return compose_route(act, result.route) end
+        if result.status == "succeeded" then
+            act.attempt.partial = result.route and result.route.partial or nil
+            return compose_route(act, result.route)
+        end
         if result.status == "cancelled" then return finish_zero(act, error_result("cancelled", "search cancelled"), "cancelled") end
         local err = result.error or error_result("bounded_no_route", "planner did not produce a route")
         -- An exhausted per-attempt allowance fails this attempt only; the
@@ -1565,7 +1569,9 @@ function growth.new(ops)
         end
         allowance = math.max(1, allowance)
         local config = {weights = act.config.planner.weights, road_material = act.config.planner.road_material,
-            max_expansions = allowance, seam_access = access, seam_has_timer = ops.has_timer}
+            max_expansions = allowance, seam_access = access, seam_has_timer = ops.has_timer,
+            -- #176: long and waypoint targets may end where the survey ends; short ones anywhere sound.
+            partial = act.attempt.kind == "short" and "any" or "escape"}
         local unavailable = load_seam(act.patch)
         if unavailable then return attempt_failed(act, unavailable) end
         local made, search, err = pcall(ops.new_planner, act.terrain, request, config)

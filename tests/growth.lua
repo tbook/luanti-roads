@@ -567,10 +567,11 @@ test('the obstacle index masks stored roads and refuses dense or oversized cover
     local first_events = #h.events
     assert(h.run_cycle(road_id))
     local road = h.road(road_id)
-    assert(road.state == 'stopped' and road.stop.code, 'blocked, not extended')
-    assert(road.revision == 1 and h.builds == 0 and h.nodes['64:0:0'] == nil)
-    assert(h.growth_store:entry('wall:s1') and #road.attempts == 1 and road.attempts[1].outcome == 'blocked')
-    assert(h.growth_store:counts().segments == 2)
+    -- No target can cross the wall; the road only grows a partial route short of it (#176).
+    assert(road.state == 'open' and road.endpoint.x < 64 and h.builds == 1, 'stopped short of the wall')
+    assert(road.attempts[1].targets[#road.attempts[1].targets].partial == true and h.nodes['64:0:0'] == nil)
+    assert(h.growth_store:entry('wall:s1') and #road.attempts == 1)
+    assert(h.growth_store:counts().segments == 3)
 
     -- A coverage that cannot be established fails closed before any survey.
     h = harness()
