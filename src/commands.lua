@@ -122,7 +122,7 @@ local function growth_target(t)
     if t.kind=="destination" then
         return "destination "..tostring(t.approach_id).." ("..tostring(t.mode)..")"
     end
-    return tostring(t.length).." node fallback"
+    return tostring(t.length).." node fallback"..(t.partial and " (partial route)" or "")
 end
 
 -- Scan, selection and rejection lines of a growth summary.

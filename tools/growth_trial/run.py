@@ -6,6 +6,7 @@ fourth cycle. Phase 2 starts the same world again without rewriting anything and
 checks what restart did to the persisted state.
 """
 import argparse
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -19,7 +20,7 @@ parser.add_argument('--interrupt', default='planning', choices=['planning', 'bui
     help='where the fourth cycle is cut off before the restart: during planning (zero writes, '
          'expect stopped) or right after construction (expect uncertain)')
 parser.add_argument('--port', type=int, default=30126, help='server port for the disposable world')
-parser.add_argument('--scenario', default='all', choices=['growth', 'junction', 'scheduler', 'walking', 'village', 'village_departures', 'all'],
+parser.add_argument('--scenario', default='all', choices=['growth', 'junction', 'scheduler', 'walking', 'village', 'village_departures', 'partial', 'all'],
     help='growth: bends, Towns attachment and interruption; junction: roads joining roads (T and end to end, '
          'interruption in a second disposable world); scheduler: automatic growth by scripted player proximity '
          '(own disposable world, not part of all); village_departures: #113 automatic village '
@@ -54,8 +55,15 @@ def launch(world, phase, pass_marker, scenario):
     config.write_text(f'mg_name = {args.mg_name}\nserver_announce = false\nport = {args.port}\n'
         'mg_flags = nodecorations,nocaves,nodungeons\nserver_unload_unused_data_timeout = 100000\nserver_map_save_interval = 5.3\n'
         f'roads_growth_automatic = {str(scenario in ("scheduler", "walking")).lower()}\nroads_trial_phase = {phase}\nroads_trial_interrupt = {args.interrupt}\nroads_trial_scenario = {scenario}\n')
+    # A private user path with only the games directory: other checkouts of this mod in the
+    # global mods directory would otherwise collide on the mod name "roads".
+    user = world / 'userpath'
+    if not user.exists():
+        user.mkdir()
+        (user / 'games').symlink_to(Path.home() / 'Library' / 'Application Support' / 'minetest' / 'games', target_is_directory=True)
+    env = dict(os.environ, LUANTI_USER_PATH=str(user), MINETEST_USER_PATH=str(user))
     result = subprocess.run([args.luanti, '--server', '--world', str(world), '--config', str(config),
-        '--logfile', ''], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900)
+        '--logfile', ''], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900, env=env)
     log = world / f'trial-phase{phase}-output.txt'
     log.write_text(result.stdout)
     print(f'--- phase {phase} ---', flush=True)
@@ -72,6 +80,6 @@ for scenario in scenarios:
     print(f'Disposable world ({scenario}): {world}', flush=True)
     if args.phase != 2:
         launch(world, 1, 'GROWTH_TRIAL_PHASE1_PASS', scenario)
-    if args.phase != 1 and scenario not in ("walking", "village", "village_departures"):
+    if args.phase != 1 and scenario not in ("walking", "village", "village_departures", "partial"):
         launch(world, 2, 'GROWTH_TRIAL_PASS', scenario)
         print(f'Trial passed: both phases ({scenario}).')

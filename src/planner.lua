@@ -90,6 +90,9 @@ function planner.new(terrain, request, config)
         if not finite(n) or n < 0 then return nil, failure('invalid_config', 'weights must be finite and nonnegative') end
         weights[k] = n
     end
+    if config.partial ~= nil and config.partial ~= 'escape' and config.partial ~= 'any' then
+        return nil, failure('invalid_config', 'partial must be escape or any')
+    end
     local limits = {}
     for k,v in pairs({max_expansions=150000, max_states=250000, max_heap_entries=250000}) do
         local n = config[k]; if n == nil then n = v end
@@ -227,6 +230,47 @@ function planner.new(terrain, request, config)
         end
         return finish('succeeded',nil,route)
     end
+    -- When the search ends without the goal (frontier or budget exhausted), a growth route
+    -- may stop at the best state reached (#176): at least 16 nodes closer along the goal
+    -- direction and two edges long, and either the search ran off the surveyed area there
+    -- (`escape`; the terrain beyond may be open) or four more steps were reachable
+    -- beyond it. 'escape' mode takes only the first kind. Attachment and dock goals never.
+    local partial_mode = growth and not terminal and not request.goal_attachment and config.partial or nil
+    local function partial()
+        if not partial_mode then return nil end
+        local len = math.sqrt(dx*dx + dz*dz)
+        local reach = {}
+        for _,rec in pairs(self.records) do
+            local up, d = rec.parent, 1
+            while up and d <= 4 do
+                if (reach[up] or 0) < d then reach[up] = d end
+                up, d = up.parent, d + 1
+            end
+        end
+        local best, best_score
+        for _,rec in pairs(self.records) do
+            local advance = 4 * (rec.i*dx + rec.j*dz) / len
+            if rec.parent and rec.parent.parent and advance >= 16
+                and (rec.escape or (partial_mode == 'any' and (reach[rec] or 0) >= 4)) then
+                local score = advance - 0.25 * 4 * math.abs(rec.i*dz - rec.j*dx) / len + (rec.escape and 40 or 0)
+                if not best or score > best_score or (score == best_score
+                    and (rec.i < best.i or (rec.i == best.i and (rec.j < best.j
+                        or (rec.j == best.j and rec.heading < best.heading))))) then
+                    best, best_score = rec, score
+                end
+            end
+        end
+        if not best then return nil end
+        local x, z = a.x + 4*best.i, a.z + 4*best.j
+        local y = terrain.get_column(x, z).ground_y
+        local goal = {x=x, y=y, z=z}
+        self.request.goal = copy(goal)
+        self.request.provenance.goal = {requested={x=x, y=y+0.5, z=z}, ground=copy(goal), resolved=copy(goal)}
+        self.goal_cost, self.goal_record = best.g, best
+        local result = success(best)
+        result.route.partial = true
+        return result
+    end
     function self:cancel()
         if not self.terminal then return finish('cancelled', failure('cancelled','search cancelled')) end
         return self.terminal
@@ -242,6 +286,7 @@ function planner.new(terrain, request, config)
         while used < slice.max_expansions do
             if not self.pending then
                 if #self.heap == 0 then
+                    local got = partial(); if got then return got end
                     local issue = self.metrics.expansions == 1 and self.start_rejections.structure
                     if issue then
                         return finish('failed',failure('bounded_no_route',
@@ -260,6 +305,7 @@ function planner.new(terrain, request, config)
                 if expired() then break end
                 local entry = self.pending
                 if self.metrics.expansions >= limits.max_expansions then
+                    local got = partial(); if got then return got end
                     return finish('failed',failure('expansion_budget','expansion limit reached',{limit=limits.max_expansions,observed=self.metrics.expansions}))
                 end
                 self.pending = nil
@@ -279,6 +325,7 @@ function planner.new(terrain, request, config)
                     if not edge.ok then
                         if not local_errors[edge.code] then return finish('failed',failure(edge.code,edge.reason,{position=edge.position})) end
                         self.metrics.rejections[edge.code] = (self.metrics.rejections[edge.code] or 0) + 1
+                        if edge.code == 'outside' then rec.escape = true end
                         if rec.parent == nil and not self.start_rejections[edge.code] then
                             self.start_rejections[edge.code] = {position=copy(edge.position)}
                         end

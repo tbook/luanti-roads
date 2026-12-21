@@ -286,6 +286,11 @@ Errors are `{code, reason, position?, limit?, observed?}`. Stable top-level code
 | Composition | `composition_failed`, `write_budget` |
 | Job/build | `busy`, `not_owner`, `no_plan`, `cancelled`, `stale_plan`, `already_built`, `build_failed`, `partial_build` |
 
+`config.partial` (`'escape'` or `'any'`, growth requests without a goal attachment or terminal
+dock only) lets a search that exhausts its frontier or expansion budget succeed at the best
+state reached; the route then has `partial = true` and `request.goal` names that state. See
+`docs/road_growth_design.md`, "#176 partial routes".
+
 Local edge rejection codes are `outside`, `unknown`, `water`, `structure`,
 `grade`, `earthwork`, `support`, `clearance`, `protected`, `profile_conflict`,
 and `step_height`. Aggregate rejection counts in search diagnostics; exhausting

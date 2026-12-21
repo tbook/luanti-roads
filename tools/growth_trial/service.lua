@@ -1299,6 +1299,49 @@ local function departures_one(done, mod_storage)
     end)
 end
 
+
+------------------------------------------------------------------ partial route scenario
+-- #176 in its own disposable world (roads_trial_scenario = partial): a wall of obstacle
+-- blocks across the whole area 52 nodes beyond the road's end, so no target can be
+-- reached. The first cycle builds a partial route to where the search ran off the survey;
+-- the wall is then removed and the next cycle continues from that segment.
+local function partial_one(done, mod_storage)
+    fill_junction_area()  -- (the scenario widens J.a/J.b to x 96..520 first, see the entry point)
+    local WALL_X = 300
+    local PBOX = {x1 = 190, x2 = 420, z1 = -80, z2 = 80}
+    for x = WALL_X, WALL_X + 1 do for z = J.a.z, J.b.z do core.set_node({x = x, y = 1, z = z}, {name = layout.WALL_NODE}) end end
+    local trap = {mod_storage = mod_storage}
+    local s = services(trap, {surveys = 0, builds = 0}, {roads = true})
+    build_road(s, J.A, function(A)
+        cycle(s, A, function()
+            local st = check(s.service:status(A))
+            assert(st.state == 'open', core.serialize(st))
+            local first = st.endpoint
+            local attempt = st.attempts[#st.attempts]
+            local target = attempt.targets[#attempt.targets]
+            assert(target.partial == true and target.outcome == 'composed', core.serialize(attempt.targets))
+            assert(first.x >= 248 + 16 and first.x < WALL_X, 'partial endpoint ' .. core.serialize(first))
+            local text = s.grow('status ' .. A)
+            assert(text:find('(partial route) composed', 1, true), text)
+            must_reach(220, 0, PBOX, {'220:0', '248:0', first.x .. ':' .. first.z}, 'partial segment')
+            core.log('action', 'GROWTH_TRIAL_PARTIAL ' .. core.serialize({endpoint = first, status = 'partial route listed'}))
+            for x = WALL_X, WALL_X + 1 do for z = J.a.z, J.b.z do core.set_node({x = x, y = 1, z = z}, {name = 'air'}) end end
+            cycle(s, A, function()
+                local after = check(s.service:status(A))
+                assert(after.state == 'open' and after.endpoint.x > first.x, core.serialize(after))
+                local later = after.attempts[#after.attempts].targets[1]
+                assert(not later.partial and later.outcome == 'composed', core.serialize(later))
+                local inspected = s.grow('inspect ' .. A)
+                assert(inspected:find('World: matches_intended', 1, true), inspected)
+                must_reach(220, 0, PBOX, {'220:0', first.x .. ':' .. first.z, after.endpoint.x .. ':' .. after.endpoint.z},
+                    'road continued from the partial segment')
+                core.log('action', 'GROWTH_TRIAL_PARTIAL_CONTINUED ' .. core.serialize({from = first, to = after.endpoint}))
+                done()
+            end)
+        end)
+    end)
+end
+
 return function(phase, done, mod_storage)
     local scenario = core.settings:get('roads_trial_scenario')
     local junction = scenario == 'junction'
@@ -1306,13 +1349,18 @@ return function(phase, done, mod_storage)
     local scheduler = scenario == 'scheduler' or walking
     local village = scenario == 'village'
     local departures = scenario == 'village_departures'
-    if junction or village then a, b = J.a, J.b end
+    local partial = scenario == 'partial'
+    -- The partial scenario's 96 node survey reaches past the junction area's east edge.
+    if partial then J.a = {x = 96, y = -32, z = -110}; J.b = {x = 520, y = 31, z = 110} end
+    if junction or village or partial then a, b = J.a, J.b end
     if departures then a, b = DEP.a, DEP.b end
     if scheduler then b = {x = 800, y = 31, z = 70}; sched_towns() end
     core.emerge_area(a, b, function(_, _, left)
         if left ~= 0 then return end
         core.after(0, guarded(function()
-            if departures then
+            if partial then
+                partial_one(done, mod_storage)
+            elseif departures then
                 departures_one(done, mod_storage)
             elseif village then
                 village_one(done,mod_storage)

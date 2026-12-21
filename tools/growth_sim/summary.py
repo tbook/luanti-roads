@@ -10,7 +10,8 @@ CACHE = os.path.expanduser('~/Library/Caches/roads-growth-sim')
 WORLDS = ['testlandia', 'world5', 'world4', 'creative', 'seed120', 'seed777']
 # (row name, ROAD key, how to show).  'sum' = total over roads, 'roads' = roads with count > 0.
 COUNTERS = [('bridges built', 'target:bridge:composed', 'sum'),
-            ('docks built', 'target:dock:composed', 'sum')]
+            ('docks built', 'target:dock:composed', 'sum'),
+            ('partial segments', 'target:partial:segment', 'sum')]
 GRID = {}
 
 

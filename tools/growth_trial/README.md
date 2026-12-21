@@ -170,3 +170,14 @@ non-natural ground at its east edge, so that side reports `blocked_departure` wi
 the west side departs (`GROWTH_TRIAL_DEPARTURE_BLOCKED`); a second service set over the same mod
 storage, standing the player at the village, starts nothing (`GROWTH_TRIAL_DEPARTURE_NO_REPLAY`).
 Not covered: a real Living Villages mod, Towns present, real players and logins, hard crashes.
+
+## Partial route scenario (#176)
+
+`--scenario partial` (single launch, not part of `all`) fills the junction area with flat
+stone and puts a two-node wall of obstacle blocks across all of it 54 nodes beyond a
+fresh road's end, so no target can be reached. The first growth cycle must build a partial
+route (`partial = true` on its target, `(partial route)` in `/roads_grow status`) that
+ends short of the wall and is walkable from the road's start. The wall is then removed and
+the second cycle must grow on from that segment, inspect as `matches_intended`, and be
+walkable end to end. The server runs with a private user path so a worktree checkout does
+not collide with another `roads` mod.

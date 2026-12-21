@@ -991,3 +991,25 @@ shorter targets before it gives up.
   shows `N node fallback` per distance and a `Short land targets` line. Record size stays
   bounded (two more target entries).
 - **Stop reason.** As before, the last concrete error of the last attempt that ran.
+
+## #176 partial routes
+
+A directional search that ends without its goal used to discard all progress. Now the
+planner (`config.partial`, growth requests only) keeps the best state it reached when the
+frontier or the expansion budget runs out (`route.partial = true`; the request's goal and
+provenance are rewritten to that point, so composition, validation and the seam checks run
+unchanged).
+
+- **Eligible endpoints.** At least two edges and 16 nodes of advance toward the target, and
+  either `escape` (an edge from that state was rejected as `outside`, so the search ran off
+  the surveyed area and the terrain beyond may be open) or, in `any` mode, four more
+  reachable steps beyond it. Score: advance - 0.25 * lateral offset + 40 for `escape`;
+  ties break on lattice position and heading, so the choice is deterministic.
+- **Where.** Long targets (96, 64) and waypoints use `escape`, so shorter targets still get
+  their turn. Short targets (48, 32) use `any`. Final attachments (towns, villages), bridges
+  and docks never go partial.
+- **Records.** The attempt's target entry and the segment record carry `partial = true`;
+  `/roads_grow status` prints `(partial route)` next to the target. The next cycle grows from
+  the partial segment's seam like from any other.
+- **Measured** (growth_sim, 120 starts): still growing 6% to 16%, mean nodes per started road
+  about +24. Allowing escape endpoints 0 nodes of advance (the prototype) was no better.
