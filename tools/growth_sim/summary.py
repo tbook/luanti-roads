@@ -162,7 +162,8 @@ def main():
                  if Rs[0][x]['end'] != 'nostart' or Rs[1][x]['end'] != 'nostart']
             lo, hi = boot(d)
             print(f'{"  paired difference":{w}s}  {sum(d) / len(d):+14.0f}  (95% range {lo:+.0f} to {hi:+.0f})')
-    for title, prefix in (('stop reasons', 'stop:'), ('search rejections (stopped cycles)', 'reject:')):
+    for title, prefix in (('stop reasons', 'stop:'), ('search rejections (stopped cycles)', 'reject:'),
+                           ('bridge discovery (sites, qualified, rejection reasons)', 'bridge:')):
         print(f'\n{title}:')
         names = sorted(set().union(*[reasons(t[1], prefix) for t in tabs]))
         for nme in names:

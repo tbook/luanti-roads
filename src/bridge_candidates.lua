@@ -179,7 +179,7 @@ function bridge.new(terrain, endpoint, outward, access, classify, has_timer, cyc
         end
     end
 
-    local state = {status = 'running', metrics = {sites = 0, observations = 0}, candidates = {}}
+    local state = {status = 'running', metrics = {sites = 0, observations = 0, rejections = {}}, candidates = {}}
     local loop = {}
     local cache = shared.cache
     shared.active = true
@@ -232,6 +232,11 @@ function bridge.new(terrain, endpoint, outward, access, classify, has_timer, cyc
     -- three far-bank nodes are natural ground at deck_y (with air above) is the
     -- far row F. Any other row is a deck row and must satisfy the crossing rule.
     -- Every failure ends this site only. Returns a validated candidate or nil.
+    local function no(reason)
+        local r = state.metrics.rejections
+        r[reason] = (r[reason] or 0) + 1
+    end
+
     local function walk(site)
         local sdx, sdz = site.dx, site.dz
         local Lx, Lz = site.x, site.z
@@ -239,17 +244,17 @@ function bridge.new(terrain, endpoint, outward, access, classify, has_timer, cyc
         if not site.direct then
             for y = endpoint.y + ROUTED_HEIGHT_RANGE, endpoint.y - ROUTED_HEIGHT_RANGE, -1 do
                 local n = node(Lx, y, Lz)
-                if not n then return nil end
+                if not n then return no('landing unknown') end
                 if n.kind == 'natural' then deck_y = y; break end
-                if n.kind ~= 'air' and n.kind ~= 'replaceable' then return nil end
+                if n.kind ~= 'air' and n.kind ~= 'replaceable' then return no('landing blocked') end
             end
-            if not deck_y then return nil end
+            if not deck_y then return no('landing has no ground') end
             -- The landing surface must be open above: a plateau or cliff rising
             -- at deck_y+1 is not a level approach. This read counts as an observation.
             local above = node(Lx, deck_y + 1, Lz)
-            if not above or (above.kind ~= 'air' and above.kind ~= 'replaceable') or above.protected then return nil end
+            if not above or (above.kind ~= 'air' and above.kind ~= 'replaceable') or above.protected then return no('landing not open above') end
         end
-        if deck_y - 4 < b.min_y or deck_y + 4 > b.max_y then return nil end
+        if deck_y - 4 < b.min_y or deck_y + 4 > b.max_y then return no('outside window') end
 
         local function cell(row, side, dy)
             return node(Lx + sdx * row - sdz * side, deck_y + dy, Lz + sdz * row + sdx * side)
@@ -273,68 +278,75 @@ function bridge.new(terrain, endpoint, outward, access, classify, has_timer, cyc
 
         -- Ragged banks: natural ground at deck_y in a lane is a deck column when it
         -- continues from the near bank or reaches the far bank (bridge_geometry).
+        -- The sky check is the costliest read, so it waits until the site is otherwise sound.
+        local columns = {}
         local track = geometry.ground_tracker()
         local far_row
         for row = 2, geometry.MAX_SPAN + 2 do
-            if row >= 3 then
+            if row >= 3 and not track.leading() then
                 local far = true
                 for side = -1, 1 do
                     local g, a = cell(row, side, 0), cell(row, side, 1)
-                    if not g or not a then return nil end
+                    if not g or not a then return no('unknown node') end
                     if g.kind ~= 'natural' or (a.kind ~= 'air' and a.kind ~= 'replaceable') then far = false end
                     use(g); use(a)
                 end
                 if far then far_row = row; break end
             end
             -- A row past the span limit that is not far bank is too wide a gap.
-            if row > geometry.MAX_SPAN + 1 then return nil end
+            if row > geometry.MAX_SPAN + 1 then return no('too wide') end
             -- Read deck_y first, so a row that is all ground or an isolated ground
             -- run ends the site before the taller columns are read.
             local ground, center_open = {}, false
             for side = -1, 1 do
                 local n = cell(row, side, 0)
-                if not n then return nil end
+                if not n then return no('unknown node') end
                 if n.kind == 'natural' then ground[side] = true
-                elseif n.kind ~= 'air' and n.kind ~= 'replaceable' then return nil end
+                elseif n.kind ~= 'air' and n.kind ~= 'replaceable' then return no('deck row blocked') end
             end
-            if not track(ground) then return nil end
+            local tok, treason = track(ground)
+            if not tok then return no(treason) end
             for side = -1, 1 do
                 for dy = 0, 3 do
                     local n = cell(row, side, dy)
                     if not n or (n.kind ~= 'air' and n.kind ~= 'replaceable' and not (dy == 0 and ground[side]))
-                        or n.protected or n.has_metadata or n.has_timer then return nil end
+                        or n.protected or n.has_metadata or n.has_timer then return no('headroom blocked') end
                     use(n)
                 end
                 local s = cell(row, side, -1)
                 if not s or (s.kind ~= 'air' and s.kind ~= 'water' and s.kind ~= 'natural'
-                    and s.kind ~= 'replaceable') then return nil end
+                    and s.kind ~= 'replaceable') then return no('support invalid') end
                 use(s)
                 for dy = 2, 4 do
                     local l = cell(row, side, -dy)
-                    if not l or is_lava(l.name) then return nil end
+                    if not l or is_lava(l.name) then return no('lava below') end
                     use(l)
                 end
-                if not open_column(row, side) then return nil end
+                columns[#columns + 1] = {row, side}
                 if side == 0 then center_open = s.kind == 'air' or s.kind == 'water' end
             end
             track.cross(ground, center_open)
             for _, side in ipairs({-2, 2}) do
                 for dy = 0, 1 do
                     local q = cell(row, side, dy)
-                    if not q or is_liquid(q) then return nil end
+                    if not q or is_liquid(q) then return no('liquid beside deck') end
                     use(q)
                 end
             end
         end
-        if not far_row or not track.crossed() then return nil end
+        if not far_row then return no('no far bank') end
+        if not track.crossed() then return no('no gap beneath') end
+        for _, c in ipairs(columns) do
+            if not open_column(c[1], c[2]) then return no('no open sky') end
+        end
 
         local span = far_row - 2
         local cand = {version = 1, kind = site.direct and 'direct' or 'routed', material = 'mcl_core:wood', width = 3,
             deck_start_row = 2, deck_y = deck_y, landing = {x = Lx, y = deck_y, z = Lz},
             direction = {x = sdx, z = sdz}, heading = site.heading, length = span, span = span,
             forward = site.forward, lateral = site.lateral, observations = obs}
-        if site.direct and not geometry.direct_join(cand, patch) then return nil end
-        if not geometry.evidence(cand, b, classify) then return nil end
+        if site.direct and not geometry.direct_join(cand, patch) then return no('direct join') end
+        if not geometry.evidence(cand, b, classify) then return no('evidence') end
         return cand
     end
 
@@ -361,7 +373,7 @@ function bridge.new(terrain, endpoint, outward, access, classify, has_timer, cyc
             for _ = 1, max_work do
                 local ok, why = coroutine.resume(co)
                 if not ok then
-                    self.status = 'failed'
+                                self.status = 'failed'
                     self.error = {code = tostring(why):find('observation_budget', 1, true) and 'observation_budget' or 'inspection_failed',
                         reason = tostring(why)}
                     break

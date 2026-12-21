@@ -130,6 +130,14 @@ while starts<A.n and tried<A.n*60 do
     if (starts-1)%A.parts==A.part then
       local t0=clock()
       local h=harness({x=x,y=c.ground_y,z=z},d)
+      -- chasm=W: cut a dry W-wide, 8-deep gap across the road's path 90 nodes ahead (checks a bridge can be built at all).
+      if A.chasm then
+        for al=90,90+A.chasm-1 do for ac=-40,40 do
+          local cx,cz=x+d.x*al-d.z*ac,z+d.z*al+d.x*ac
+          local g=h.column(cx,cz,{min_y=-32,max_y=127}).ground_y
+          if g then local t={}; for y=g-7,127 do t[y]={name='air',param2=0} end h.touched[cx..':'..cz]=t end
+        end end
+      end
       local ok,err=h.outward:start({settlement_id='auto:0:0',exit_id='x',requester='a',policy={version=1,seed=1},
         candidates={{x=x+64*d.x,z=z+64*d.z},{x=x+48*d.x,z=z+48*d.z},{x=x+32*d.x,z=z+32*d.z}}})
       local st
@@ -158,6 +166,10 @@ while starts<A.n and tried<A.n*60 do
               tg[#tg+1]=t.kind..(t.length or '')..'='..t.outcome..'('..(t.expansions or 0)..')'
               count('target:'..t.kind..':'..t.outcome)
               if t.partial then count('target:partial:segment') end
+            end
+            if a and a.bridge and a.bridge.ran then
+              count('bridge:ran'); count('bridge:sites',a.bridge.sites or 0); count('bridge:qualified',a.bridge.qualified or 0)
+              for k,v in pairs(a.bridge.rejections or {}) do count('bridge:reject:'..k,v) end
             end
             local e2=r.endpoint
             if a and a.outcome=='built' then

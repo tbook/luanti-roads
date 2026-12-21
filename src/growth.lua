@@ -1865,6 +1865,7 @@ function growth.new(ops)
                 act.bridge_candidates = result.candidates
                 act.bridge.qualified = #result.candidates
                 act.bridge.rejected = result.metrics.sites - #result.candidates
+                act.bridge.rejections = result.metrics.rejections
                 act.bridge_index = 0
                 return later(act, function() next_bridge(act) end, 0)
             end
