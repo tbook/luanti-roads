@@ -6,7 +6,7 @@ edits (tidying, moves) happen in TownsWorkshop, and exports read from there.
 
 Import: #215, via `tools/workshop_import/apply.py` (towns repo, #536).
 Specification: `tools/roadside_workshop/import.json`.
-Backup of TownsWorkshop before the import: `worlds/TownsWorkshop-backup-before-roadside-import`.
+Backup of TownsWorkshop before the import: `worlds/TownsWorkshop-backup-before-roadside-import`, later moved to `/tmp/townsworkshop-backups/` at the user's request (temporary; cleared on reboot).
 
 ## Buildings
 
