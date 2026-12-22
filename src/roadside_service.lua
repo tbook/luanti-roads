@@ -16,6 +16,7 @@
 --   emerge(minp, maxp, done)   calls done() once the area is loaded
 --   get_node(pos), is_protected(pos), classify(node, has_metadata)
 --   after(seconds, fn), log(level, message)
+--   residents(beds) -> count   optional (#199): spawns villagers after a successful place
 --   spacing_min, spacing_max   optional gate constants
 local service = {}
 local pick = dofile((debug.getinfo(1, 'S').source:match('^@(.*)[/\\]') or '.') .. '/roadside_catalog.lua').pick
@@ -98,7 +99,13 @@ function service.new(ops)
             if not ok or not result then outcome = "uncertain: terraform " .. tostring(result); return end
             local pok, placed, res = pcall(ops.place.place, entry, pos, cand.rotation, ops.modpath, ops.place_engine)
             if not pok or not placed then outcome = "uncertain: place " .. tostring(pok and res or placed); return end
-            box, beds = res.box, #res.beds
+            box, beds = res.box, 0
+            -- Residents are best effort: a spawn error keeps the building placed.
+            if ops.residents then
+                local rok, spawned = pcall(ops.residents, res.beds)
+                if rok then beds = tonumber(spawned) or 0
+                else log("warning", "residents failed: " .. tostring(spawned)) end
+            end
         end
         local called, err = pcall(run)
         if not called then outcome = "uncertain: error " .. tostring(err) end

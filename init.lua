@@ -278,6 +278,7 @@ do
         local roadside_place=load("src/roadside_place.lua")
         local roadside_store=load("src/roadside_store.lua")
         local roadside_service=load("src/roadside_service.lua")
+        local roadside_residents=load("src/roadside_residents.lua")
         local catalog=roadside_catalog.load(load("schematics/roadside/catalog.lua"),{
             exists=function(path) local f=io.open(modpath.."/"..path,"rb"); if f then f:close() return true end return false end,
             sidecar=function(path) local ok,t=pcall(dofile,modpath.."/"..path); return ok and t or nil end,
@@ -301,6 +302,7 @@ do
         end
         local roadside=roadside_service.new({catalog=catalog,sites=roadside_sites,store=sites_db,place=roadside_place,
             modpath=modpath,terrain=living_villages.terrain,jobs=controller,spacing_min=min,spacing_max=max,
+            residents=function(beds) return roadside_residents.spawn(beds,{registered_entities=core.registered_entities,add_entity=core.add_entity,get_meta=core.get_meta}) end,
             load_record=function(id) return growth_db:load_record(id) end,
             road_columns=function(rect,limit) return growth_service:road_columns(rect,limit) end,
             settlements_nearby=settlements_nearby,

@@ -28,8 +28,8 @@ trial = worldmods / 'roadside_service_trial'
 trial.mkdir(parents=True)
 shutil.copytree(HERE / 'mod', trial, dirs_exist_ok=True)
 (trial / 'src').mkdir()
-for name in ('roadside_place', 'roadside_sites', 'roadside_catalog', 'roadside_store', 'roadside_service', 'jobs',
-             'surface', 'road_materials'):
+for name in ('roadside_place', 'roadside_sites', 'roadside_catalog', 'roadside_store', 'roadside_service',
+             'roadside_residents', 'jobs', 'surface', 'road_materials'):
     shutil.copy2(ROOT / 'src' / (name + '.lua'), trial / 'src' / (name + '.lua'))
 shutil.copytree(ROOT / 'schematics' / 'roadside', trial / 'schematics' / 'roadside')
 for name in ('living_villages', 'mcl_decor'):

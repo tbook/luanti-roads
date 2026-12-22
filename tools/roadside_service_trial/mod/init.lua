@@ -7,6 +7,7 @@ local function load(path) return dofile(modpath .. '/' .. path) end
 local sites, place, store_mod = load('src/roadside_sites.lua'), load('src/roadside_place.lua'), load('src/roadside_store.lua')
 local catalog_mod, service_mod, jobs_mod = load('src/roadside_catalog.lua'), load('src/roadside_service.lua'), load('src/jobs.lua')
 local surface = load('src/surface.lua')
+local residents_mod = load('src/roadside_residents.lua')
 
 local function log(tag, data)
     core.log('action', 'ROADSIDE_SERVICE_' .. tag .. ' ' .. (type(data) == 'string' and data or core.serialize(data)))
@@ -58,6 +59,8 @@ local function run()
         end,
         get_node = core.get_node, is_protected = function() return false end, classify = surface.classify,
         after = core.after, log = function(level, msg) log('LOG', level .. ' ' .. msg) end,
+        residents = function(beds) return residents_mod.spawn(beds, {registered_entities = core.registered_entities,
+            add_entity = core.add_entity, get_meta = core.get_meta}) end,
         place_engine = {read_schematic = function(p) return core.read_schematic(p, {}) end,
             load_sidecar = function(p) return dofile(p) end, place_schematic = core.place_schematic,
             get_node = core.get_node, swap_node = core.swap_node, get_meta = core.get_meta,
@@ -76,9 +79,27 @@ local function run()
         -- The door lies on the road side of the footprint centre.
         local centre = (site.rect.z1 + site.rect.z2) / 2
         local toward = door and ((centre > 0 and door.z <= centre) or (centre < 0 and door.z >= centre)) or false
+        -- The hut's bed bottom (#199): one mobs_mc:villager near it, claimed through the bed's meta.
+        local bed
+        local r = site.rect
+        for x = r.x1, r.x2 do for y = -2, 12 do for z = r.z1, r.z2 do
+            local p = {x = x, y = y, z = z}
+            if core.get_node(p).name:find('^mcl_beds:bed_.+_bottom$') then bed = p end
+        end end end
+        local villagers = {}
+        if bed then
+            for _, obj in ipairs(core.get_objects_inside_radius(bed, 4)) do
+                local ent = obj:get_luaentity()
+                if ent and ent.name == 'mobs_mc:villager' then villagers[#villagers + 1] = ent end
+            end
+        end
+        local claim = bed and core.get_meta(bed):get_string('villager') or ''
+        local villager_ok = bed ~= nil and #villagers == 1 and claim ~= '' and claim == villagers[1]._id
         log('RESULT', {state = site.state, rect = site.rect, rotation = site.rotation, pos = site.pos, door = door,
-            door_toward_road = toward, road_untouched = same, residents = site.residents})
+            door_toward_road = toward, road_untouched = same, residents = site.residents, bed = bed,
+            villagers = #villagers, bed_claimed = claim ~= '', villager_ok = villager_ok})
         if site.state ~= 'placed' or not door or not toward or not same then return die('check failed') end
+        if not villager_ok or site.residents ~= 1 then return die('villager check failed') end
         log('DONE', 'ok')
         core.request_shutdown('done', false, 0)
     end
