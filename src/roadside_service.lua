@@ -81,6 +81,13 @@ function service.new(ops)
             if reject then outcome = "skipped: " .. reject; return end
             local g, gwhy = sites.check_site(cand, cand.road_y, ground_column(cand.road_y), protected_at)
             if g ~= ground then outcome = "skipped: " .. tostring(gwhy or "ground changed"); return end
+            -- Roads may have grown into the real volume during its emerge: read them again.
+            local cols, cwhy = ops.road_columns(job.real_rect, C.ROAD_COLUMN_LIMIT)
+            if not cols then outcome = "skipped: " .. (cwhy == "budget" and "road_budget" or "road_unreadable"); return end
+            for _, c in ipairs(cols) do
+                if c.kind ~= "road" then outcome = "skipped: non_plain_road"; return end
+            end
+            job.runs = sites.protected_runs(cols, job.real_rect)
             local pos = {x = cand.rect.x1, y = ground, z = cand.rect.z1}
             local rec, berr = store:begin({id = "roadside:" .. job.segment_id, pos = pos, rect = cand.rect, rotation = cand.rotation,
                 asset = entry.id, segment_id = job.segment_id, road_id = job.road_id})
@@ -96,14 +103,17 @@ function service.new(ops)
         local called, err = pcall(run)
         if not called then outcome = "uncertain: error " .. tostring(err) end
         if intent then
-            if outcome then
-                store:mark_uncertain(intent)
-            elseif store:mark_placed(intent, {residents = beds, box = box}) then
-                outcome = "placed"
-            else
-                outcome = "uncertain: mark_placed failed"
-                store:mark_uncertain(intent)
-            end
+            local marked, done = pcall(function()
+                if outcome then
+                    store:mark_uncertain(intent)
+                elseif store:mark_placed(intent, {residents = beds, box = box}) then
+                    outcome = "placed"
+                else
+                    outcome = "uncertain: mark_placed failed"
+                    store:mark_uncertain(intent)
+                end
+            end)
+            if not marked then outcome = "uncertain: mark error " .. tostring(done) end
         end
         ops.jobs:release(token)
         finish(outcome)
@@ -121,6 +131,7 @@ function service.new(ops)
         for _, c in ipairs(cols) do
             if c.kind ~= "road" then return finish("skipped: non_plain_road") end
         end
+        job.real_rect = rect
         job.runs = sites.protected_runs(cols, rect)
         emerge(volume.minp, volume.maxp, STAGE2_TIMEOUT, function(loaded)
             job.safe(function()

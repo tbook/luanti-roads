@@ -233,4 +233,30 @@ test('the queue holds 8 and drops the rest', function()
     assert(dropped == 4)
 end)
 
+test('a road that appears in the real volume during its emerge is protected', function()
+    local w = world()
+    local base = w.road_cols
+    w.road_cols = function(rect, limit)
+        local out = base(rect, limit)
+        -- Stage 1 is emerge 1, the real volume emerge 2: the road appears after the latter starts.
+        if w.emerges >= 2 and rect.z2 >= 30 and rect.z1 <= 30 then out[#out + 1] = {x = rect.x1 + 1, y = 0, z = 30, kind = 'road'} end
+        return out
+    end
+    w.service.enqueue('r1', 'auto:1:1'); w.run()
+    local protected = w.terraformed and w.terraformed.options.protected
+    assert(protected, 'placed')
+    local seen = false
+    for _, r in ipairs(protected) do if r.z0 == 30 then seen = true end end
+    assert(seen, 'late road row is protected')
+end)
+
+test('a throwing mark still releases the slot', function()
+    local w = world()
+    local real = w.store.mark_placed
+    w.store.mark_placed = function() error('disk') end
+    w.service.enqueue('r1', 'auto:1:1'); w.run()
+    assert(w.jobs.active == nil, 'slot released')
+    assert(w.last_log():find('mark error', 1, true), w.last_log())
+end)
+
 print('ok - ' .. count .. ' roadside service tests')
