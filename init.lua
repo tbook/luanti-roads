@@ -279,7 +279,14 @@ do
         local roadside_store=load("src/roadside_store.lua")
         local roadside_service=load("src/roadside_service.lua")
         local roadside_residents=load("src/roadside_residents.lua")
-        local catalog=roadside_catalog.load(load("schematics/roadside/catalog.lua"),{
+        -- Exported Towns workshop buildings (#213) live in their own folder; the hand-written catalog wins on a duplicate id.
+        local catalog_entries=load("schematics/roadside/catalog.lua")
+        local workshop_file=io.open(modpath.."/schematics/roadside/workshop/catalog.lua","rb")
+        if workshop_file then
+            workshop_file:close()
+            catalog_entries=roadside_catalog.merge(catalog_entries,load("schematics/roadside/workshop/catalog.lua"),function(message) core.log("warning",message) end)
+        end
+        local catalog=roadside_catalog.load(catalog_entries,{
             exists=function(path) local f=io.open(modpath.."/"..path,"rb"); if f then f:close() return true end return false end,
             sidecar=function(path) local ok,t=pcall(dofile,modpath.."/"..path); return ok and t or nil end,
             registered=function(name) return core.registered_nodes[name]~=nil end,
@@ -322,7 +329,12 @@ do
             place_engine={read_schematic=function(path) return core.read_schematic(path,{}) end,
                 load_sidecar=function(path) return dofile(path) end,place_schematic=core.place_schematic,
                 get_node=core.get_node,swap_node=core.swap_node,get_meta=core.get_meta,
-                get_item_group=core.get_item_group,registered_nodes=core.registered_nodes}})
+                get_item_group=core.get_item_group,registered_nodes=core.registered_nodes,
+                -- Chests are drawn by an entity that place_schematic does not spawn (#213).
+                refresh_chest=function(pos,node)
+                    local chests=rawget(_G,"mcl_chests")
+                    if type(chests)=="table" and chests.select_and_spawn_entity then chests.select_and_spawn_entity(pos,node) end
+                end}})
         roadside_hook=roadside.enqueue
         core.log("action","[roads] roadside buildings are enabled ("..#catalog.." catalog entries, spacing "..min.."-"..max..")")
     end

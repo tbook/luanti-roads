@@ -111,6 +111,8 @@ local function fake_engine(opts)
     local function group(name, g)
         if g == 'wall' then return name:match('^mcl_walls:') and 1 or 0 end
         if g == 'solid' then return (name == 'mcl_core:stone' or name == 'mcl_core:dirt') and 1 or 0 end
+        -- Only the left/small halves carry the entity group, as in VoxeLibre.
+        if g == 'chest_entity' then return (name == 'mcl_chests:chest_small' or name == 'mcl_chests:chest_left') and 1 or 0 end
         return 0
     end
     local engine = {
@@ -137,6 +139,7 @@ local function fake_engine(opts)
                 set_string = function(_, f, v) m.fields[f] = v end,
                 get_inventory = function()
                     return {
+                        get_size = function(_, list) return m.inv[list] and m.inv[list].size or 0 end,
                         set_size = function(_, list, n) m.inv[list] = m.inv[list] or {}; m.inv[list].size = n end,
                         set_list = function(_, list, items) m.inv[list] = m.inv[list] or {}; m.inv[list].items = items end,
                     }
@@ -213,6 +216,48 @@ test('entries without a data file place with no metadata', function()
     assert(ok == true)
     assert(next(st.metas) == nil)
     assert(st.placed.sidecar_path == nil)
+end)
+
+test('chests get their lists ensured, not on_construct; workshop nodes get on_construct (#213)', function()
+    local size = {x = 4, y = 1, z = 1}
+    local schem = {size = size, data = {
+        {name = 'mcl_chests:chest_small', param2 = 0},
+        {name = 'mcl_fences:fence_gate', param2 = 0},
+        {name = 'mcl_grindstone:grindstone', param2 = 0},
+        {name = 'mcl_itemframes:plate', param2 = 0},
+    }}
+    local engine, st = fake_engine({sidecar = {}, schematic = schem})
+    local names = {'mcl_fences:fence_gate', 'mcl_grindstone:grindstone', 'mcl_itemframes:plate', 'mcl_chests:chest_small'}
+    for _, name in ipairs(names) do
+        engine.registered_nodes[name] = {on_construct = function(p) st.constructed[#st.constructed + 1] = name .. ' ' .. p.x end}
+    end
+    -- A chest that already has a larger main list keeps it; the missing input list is added.
+    st.metas['10,5,20'] = {fields = {}, inv = {main = {size = 30}}}
+    local ok = place.place({id = 'shop', path = 'schematics/test.mts'}, POS, 0, MODPATH, engine)
+    assert(ok == true)
+    local chest = st.metas['10,5,20'].inv
+    assert(chest.main.size == 30, 'main kept at ' .. chest.main.size)
+    assert(chest.input.size == 1, 'input ensured')
+    assert(st.metas['10,5,20'].inv.main.items == nil, 'no items written')
+    local got = table.concat(st.constructed, ' | ')
+    assert(got == 'mcl_fences:fence_gate 11 | mcl_grindstone:grindstone 12 | mcl_itemframes:plate 13', got)
+end)
+
+test('chest entities are refreshed only for chests with the chest_entity group (#213)', function()
+    local schem = {size = {x = 3, y = 1, z = 1}, data = {
+        {name = 'mcl_chests:chest_small', param2 = 2},
+        {name = 'mcl_chests:chest_right', param2 = 2},
+        {name = 'mcl_core:stone', param2 = 0},
+    }}
+    local engine = fake_engine({sidecar = {}, schematic = schem})
+    local refreshed = {}
+    engine.refresh_chest = function(p, node) refreshed[#refreshed + 1] = p.x .. ' ' .. node.name .. ' ' .. node.param2 end
+    local ok = place.place({id = 'shop', path = 'schematics/test.mts'}, POS, 0, MODPATH, engine)
+    assert(ok == true)
+    assert(#refreshed == 1 and refreshed[1] == '10 mcl_chests:chest_small 2', table.concat(refreshed, ' | '))
+    -- Without the engine hook, placement still works.
+    local engine2 = fake_engine({sidecar = {}, schematic = schem})
+    assert(place.place({id = 'shop', path = 'schematics/test.mts'}, POS, 0, MODPATH, engine2) == true)
 end)
 
 print('roadside_place: ' .. count .. ' tests passed')

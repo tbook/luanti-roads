@@ -17,6 +17,25 @@ local ON_CONSTRUCT = {
  ["mcl_smoker:smoker"] = true,
  ["mcl_blast_furnace:blast_furnace"] = true,
  ["mcl_composters:composter"] = true,
+ ["mcl_grindstone:grindstone"] = true,
+ ["mcl_smithing_table:table"] = true,
+ ["mcl_itemframes:plate"] = true,
+ ["mcl_fences:fence_gate"] = true,
+ ["mcl_crimson:warped_fence_gate"] = true,
+ ["mcl_fences:dark_oak_fence_gate"] = true,
+ ["mcl_fences:acacia_fence_gate"] = true,
+}
+
+-- Chests get their inventory lists ensured only (no on_construct: it merges adjacent
+-- chests and swaps variants, which would corrupt the authored layout). Towns' node_setup.
+local CHEST_LISTS = {main = 27, input = 1}
+local CHESTS = {
+ ["mcl_chests:chest_small"] = true,
+ ["mcl_chests:chest_left"] = true,
+ ["mcl_chests:chest_right"] = true,
+ ["mcl_chests:trapped_chest_small"] = true,
+ ["mcl_chests:trapped_chest_left"] = true,
+ ["mcl_chests:trapped_chest_right"] = true,
 }
 
 -- Schematic offset -> world offset relative to the min corner, for rotation 0/90/180/270.
@@ -121,6 +140,17 @@ function M.place(entry, pos, rotation, modpath, engine)
     end
    end
    if node.name:find('^mcl_beds:bed_.+_bottom$') then beds[#beds + 1] = p end
+   if CHESTS[node.name] then
+    local inv = engine.get_meta(p):get_inventory()
+    for list, size in pairs(CHEST_LISTS) do
+     if inv:get_size(list) == 0 then inv:set_size(list, size) end
+    end
+    -- The visible chest is an entity that place_schematic does not spawn. Skip the right
+    -- half of a double chest, which has no chest_entity group.
+    if engine.refresh_chest and engine.get_item_group(node.name, 'chest_entity') > 0 then
+     engine.refresh_chest(p, node)
+    end
+   end
    local def = engine.registered_nodes[node.name]
    if ON_CONSTRUCT[node.name] and def and def.on_construct then def.on_construct(p) end
   end
