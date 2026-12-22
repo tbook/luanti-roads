@@ -1,0 +1,43 @@
+{
+  "buildings": [
+    {
+      "id": "inn",
+      "label": "Inn with stable",
+      "class": "tavern",
+      "weight": 2,
+      "floor_y": 8,
+      "ground_y": 8,
+      "scan_min": {"x": 437, "y": 8, "z": 497},
+      "scan_max": {"x": 453, "y": 22, "z": 520},
+      "capture_min": {"x": 440, "y": 8, "z": 500},
+      "capture_max": {"x": 450, "y": 16, "z": 517},
+      "rotation": 0,
+      "entrance": {"x": 442, "y": 10, "z": 502},
+      "resident_beds": [{"x": 6, "y": 4, "z": 13}]
+    },
+    {
+      "id": "wayside_hut",
+      "label": "Wayside hut",
+      "class": "hut",
+      "weight": 3,
+      "floor_y": 8,
+      "scan_min": {"x": 466, "y": 8, "z": 496},
+      "scan_max": {"x": 480, "y": 18, "z": 510},
+      "rotation": 0,
+      "entrance": {"x": 472, "y": 9, "z": 501},
+      "resident_beds": []
+    },
+    {
+      "id": "garrison_tower",
+      "label": "Garrison tower",
+      "class": "garrison",
+      "weight": 1,
+      "floor_y": 8,
+      "scan_min": {"x": 486, "y": 8, "z": 496},
+      "scan_max": {"x": 500, "y": 20, "z": 512},
+      "rotation": 180,
+      "entrance": {"x": 495, "y": 9, "z": 507},
+      "resident_beds": [{"x": 6, "y": 4, "z": 5}, {"x": 4, "y": 4, "z": 5}, {"x": 6, "y": 4, "z": 2}]
+    }
+  ]
+}

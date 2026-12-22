@@ -176,6 +176,41 @@ test('the shipped roadside catalog loads with its files and sidecars', function(
     assert(farm.entrance_kind == 'object' and farm.entrance == nil)
 end)
 
+-- #217: init.lua merges the exported Towns workshop catalog with the hand-written one.
+test('the shipped catalogs merge to five placeable entries (#217)', function()
+    local function exists(path)
+        local f = io.open(path, 'rb')
+        if f then f:close() return true end
+        return false
+    end
+    local logs = {}
+    local merged = catalog.merge(dofile('schematics/roadside/catalog.lua'),
+        dofile('schematics/roadside/workshop/catalog.lua'), function(m) logs[#logs + 1] = m end)
+    assert(#logs == 0, logs[1])
+    local out = catalog.load(merged, {
+        exists = exists,
+        sidecar = function(path)
+            local ok, sidecar = pcall(dofile, path)
+            if ok and type(sidecar) == 'table' then return sidecar end
+            return nil
+        end,
+        log = function(m) logs[#logs + 1] = m end,
+    })
+    assert(#logs == 0, logs[1])
+    assert(ids(out) == 'farm,garrison_tower,hut,inn,wayside_hut', ids(out))
+    local by_id = {}
+    for _, e in ipairs(out) do by_id[e.id] = e end
+    local inn, hut, tower = by_id.inn, by_id.wayside_hut, by_id.garrison_tower
+    assert(inn.class == 'tavern' and inn.weight == 2 and inn.size.x == 11 and inn.size.y == 9 and inn.size.z == 18)
+    assert(inn.entrance_kind == 'door' and inn.entrance.x == 2 and inn.entrance.y == 2 and inn.entrance.z == 2)
+    assert(#inn.resident_beds == 1 and inn.resident_beds[1].x == 6 and inn.resident_beds[1].y == 4 and inn.resident_beds[1].z == 13)
+    assert(hut.class == 'hut' and hut.weight == 3 and #hut.resident_beds == 0)
+    assert(tower.class == 'garrison' and tower.weight == 1 and tower.size.x == 8 and tower.size.y == 9 and tower.size.z == 8)
+    assert(tower.entrance.x == 2 and tower.entrance.y == 1 and tower.entrance.z == 0)
+    assert(#tower.resident_beds == 3)
+    for _, e in ipairs(out) do assert((e.ground_offset or 0) == 0, e.id) end
+end)
+
 -- #214: resident_beds is optional; when present it must be an array of {x, y, z}.
 test('resident_beds: absent, empty and a list of offsets are kept', function()
     local out = catalog.load({
