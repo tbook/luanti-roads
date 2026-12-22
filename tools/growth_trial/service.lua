@@ -291,7 +291,8 @@ local function services(trap, counters, opts)
             access=access,surface=surface,owner=growth.OWNER,load=core.load_area})
         providers,attachments,unavailable=villages.providers,villages.attachments,villages.unavailable
     end
-    local service = check(growth.new({policy = growth_policy, providers = providers, attachments = attachments,
+    local service = check(growth.new({policy = growth_policy, providers = providers,
+        on_segment_built = function(road_id, segment_id) if trap.on_segment_built then trap.on_segment_built(road_id, segment_id) end end, attachments = attachments,
         destination_unavailable = unavailable, towns = adapter, wrap_terrain = towns_adapter.wrap_terrain,
         store = gstore, jobs = slot_jobs, now = now, after = core.after, raster = raster, seam = seam, track = track,
         access = access, has_timer = timer, classify = surface.classify, load_area = core.load_area,
@@ -304,8 +305,10 @@ local function services(trap, counters, opts)
         exit_endpoints = function(_, d, target)
             local start = {x = d.anchor.x + 8, y = 0, z = d.anchor.z}
             local goal = {x = target.x, y = 0, z = target.z}
-            return {start = {requested = {x = start.x, y = 0.5, z = start.z}, ground = copy(start), resolved = copy(start)},
-                goal = {requested = {x = goal.x, y = 0.5, z = goal.z}, ground = copy(goal), resolved = copy(goal)}}
+            -- Natural terrain (roadside scenario): the ground is wherever the map put it.
+            if opts.natural_ground then start.y = opts.natural_ground(start.x, start.z); goal.y = opts.natural_ground(goal.x, goal.z) end
+            return {start = {requested = {x = start.x, y = start.y + 0.5, z = start.z}, ground = copy(start), resolved = copy(start)},
+                goal = {requested = {x = goal.x, y = goal.y + 0.5, z = goal.z}, ground = copy(goal), resolved = copy(goal)}}
         end,
         new_planner = new_planner, compose = compose, start_build = start_build, wrap_terrain = function(t) return t end,
         save_interval = interval, growth = service.hooks, log = function(l, m) core.log(l, m) end}))
@@ -1536,6 +1539,206 @@ local function track_one(done, mod_storage, footbridge)
     end)
 end
 
+------------------------------------------------------------------ roadside scenario
+-- #198 in its own disposable world (roads_trial_scenario = roadside): real road growth over the
+-- map generator's own terrain (flat or v7), with the real roadside service (same wiring as
+-- init.lua, spacing lowered by the launcher) hooked on the growth service. Phase 1 grows legs,
+-- checks that the road beside each leg is unchanged after the roadside step and that the next
+-- cycle's seam still verifies; phase 2 restarts and re-offers every leg.
+local ROADSIDE_KEY = 'trial_roadside_expect'
+local ROADSIDE_SPEC = {sid = 'roadside:a', exit = '+x:200:0', direction = {x = 1, z = 0}, target = {x = 248, z = 0}}
+local ROADSIDE_CYCLES, ROADSIDE_EXTRA = tonumber(core.settings:get('roads_trial_roadside_cycles')) or 8, 2
+
+local function natural_ground(x, z)
+    core.load_area({x = x, y = -32, z = z}, {x = x, y = 31, z = z})
+    for y = 31, -32, -1 do
+        local n = core.get_node({x = x, y = y, z = z})
+        local def = core.registered_nodes[n.name]
+        if def and def.walkable and def.liquidtype == 'none' then return y end
+    end
+    error('no ground at ' .. x .. ',' .. z)
+end
+
+local function roadside_service_for(s, mod_storage, outcomes)
+    local rcat, rsites, rplace = load('roadside_catalog'), load('roadside_sites'), load('roadside_place')
+    local rstore, rservice = load('roadside_store'), load('roadside_service')
+    local function exists(path) local f = io.open(root .. '/' .. path, 'rb'); if f then f:close() return true end return false end
+    local catalog = rcat.load(dofile(root .. '/schematics/roadside/catalog.lua'), {exists = exists,
+        sidecar = function(path) local ok, t = pcall(dofile, root .. '/' .. path); return ok and t or nil end,
+        registered = function(name) return core.registered_nodes[name] ~= nil end,
+        log = function(m) core.log('warning', m) end})
+    local sites_db = rstore.new({storage = {get = function(k) local v = mod_storage:get_string(k); if v == '' then return nil end return v end,
+        set = function(k, v) mod_storage:set_string(k, v) end}, serialize = core.serialize, deserialize = core.deserialize})
+    local min = tonumber(core.settings:get('roads_roadside_spacing_min')) or 200
+    local max = tonumber(core.settings:get('roads_roadside_spacing_max')) or 320
+    local svc = rservice.new({catalog = catalog, sites = rsites, store = sites_db, place = rplace, modpath = root,
+        terrain = living_villages.terrain, jobs = s.slot_jobs, spacing_min = min, spacing_max = max,
+        load_record = function(id) return s.gstore:load_record(id) end,
+        road_columns = function(rect, limit) return s.service:road_columns(rect, limit) end,
+        settlements_nearby = function() return false end,
+        players = function() return {} end,
+        emerge = function(minp, maxp, cb) core.emerge_area(minp, maxp, function(_, _, remaining) if remaining == 0 then cb() end end) end,
+        get_node = core.get_node, is_protected = function(pos) return core.is_protected(pos, '') end, classify = surface.classify,
+        after = core.after,
+        log = function(level, message) outcomes[#outcomes + 1] = message; core.log(level, message) end,
+        place_engine = {read_schematic = function(path) return core.read_schematic(path, {}) end,
+            load_sidecar = function(path) return dofile(path) end, place_schematic = core.place_schematic,
+            get_node = core.get_node, swap_node = core.swap_node, get_meta = core.get_meta,
+            get_item_group = core.get_item_group, registered_nodes = core.registered_nodes}})
+    return svc
+end
+
+local function stored_sites(mod_storage)
+    local text = mod_storage:get_string('roadside/v1/sites')
+    if text == '' then return {} end
+    return core.deserialize(text, true).sites
+end
+
+-- Names and param2 of the road columns (centerline, one node each side), and the nodes above and below.
+local function leg_snapshot(record)
+    local out, seen = {}, {}
+    for _, p in ipairs(record.centerline) do
+        for dx = -1, 1 do for dz = -1, 1 do
+            local x, z = p.x + dx, p.z + dz
+            if not seen[x .. ':' .. z] then
+                seen[x .. ':' .. z] = true
+                core.load_area({x = x, y = p.y - 4, z = z}, {x = x, y = p.y + 5, z = z})
+                for y = p.y - 4, p.y + 5 do
+                    local n = core.get_node({x = x, y = y, z = z}); out[x .. ':' .. y .. ':' .. z] = n.name .. '/' .. n.param2
+                end
+            end
+        end end
+    end
+    return out
+end
+local function snapshot_changes(snap)
+    local changed, total = 0, 0
+    for key, value in pairs(snap) do
+        total = total + 1
+        local x, y, z = key:match('(-?%d+):(-?%d+):(-?%d+)')
+        local n = core.get_node({x = tonumber(x), y = tonumber(y), z = tonumber(z)})
+        if n.name .. '/' .. n.param2 ~= value then changed = changed + 1 end
+    end
+    return changed, total
+end
+local function box_signature(box)
+    core.load_area(box.min, box.max)
+    local out, solid = {}, 0
+    for x = box.min.x, box.max.x do for y = box.min.y, box.max.y do for z = box.min.z, box.max.z do
+        local n = core.get_node({x = x, y = y, z = z}); out[#out + 1] = n.name .. '/' .. n.param2
+        if n.name ~= 'air' then solid = solid + 1 end
+    end end end
+    return table.concat(out, ','), solid
+end
+
+local function roadside_one(done, mod_storage)
+    local trap = {mod_storage = mod_storage}
+    local s = services(trap, {surveys = 0, builds = 0}, {natural_ground = natural_ground})
+    s.show({})
+    local outcomes = {}
+    local rs = roadside_service_for(s, mod_storage, outcomes)
+    local snaps, order = {}, {}
+    trap.on_segment_built = function(road_id, segment_id)
+        local record = s.gstore:load_record(segment_id)
+        if record and record.centerline then snaps[segment_id] = leg_snapshot(record); order[#order + 1] = segment_id end
+        rs.enqueue(road_id, segment_id)
+    end
+    local ay = natural_ground(200, 0)
+    local spec = {sid = ROADSIDE_SPEC.sid, exit = ROADSIDE_SPEC.exit, anchor = {x = 200, y = ay, z = 0},
+        direction = ROADSIDE_SPEC.direction, target = ROADSIDE_SPEC.target}
+    core.log('action', 'GROWTH_TRIAL_ROADSIDE_TERRAIN ' .. core.serialize({anchor_y = ay, goal_y = natural_ground(248, 0), mapgen = core.get_mapgen_setting('mg_name')}))
+    build_road(s, spec, function(id)
+        local checked, placed_at, after_placed, compared = 0, nil, 0, 0
+        local function finish()
+            local sites = stored_sites(mod_storage)
+            local list, n = {}, 0
+            for sid, site in pairs(sites) do
+                n = n + 1
+                assert(site.state == 'placed', 'site not placed: ' .. core.serialize(site))
+                local sig, solid = box_signature(site.box)
+                assert(solid > 0, 'no building nodes in ' .. core.serialize(site.box))
+                list[#list + 1] = {id = sid, segment_id = site.segment_id, road_id = site.road_id, pos = site.pos, box = site.box,
+                    asset = site.asset, signature = sig}
+                core.log('action', 'GROWTH_TRIAL_ROADSIDE_BUILDING ' .. core.serialize({id = sid, asset = site.asset, pos = site.pos, rotation = site.rotation,
+                    residents = site.residents, box = site.box, nonair_in_box = solid}))
+            end
+            assert(n >= 1 and after_placed >= 1, 'no roadside building with growth after it (legs: ' .. #order .. ', sites: ' .. n .. ')')
+            local inspected = s.grow('inspect ' .. id)
+            assert(inspected:find('World: matches_intended', 1, true), inspected)
+            mod_storage:set_string(ROADSIDE_KEY, core.serialize({road_id = id, sites = list, legs = order}))
+            core.log('action', 'GROWTH_TRIAL_ROADSIDE_PHASE1 ' .. core.serialize({legs = #order, buildings = n, cycles_after_first = after_placed,
+                road_nodes_compared = compared}))
+            done()
+        end
+        local function step(n)
+            assert(s.grow('extend ' .. id):find('started', 1, true))
+            wait(function() return s.service.active == nil end, function()
+                local st = check(s.service:status(id))
+                assert(st.state == 'open', 'road stopped at cycle ' .. n .. ': ' .. core.serialize(st.stop or st))
+                wait(function() return rs.pending() == 0 and s.slot_jobs.active == nil end, function()
+                    for _, sid in ipairs(order) do
+                        if snaps[sid] and not snaps[sid].checked then
+                            local changed, total = snapshot_changes(snaps[sid])
+                            assert(changed == 0, 'road beside leg ' .. sid .. ' changed in ' .. changed .. ' of ' .. total .. ' nodes')
+                            compared = compared + total
+                            checked = checked + 1
+                            snaps[sid] = {checked = true}
+                        end
+                    end
+                    local count = 0
+                    for _ in pairs(stored_sites(mod_storage)) do count = count + 1 end
+                    if count >= 1 and not placed_at then placed_at = n end
+                    if placed_at and n > placed_at then after_placed = after_placed + 1 end
+                    core.log('action', 'GROWTH_TRIAL_ROADSIDE_CYCLE ' .. core.serialize({cycle = n, endpoint = st.endpoint, revision = st.revision,
+                        sites = count, legs_unchanged = checked}))
+                    if (placed_at and n >= math.max(ROADSIDE_CYCLES, placed_at + ROADSIDE_EXTRA)) or n >= ROADSIDE_CYCLES + 4 then return finish() end
+                    step(n + 1)
+                end)
+            end)
+        end
+        step(1)
+    end)
+end
+
+local function roadside_two(done, mod_storage)
+    local expect = core.deserialize(mod_storage:get_string(ROADSIDE_KEY), true)
+    assert(expect and #expect.sites >= 1, 'phase 1 left no expectation')
+    local trap = {mod_storage = mod_storage}
+    local s = services(trap, {surveys = 0, builds = 0}, {natural_ground = natural_ground})
+    s.show({})
+    local outcomes = {}
+    local rs = roadside_service_for(s, mod_storage, outcomes)
+    local sites = stored_sites(mod_storage)
+    for _, rec in ipairs(expect.sites) do
+        assert(sites[rec.id] and sites[rec.id].state == 'placed', 'site not placed after restart: ' .. rec.id .. ' ' .. core.serialize(sites[rec.id]))
+        assert(box_signature(rec.box) == rec.signature, 'building changed by restart: ' .. rec.id)
+    end
+    local before = 0
+    for _ in pairs(sites) do before = before + 1 end
+    -- Offer every leg again (what a replayed growth hook would do).
+    for _, sid in ipairs(expect.legs) do rs.enqueue(expect.road_id, sid) end
+    wait(function() return rs.pending() == 0 end, function()
+        local after = 0
+        for _ in pairs(stored_sites(mod_storage)) do after = after + 1 end
+        assert(after == before, 'duplicate placed after restart: ' .. before .. ' -> ' .. after)
+        for _, rec in ipairs(expect.sites) do assert(box_signature(rec.box) == rec.signature, 'building changed on replay: ' .. rec.id) end
+        for _, m in ipairs(outcomes) do assert(not m:find(' placed ', 1, true), 'replay placed again: ' .. m) end
+        core.log('action', 'GROWTH_TRIAL_ROADSIDE_REPLAY ' .. core.serialize({sites_before = before, sites_after = after, offered = #expect.legs}))
+        local st0 = check(s.service:status(expect.road_id))
+        assert(st0.state == 'open', core.serialize(st0))
+        assert(s.grow('extend ' .. expect.road_id):find('started', 1, true))
+        wait(function() return s.service.active == nil and rs.pending() == 0 end, function()
+            local st = check(s.service:status(expect.road_id))
+            assert(st.state == 'open' and st.endpoint.x > st0.endpoint.x, 'growth did not continue after restart: ' .. core.serialize(st.stop or st))
+            local inspected = s.grow('inspect ' .. expect.road_id)
+            assert(inspected:find('World: matches_intended', 1, true), inspected)
+            for _, rec in ipairs(expect.sites) do assert(box_signature(rec.box) == rec.signature, 'building changed by growth: ' .. rec.id) end
+            core.log('action', 'GROWTH_TRIAL_ROADSIDE_PHASE2 ' .. core.serialize({from = st0.endpoint, to = st.endpoint}))
+            done()
+        end)
+    end)
+end
+
 return function(phase, done, mod_storage)
     local scenario = core.settings:get('roads_trial_scenario')
     local junction = scenario == 'junction'
@@ -1545,15 +1748,19 @@ return function(phase, done, mod_storage)
     local departures = scenario == 'village_departures'
     local partial = scenario == 'partial'
     local ridge = scenario == 'track' or scenario == 'footbridge'
+    local roadside = scenario == 'roadside'
     -- The partial scenario's 96 node survey reaches past the junction area's east edge.
     if partial or ridge then J.a = {x = 96, y = -32, z = -110}; J.b = {x = 520, y = 31, z = 110} end
     if junction or village or partial or ridge then a, b = J.a, J.b end
     if departures then a, b = DEP.a, DEP.b end
+    if roadside then a, b = {x = 160, y = -32, z = -110}, {x = 248 + (ROADSIDE_CYCLES + 2) * 96 + 40, y = 31, z = 110} end
     if scheduler then b = {x = 800, y = 31, z = 70}; sched_towns() end
     core.emerge_area(a, b, function(_, _, left)
         if left ~= 0 then return end
         core.after(0, guarded(function()
-            if ridge then
+            if roadside then
+                if phase == 1 then roadside_one(done, mod_storage) else roadside_two(done, mod_storage) end
+            elseif ridge then
                 track_one(done, mod_storage, scenario == 'footbridge')
             elseif partial then
                 partial_one(done, mod_storage)

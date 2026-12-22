@@ -208,3 +208,16 @@ cycle the walking oracle (planks count as full blocks) must walk the road from i
 end and back, which covers both ends of each deck, and `inspect` must say `matches_intended`
 (it compares the planks and their headroom). Ends with `GROWTH_TRIAL_FOOTBRIDGE_DONE`. Not covered:
 real players, boats, restart after a footbridge (pure Lua tests cover it).
+
+## Roadside scenario (#198)
+
+`python3 tools/growth_trial/run.py --luanti /path/to/luanti --scenario roadside [--mg-name flat|v7] [--seed N] [--cycles N]`
+(two launches of one world, not part of `all`; natural terrain from the map generator, not the stone fill). The
+real roadside service (same wiring as `init.lua`, spacing lowered to 40-60, no Towns, no players) is hooked on the
+trial's growth service through `on_segment_built`; the real Living Villages terrain API and schematics are used
+(`living_villages` and `mcl_decor` are symlinked into the world). Phase 1 grows at least `--cycles` (default 8)
+legs; after each, the road columns beside every new leg (centerline plus one node each side, 10 nodes tall) must be
+byte for byte what they were when the leg was built, and the next `extend` must still verify the seam. Phase 2
+restarts: all sites must still be stored as `placed` with their buildings unchanged, offering every leg again must place
+nothing (`skipped: site`), and growth must still continue and `inspect` as `matches_intended`.
+v7 uses `nomountains,noridges,nofloatlands` because the harness surveys only y -32..31.
