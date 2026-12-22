@@ -153,7 +153,7 @@ meta and job claims are sampled every 5 seconds. Result, 2026-12-22: all expecta
 
 - No birth happened in 3 game days anywhere; every `roads:guest` was intact at the end and the villager counts never
   changed.
-- Iron golem: none seen within 60 nodes of the tower at any sample. Not investigated further (whether the summon was
+- Iron golem: none within 60 nodes of the tower in the logged snapshots (every 0.25 game days). Not investigated further (whether the summon was
   even eligible is unknown).
 
 Limits and caveats:
