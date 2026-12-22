@@ -16,7 +16,8 @@
 --   emerge(minp, maxp, done)   calls done() once the area is loaded
 --   get_node(pos), is_protected(pos), classify(node, has_metadata)
 --   after(seconds, fn), log(level, message)
---   residents(beds) -> count   optional (#199): spawns villagers after a successful place
+--   residents(beds, staffed) -> count   optional (#199, #214): spawns villagers after a
+--     successful place; staffed is nil unless the entry has resident_beds
 --   spacing_min, spacing_max   optional gate constants
 local service = {}
 local pick = dofile((debug.getinfo(1, 'S').source:match('^@(.*)[/\\]') or '.') .. '/roadside_catalog.lua').pick
@@ -76,6 +77,16 @@ function service.new(ops)
         end
         local entry, cand, ground = job.entry, job.cand, job.ground
         local outcome, intent, box, beds
+        -- World positions of the beds this building staffs, or nil when it has no resident_beds.
+        local function staffed_beds(pos)
+            if not entry.resident_beds then return nil end
+            local out = {}
+            for _, o in ipairs(entry.resident_beds) do
+                local p = ops.place.rotate_offset(entry.size, o, cand.rotation)
+                out[#out + 1] = {x = pos.x + p.x, y = pos.y + p.y, z = pos.z + p.z}
+            end
+            return out
+        end
         local function run()
             -- Quick recheck: nobody close, road unchanged, ground as read.
             local reject = sites.reject_reason(cand, ops.road_columns, connected_players(), C)
@@ -102,7 +113,7 @@ function service.new(ops)
             box, beds = res.box, 0
             -- Residents are best effort: a spawn error keeps the building placed.
             if ops.residents then
-                local rok, spawned = pcall(ops.residents, res.beds)
+                local rok, spawned = pcall(function() return ops.residents(res.beds, staffed_beds(pos)) end)
                 if rok then beds = tonumber(spawned) or 0
                 else log("warning", "residents failed: " .. tostring(spawned)) end
             end
