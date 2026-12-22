@@ -126,6 +126,11 @@ local function world(opts)
         is_protected = function() return false end, classify = surface.classify,
         after = after, log = function(level, msg) w.logs[#w.logs + 1] = msg end,
         spacing_min = opts.spacing_min, spacing_max = opts.spacing_max,
+        residents = function(beds)
+            w.residents_beds = beds
+            if opts.residents_error then error('spawn boom') end
+            return opts.residents_count or #beds
+        end,
     })
     function w.run()
         local guard = 0
@@ -257,6 +262,26 @@ test('a throwing mark still releases the slot', function()
     w.service.enqueue('r1', 'auto:1:1'); w.run()
     assert(w.jobs.active == nil, 'slot released')
     assert(w.last_log():find('mark error', 1, true), w.last_log())
+end)
+
+test('the service records the spawned count, not the bed count', function()
+    local w = world({residents_count = 1})
+    w.service.enqueue('r1', 'auto:1:1'); w.run()
+    assert(#w.residents_beds == 2, 'placer beds are passed on')
+    local site = w.store:site('roadside:auto:1:1')
+    assert(site.state == 'placed' and site.residents == 1, tostring(site.residents))
+end)
+
+test('a spawn error leaves the site placed with no residents', function()
+    local w = world({residents_error = true})
+    w.service.enqueue('r1', 'auto:1:1'); w.run()
+    local site = w.store:site('roadside:auto:1:1')
+    assert(site and site.state == 'placed' and site.residents == 0, tostring(site and site.state))
+    assert(w.jobs.active == nil, 'slot released')
+    assert(w.last_log():find('placed hut', 1, true), w.last_log())
+    local logged = false
+    for _, line in ipairs(w.logs) do if line:find('residents failed', 1, true) then logged = true end end
+    assert(logged)
 end)
 
 print('ok - ' .. count .. ' roadside service tests')
