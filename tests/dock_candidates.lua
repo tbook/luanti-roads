@@ -44,7 +44,7 @@ local function world(dx,dz,mode,anchor)
         if mode=='channel' then wet=wet and (row<=22 and math.abs(side)<=4 or side==0) end
         if type(mode)=='table' and mode.sea_to then wet=wet and row<=mode.sea_to and math.abs(side)<=4 end
         if wet then
-            if p.y==0 then return {name=mode=='flow' and 'mcl_core:water_flowing' or WATER} end
+            if p.y==0 then return {name=mode=='flow' and 'mcl_core:water_flowing' or mode=='frozen' and 'mcl_core:ice' or WATER} end
             if p.y<0 then return {name=SAND} end
         else
             if p.y<=0 then return {name=SAND} end
@@ -121,6 +121,13 @@ local mixed=run(1,0,'mixed'); assert(mixed.candidates[1].first_water_row==2)
 for _,mode in ipairs({'flow','clipped','unknown','river','levels','cliff'}) do
     local opts=mode=='clipped' and {bounds={min_x=0,max_x=0}} or nil
     local j=run(1,0,mode,opts); assert(#j.candidates==0,mode)
+end
+-- Rejections are counted by reason (#181): ice is its own reason, not an unexplained lack of water.
+do
+    local ice=run(1,0,'frozen')
+    assert(#ice.candidates==0 and (ice.metrics.reasons.frozen or 0)>0 and not ice.metrics.reasons.no_water, 'frozen')
+    local dry=run(1,0)
+    assert(not dry.metrics.reasons.frozen)
 end
 local protected=run(1,0,'protected',{protected=function(p) return p.x==9 and p.z==0 and p.y==1 end})
 assert(#protected.candidates>0 and not has_landing(protected,8,0))

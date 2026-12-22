@@ -1057,3 +1057,31 @@ a bridge: `request.track = {version = 1, path, far = {centerline, headings}}`, a
   land 43% to 26%, mean nodes per started road 194 to 232 (paired +38, range +23 to +56),
   reaching 400 nodes 17% to 23%; 49 of 97 track attempts built (1,029 nodes, 223 of climb);
   docks 5 to 4; CPU per road typical 1.0 s to 1.3 s, p90 2.1 s to 2.6 s, max 3.3 s to 3.5 s.
+
+## Shore docks (#181)
+
+A road that already ends at the shore had no dock: the discovery grid starts 8 nodes ahead of the
+road end, so every site lay in the water ("landing" was the biggest rejection reason, with "no_water"
+for roads far from any shore), and the one direct dock at the end needs open water within four rows.
+
+- **Restarts.** When every normal candidate has failed and the first discovery saw water where the
+  landings would stand (`reasons.landing`), the dock phase repeats discovery from a seam 8 nodes back
+  on the last ordinary segment (`seam.capture` rereads the built road from the live world), facing
+  ahead, then to each side (`DOCK_RESTARTS`). The candidate grid, the candidate order, the 12,000
+  expansions, the 200,000 observation cycle limit and the first survey are all shared and unchanged;
+  no extra survey is made, so a restart point outside the survey is simply skipped. The old road
+  beyond the restart point is a spur: its columns are not obstacles for the dock search and compose
+  (`act.allowed`), everything else stays masked. A dock from a restart records `start_seam` at the
+  restart point; nothing in the old record changes, and a failed restart leaves seam and registry
+  as they were. Bridges, tracks and docks as the last segment are not backed up along.
+- **Reasons.** Discovery counts every rejected site by reason (`outside`, `no_water`, `frozen`,
+  `landing`, `shore`, `narrow_water`, `water_level`) in `dock.reasons`, shown by `/roads_grow
+  status`. Ice (first blocker `mcl_core:ice`) is `frozen`, a reason of its own; it is still not
+  dockable water.
+- **Not done.** 16 and 24 nodes back added no dock in the simulator, so only 8 is tried. A shore
+  that runs at 45 degrees can never qualify (the 9-wide open water rule is unchanged), and the
+  unrelated "conflicting dock write" composition failure still ends a few attempts.
+- **Measured** (growth_sim, 120 starts, against #177): roads stopped at water ending in a dock 4
+  to 9 of 77 (5% to 12%), stopped at water 32% to 26%, still growing 36% to 36%, mean nodes
+  232 to 233; docks from a restart: 4 straight back, 1 sideways. CPU per road +5% to +25% over repeated runs (the
+  restart discoveries); the simulator is noisy while the machine is busy.

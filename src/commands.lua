@@ -256,6 +256,19 @@ function commands.growth_summary(s,auto)
                 dock.considered, dock.sites or 0, dock.boat_rejected or 0, dock.deferred or 0,
                 dock.truncated and "; truncated by the observation budget" or "")
         end
+        local why=dock.reasons or {}
+        local names={}
+        for k,v in pairs(why) do names[#names+1]=k end
+        table.sort(names)
+        if #names>0 then
+            for i,k in ipairs(names) do names[i]=string.format("%d %s",why[k],k:gsub("_"," ")) end
+            lines[#lines+1]="Dock sites rejected: "..table.concat(names,", ")..(why.frozen and " (frozen water is not dockable)" or "").."."
+        end
+        if dock.restarts and dock.restarts.tried>0 then
+            lines[#lines+1]=string.format("Dock restarts: %d tried%s.",dock.restarts.tried,
+                dock.restart and string.format("; last %d nodes back, %s",dock.restart.back,
+                    dock.restart.side==0 and "ahead" or "sideways") or "")
+        end
         for _,r in ipairs(dock.routes or {}) do
             lines[#lines+1]="Dock landing "..fmt_point(r.landing)..": "..tostring(r.code)
                 ..(r.reason and (" - "..r.reason) or "").." ("..tostring(r.expansions or 0).." expansions)."

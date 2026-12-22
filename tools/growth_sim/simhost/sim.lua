@@ -81,7 +81,7 @@ local function harness(anchor,dir,touched)
       trunks=surface.trunk_nodes,has_timer=has_timer,write=function(p,n) h.writes=h.writes+1
         local k=p.x..':'..p.z; h.touched[k]=h.touched[k] or {}; h.touched[k][p.y]={name=n.name,param2=n.param2 or 0} end},done)
   end
-  local function new_planner(t,r,c) c.dock_geometry,c.dock_classify=dock_geometry,surface.classify; local j,e=planner.new(t,r,c); if j and not r.terminal_dock and not r.bridge then h.jobsx=h.jobsx or {}; h.jobsx[#h.jobsx+1]=j end return j,e end
+  local function new_planner(t,r,c) c.dock_geometry,c.dock_classify=dock_geometry,surface.classify; local j,e=planner.new(t,r,c); if j and r.terminal_dock then h.dockjobs=h.dockjobs or {}; h.dockjobs[#h.dockjobs+1]=j end if j and not r.terminal_dock and not r.bridge then h.jobsx=h.jobsx or {}; h.jobsx[#h.jobsx+1]=j end return j,e end
   local function compose(t,r,c) c.dock_geometry,c.dock_classify=dock_geometry,surface.classify; c.bridge_geometry,c.bridge_classify=bridge_geometry,surface.classify
     c.marker_node='mcl_walls:diorite_0'; return plans.compose(t,r,c) end
   h.growth_store=growth_store.new({storage=h.storage,serialize=fx.serialize,deserialize=fx.deserialize,now=function() return 1000+h.time end})
@@ -155,6 +155,7 @@ while starts<A.n and tried<A.n*60 do
           while n<A.cycles do
             local e1=h.growth_store:road(id).endpoint
             h.jobsx={}
+            h.dockjobs={}
             local ok2,xerr=h.growth:extend(id,'a')
             if ok2 then h.until_(function() return h.growth.active==nil end) end
             local r=h.growth_store:road(id); lastE=r.endpoint
@@ -181,6 +182,16 @@ while starts<A.n and tried<A.n*60 do
               end
             end
             out:write(string.format('CYCLE\t%d\t%d\t%s\t%d,%d,%d\t%d,%d,%d\t%d\t%s\t%s\n',starts,n,r.state,e1.x,e1.y,e1.z,e2.x,e2.y,e2.z,a and a.expansions or 0,table.concat(tg,' '),tostring(a and a.reason)))
+            if r.state=='stopped' then for _,j in ipairs(h.dockjobs) do for k,v in pairs(j.metrics.rejections) do count('dockrej:'..k,v) end end end
+            if a and a.outcome=='built' and a.dock and a.dock.landing then count('dock:built:'..(a.dock.restart and (a.dock.restart.back..'/'..a.dock.restart.side) or 'normal')) end
+            if r.state=='stopped' and a and a.dock and a.dock.ran then
+              local dk=a.dock
+              count('dock:ran'); count('dock:considered',dk.considered); count('dock:live_sites',dk.sites); count('dock:boat_rejected',dk.boat_rejected)
+              count('dock:qualified',dk.qualified)
+              for k,v in pairs(dk.reasons or {}) do count('dock:why:'..k,v) end
+              if (dk.qualified or 0)==0 then count('dock:noqualified') end
+              for _,rt in ipairs(dk.routes or {}) do count('dock:route:'..tostring(rt.code)) if rt.code=='composition_failed' then count('dock:compose:'..tostring(rt.reason):sub(1,60)) end end
+            end
             if r.state=='stopped' then for _,j in ipairs(h.jobsx) do for k,v in pairs(j.metrics.rejections) do count('reject:'..k,v) end end end
             if r.state~='open' then final=r.state; why=r.stop and r.stop.code or ''; break end
             if not ok2 then final='refused'; why=xerr.code break end

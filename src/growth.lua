@@ -18,6 +18,10 @@ local RESERVED_EXPANSIONS = 74000 -- never spent by destination attempts
 local DOCK_EXPANSIONS = 12000
 local SHORT_EXPANSIONS = 12000    -- short land targets (#166), after the bridge and before the track
 local TRACK_EXPANSIONS = 12000    -- one track search (#177), after the short targets and before the dock
+-- Restart points of the dock phase (#181): lattice points (4 nodes each) back along the last segment and
+-- the direction faced (0 ahead, -1 or 1 to the side), nearest first. In the simulator 16 and 24 nodes back
+-- added no docks over 8 nodes back, so only that distance is tried.
+local DOCK_RESTARTS = {{back = 2, side = 0}, {back = 2, side = -1}, {back = 2, side = 1}}
 local DOCK_PER_CANDIDATE = 4000
 local BRIDGE_EXPANSIONS = 8000    -- two candidates of 4000 each, taken from the land fallback
 local BRIDGE_PER_CANDIDATE = 4000
@@ -1249,7 +1253,7 @@ function growth.new(ops)
         if arrival_err then return attempt_failed(act, arrival_err) end
         local ids, cerr = store:collect(summary.bounds)
         if not ids then return finish_zero(act, cerr) end
-        local mask, merr = obstacle_mask(ids, summary.bounds, seam_columns(act.patch))
+        local mask, merr = obstacle_mask(ids, summary.bounds, act.allowed or seam_columns(act.patch))
         if not mask then return finish_zero(act, merr) end
         for _, p in ipairs(list) do
             if mask[key2(p)] then
@@ -1502,13 +1506,14 @@ function growth.new(ops)
                 note_holds(act, second)
                 wrapped = ops.wrap_terrain(terrain, rects)
             end
+            local unmasked = wrapped
             wrapped = mask_terrain(wrapped, act.mask)
             if act.attachment and type(act.attachment.wrap_terrain) == "function" then
                 wrapped = act.attachment:wrap_terrain(wrapped)
             end
             act.terrain = wrapped
             if act.attempt.kind == "fallback" and not act.dock_terrain then
-                act.dock_terrain, act.dock_mask = wrapped, act.mask
+                act.dock_terrain, act.dock_mask, act.dock_unmasked = wrapped, act.mask, unmasked
             end
             set_stage(act, "resolving")
             local start = act.patch.endpoint
@@ -1991,6 +1996,123 @@ function growth.new(ops)
     -- Reuse the first completed directional survey. Discovery loads existing
     -- mapblocks in small tiles, never emerges additional terrain. Its access
     -- wrapper is stable for the lifetime of the discovery cycle.
+    -- Add one discovery job's metrics to the totals shown for the whole dock phase.
+    local function dock_totals(act, m, candidates)
+        local d, p = act.dock, act.dock_prior
+        for _, k in ipairs({"sites", "observations", "considered", "boat_rejected", "deferred"}) do d[k] = (p[k] or 0) + (m[k] or 0) end
+        d.truncated = d.truncated or m.truncated == true
+        d.reasons = copy(p.reasons)
+        for k, v in pairs(m.reasons or {}) do d.reasons[k] = (d.reasons[k] or 0) + v end
+        if candidates then
+            d.qualified = (p.qualified or 0) + #candidates
+            d.rejected = (p.rejected or 0) + m.sites - #candidates
+        end
+    end
+
+    -- One discovery job from act.patch's endpoint facing act.dock_outward, sharing the cycle's observation limit.
+    local function dock_discovery(act)
+        -- The access wrapper stays the same for the whole cycle.
+        act.dock_access = act.dock_access or loading_access(act)
+        local wrapped = act.dock_access
+        act.dock_cycle = act.dock_cycle or ops.dock_candidates.new_cycle()
+        local made, job, err = pcall(ops.dock_candidates.new, act.dock_terrain, act.patch.endpoint,
+            act.dock_outward or act.road.preferred, wrapped, ops.classify, ops.has_timer, act.dock_cycle, act.patch)
+        if not made or not job then return finish_zero(act, err or error_result("invalid_config", "dock discovery could not start")) end
+        act.dock_job = job
+        set_stage(act, "dock_discovery")
+        local function slice()
+            act.dock_loaded = {}
+            local called, result = pcall(job.step, job, 1000)
+            if not called or act.dock_load_failed then
+                return finish_zero(act, error_result("inspection_failed", "dock inspection could not load or read terrain"))
+            end
+            dock_totals(act, result.metrics)
+            if result.status == "running" then return later(act, slice, 0) end
+            act.dock_job = nil
+            if result.status ~= "succeeded" then
+                local err = result.error or error_result("inspection_failed", "dock discovery failed")
+                if err.code ~= "observation_budget" then return finish_zero(act, err) end
+                -- The land routes already failed; keep their error as the stop reason and record the budget here.
+                act.dock.code, act.dock.reason = err.code, err.reason
+                return all_failed(act)
+            end
+            dock_totals(act, result.metrics, result.candidates)
+            act.dock_candidates = result.candidates
+            act.dock_index = 0
+            return later(act, function() next_dock(act) end, 0)
+        end
+        return later(act, slice, 0)
+    end
+
+    -- The seam of the built road at a lattice point of a record's centerline, read from the live world.
+    local function restart_seam(record, index)
+        local c = record.centerline
+        local tail = {c[index - 2], c[index - 1], c[index]}
+        local minp, maxp = list_bounds(tail)
+        minp = {x = minp.x - 3, y = minp.y - 2, z = minp.z - 3}
+        maxp = {x = maxp.x + 3, y = maxp.y + 4, z = maxp.z + 3}
+        local loaded, result = pcall(ops.load_area, minp, maxp)
+        if not loaded or result == false then return nil end
+        local patch = seam.capture(raster, tail, function(p) return access.get_node(p) end, ops.classify)
+        if patch and check_seam(patch, record.owner) then return patch end
+    end
+
+    -- When the normal dock sites fail, a road that already reaches the shore may still finish with a
+    -- dock (#181): repeat the discovery from a seam recaptured further back on the last segment (and
+    -- also facing sideways), so the sites lie beside or behind the road end. The old end stays as a
+    -- spur; all of it may be recut. Restarts share the dock phase's limits and its first survey.
+    local function next_restart(act)
+        local d, last = act.dock, act.last
+        local base = act.dock_base
+        if not base then
+            base = {patch = act.patch, terrain = act.dock_terrain, mask = act.dock_mask}
+            act.dock_base = base
+            d.restarts = {tried = 0}
+        end
+        -- Only a road with water where the sites would stand (the "landing" reason) can gain from backing up.
+        local wet = d.reasons and d.reasons.landing and d.reasons.landing > 0
+        local c = wet and ops.dock_restarts ~= false and last and not (last.bridge or last.track or last.dock) and last.centerline
+        while c and act.dock_restart < #DOCK_RESTARTS do
+            act.dock_restart = act.dock_restart + 1
+            local spec = DOCK_RESTARTS[act.dock_restart]
+            local index = #c - spec.back
+            if index >= 3 and act.agg.expansions < MAX_EXPANSIONS and d.remaining_expansions > 0 then
+                local patch = restart_seam(last, index)
+                local allowed
+                if patch then
+                    allowed = seam_columns(patch)
+                    for i = index, #c - 1 do
+                        local edge = raster.segment(c[i], c[i + 1])
+                        for _, p in ipairs(edge and edge.columns or {}) do allowed[key2(p)] = true end
+                    end
+                end
+                local b = act.dock_unmasked and act.dock_unmasked.bounds
+                local ids = allowed and store:collect({x1 = b.min_x, z1 = b.min_z, x2 = b.max_x, z2 = b.max_z})
+                local mask = ids and obstacle_mask(ids, {x1 = b.min_x, z1 = b.min_z, x2 = b.max_x, z2 = b.max_z}, allowed)
+                if mask then
+                    local pref = act.road.preferred
+                    act.patch, act.allowed = patch, allowed
+                    act.dock_mask, act.dock_terrain = mask, mask_terrain(act.dock_unmasked, mask)
+                    act.dock_outward = {x = pref.x * (1 - math.abs(spec.side)) - pref.z * spec.side,
+                        z = pref.z * (1 - math.abs(spec.side)) + pref.x * spec.side}
+                    d.restart = {back = 4 * spec.back, side = spec.side}
+                    d.restarts.tried = d.restarts.tried + 1
+                    act.dock_prior = {reasons = copy(d.reasons or {})}
+                    for _, k in ipairs({"sites", "observations", "considered", "boat_rejected", "deferred", "qualified", "rejected"}) do
+                        act.dock_prior[k] = d[k]
+                    end
+                    return dock_discovery(act)
+                end
+            end
+        end
+        act.patch, act.allowed, act.dock_terrain, act.dock_mask, act.dock_outward = base.patch, nil, base.terrain, base.mask, nil
+        d.restart = nil
+        return all_failed(act)
+    end
+
+    -- Reuse the first completed directional survey. Discovery loads existing
+    -- mapblocks in small tiles, never emerges additional terrain. Its access
+    -- wrapper is stable for the lifetime of the discovery cycle.
     next_dock = function(act)
         if not act.dock then
             act.dock = {ran = false, routes = {}, used_expansions = 0, remaining_expansions = DOCK_EXPANSIONS}
@@ -2001,45 +2123,12 @@ function growth.new(ops)
             local ok, why = check_seam(act.patch, act.start_owner)
             if not ok then return finish_zero(act, why) end
             act.dock.ran = true
-            local wrapped = loading_access(act)
-            act.dock_cycle = ops.dock_candidates.new_cycle()
-            local made, job, err = pcall(ops.dock_candidates.new, act.dock_terrain, act.patch.endpoint,
-                act.road.preferred, wrapped, ops.classify, ops.has_timer, act.dock_cycle, act.patch)
-            if not made or not job then return finish_zero(act, err or error_result("invalid_config", "dock discovery could not start")) end
-            act.dock_job = job
-            set_stage(act, "dock_discovery")
-            local function slice()
-                act.dock_loaded = {}
-                local called, result = pcall(job.step, job, 1000)
-                if not called or act.dock_load_failed then
-                    return finish_zero(act, error_result("inspection_failed", "dock inspection could not load or read terrain"))
-                end
-                act.dock.sites = result.metrics.sites
-                act.dock.observations = result.metrics.observations
-                act.dock.considered = result.metrics.considered
-                act.dock.boat_rejected = result.metrics.boat_rejected
-                act.dock.deferred = result.metrics.deferred
-                act.dock.truncated = result.metrics.truncated == true
-                if result.status == "running" then return later(act, slice, 0) end
-                act.dock_job = nil
-                if result.status ~= "succeeded" then
-                    local err = result.error or error_result("inspection_failed", "dock discovery failed")
-                    if err.code ~= "observation_budget" then return finish_zero(act, err) end
-                    -- The land routes already failed; keep their error as the stop reason and record the budget here.
-                    act.dock.code, act.dock.reason = err.code, err.reason
-                    return all_failed(act)
-                end
-                act.dock_candidates = result.candidates
-                act.dock.qualified = #result.candidates
-                act.dock.rejected = result.metrics.sites - #result.candidates
-                act.dock_index = 0
-                return later(act, function() next_dock(act) end, 0)
-            end
-            return later(act, slice, 0)
+            act.dock_restart, act.dock_prior = 0, {reasons = {}}
+            return dock_discovery(act)
         end
         act.dock_index = act.dock_index + 1
         local candidate = act.dock_candidates and act.dock_candidates[act.dock_index]
-        if not candidate then return all_failed(act) end
+        if not candidate then return next_restart(act) end
         local remaining = math.min(DOCK_PER_CANDIDATE, DOCK_EXPANSIONS - act.dock.used_expansions,
             MAX_EXPANSIONS - act.agg.expansions)
         if remaining < 1 then
@@ -2160,7 +2249,7 @@ function growth.new(ops)
         local act = {token = 0, index = 0, stage = "planning", stage_at = ops.now(), timings = {}, chunks = {}, outcomes = {}, log = {}, claims = copy(claims),
             base_claims = claims,
             agg = {chunks = 0, chunk_requests = 0, expansions = 0}, land_expansions = 0, road_id = road_id, road = road, patch = patch,
-            start_owner = last.owner, config = config, actor = actor, from_revision = road.revision,
+            start_owner = last.owner, last = last, config = config, actor = actor, from_revision = road.revision,
             origin_op_id = road.origin_op_id}
         local slot, busy = jobs:hold({kind = "growth",
             cancel = function(who) return self:cancel(road_id, who) end,

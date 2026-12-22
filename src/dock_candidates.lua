@@ -96,7 +96,7 @@ function dock.new(terrain, endpoint, outward, access, classify, has_timer, cycle
         if a.x~=c.x then return a.x<c.x end return a.z<c.z
     end)
     local state={status='running',truncated=false,candidates={},
-        metrics={sites=0,observations=0,columns=0,truncated=false,considered=0,survey_rejected=0,boat_rejected=0,deferred=0,survey_columns=0}}
+        metrics={sites=0,observations=0,columns=0,truncated=false,considered=0,survey_rejected=0,boat_rejected=0,deferred=0,survey_columns=0,reasons={}}}
     local M=state.metrics
     local cache=shared.cache
     shared.active=true
@@ -120,12 +120,17 @@ function dock.new(terrain, endpoint, outward, access, classify, has_timer, cycle
                 if type(f)=='table' and f.material=='mcl_core:water_source' and integer(f.y) then v={w=f.y} end
             elseif c.status=='ok' and integer(c.ground_y) and type(c.band)=='table' then
                 v={g=c.ground_y,band=c.band}
+            else
+                -- Frozen water is not dockable; it is only counted as its own reason.
+                local f=type(c.blockers)=='table' and c.blockers[1]
+                if type(f)=='table' and f.material=='mcl_core:ice' then v={ice=true} end
             end
         end
         view[key]=v
         return v
     end
     local function surveyed_water(x,z,w) local c=survey(x,z); return c and c.w==w or false end
+    local function frozen(x,z) local c=survey(x,z); return c and c.ice or false end
     -- Same conditions as the live land check: natural ground at the water level
     -- or one above, natural support, and clear air up to water level + 4.
     local function surveyed_land(x,z,w)
@@ -272,40 +277,43 @@ function dock.new(terrain, endpoint, outward, access, classify, has_timer, cycle
 
     -- Survey-only geometry of one site: returns w, first water row and broad
     -- water row, or nil. Mirrors the live rules of the original search.
+    -- A rejection returns nil and the reason, counted in metrics.reasons.
     local function shape(s,dx,dz,lx,lz)
         local function pos(row,side) return s.x+dx*row+lx*side,s.z+dz*row+lz*side end
         local function wet(row,side,w) local x,z=pos(row,side); return surveyed_water(x,z,w) end
         local function dry(row,side,w) local x,z=pos(row,side); return surveyed_land(x,z,w) end
         local first=s.direct and 2 or 1
-        local w
+        local w,ice
         for row=first,4 do for side=-1,1 do
             local x,z=pos(row,side); local c=survey(x,z)
             if c and c.w then w=c.w; break end
+            ice=ice or c and c.ice
         end if w then break end end
-        if not w or w+4>b.max_y or (s.direct and w~=endpoint.y and w~=endpoint.y-1) then return nil end
-        if not s.direct then for side=-1,1 do if not dry(0,side,w) then return nil end end end
+        if not w then return nil,ice and 'frozen' or 'no_water' end
+        if w+4>b.max_y or (s.direct and w~=endpoint.y and w~=endpoint.y-1) then return nil,'water_level' end
+        if not s.direct then for side=-1,1 do if not dry(0,side,w) then return nil,'landing' end end end
         local k
         for row=first,4 do
             local full=true
             for side=-1,1 do
                 if not wet(row,side,w) then
                     full=false
-                    if not dry(row,side,w) then return nil end
+                    if not dry(row,side,w) then return nil,'shore' end
                 end
             end
             if full then k=row; break end
         end
-        if not k then return nil end
+        if not k then return nil,'shore' end
         local broad
         for start=k,k+(s.direct and 2 or 0) do
             local all=true
             for row=start,start+13 do for side=-4,4 do
-                if not wet(row,side,w) then all=false; break end
+                if not wet(row,side,w) then all=false; ice=ice or frozen(pos(row,side)); break end
             end if not all then break end end
             if all then broad=start; break end
         end
-        if not broad then return nil end
-        for row=k,broad-1 do for side=-1,1 do if not wet(row,side,w) then return nil end end end
+        if not broad then return nil,ice and 'frozen' or 'narrow_water' end
+        for row=k,broad-1 do for side=-1,1 do if not wet(row,side,w) then return nil,'narrow_water' end end end
         return w,k,broad
     end
 
@@ -353,9 +361,12 @@ function dock.new(terrain, endpoint, outward, access, classify, has_timer, cycle
                 local x,z=s.x+dx*row+lx*side,s.z+dz*row+lz*side
                 if x<b.min_x or x>b.max_x or z<b.min_z or z>b.max_z then inside=false end
             end end
-            if inside then
+            if not inside then M.reasons.outside=(M.reasons.outside or 0)+1
+            else
                 local w,k,broad=shape(s,dx,dz,lx,lz)
-                if not w then M.survey_rejected=M.survey_rejected+1
+                if not w then
+                    M.survey_rejected=M.survey_rejected+1
+                    M.reasons[k]=(M.reasons[k] or 0)+1
                 else
                     -- Two rows past the tip (deck rows 0..length-1).
                     local length=k+10
