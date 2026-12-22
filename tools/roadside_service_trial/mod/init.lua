@@ -108,6 +108,15 @@ end
 
 core.register_on_mods_loaded(function()
     if not (living_villages and living_villages.terrain) then return die('living_villages.terrain missing') end
+    if core.settings:get('roadside_trial_mode') == 'residents' then
+        -- #218: three buildings, villagers and job claims over game days (residents.lua).
+        return core.after(1, function()
+            dofile(modpath .. '/residents.lua')({load = load, die = die, modpath = modpath, sites = sites, place = place, store = store_mod.new({
+                storage = {get = function(k) local v = mod_storage:get_string(k); if v == '' then return nil end return v end,
+                    set = function(k, v) mod_storage:set_string(k, v) end}, serialize = core.serialize, deserialize = core.deserialize}),
+                catalog_mod = catalog_mod, service_mod = service_mod, jobs_mod = jobs_mod, surface = surface, residents_mod = residents_mod})
+        end)
+    end
     core.after(1, function()
         core.emerge_area(MIN, MAX, function(_, _, remaining)
             if remaining ~= 0 then return end
