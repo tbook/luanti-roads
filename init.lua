@@ -121,6 +121,17 @@ ops.exit_endpoints=function(terrain,descriptor,target)
     return connectors.exit_endpoints(terrain,descriptor,target,access,
         function(minp,maxp) return core.load_area(minp,maxp) end,surface,edges)
 end
+-- Roadside buildings (#170, #193) use Living Villages' terrain API. Living Villages is a hard
+-- dependency, but its API may still be missing in a broken install. Nothing reads this flag yet.
+local roadside_enabled=true
+do
+    local lv=rawget(_G,"living_villages")
+    local terrain=type(lv)=="table" and lv.terrain or nil
+    if type(terrain)~="table" or type(terrain.volume)~="function" or type(terrain.terraform)~="function" then
+        roadside_enabled=false
+        core.log("warning","[roads] roadside buildings are disabled: living_villages terrain API is missing")
+    end
+end
 local controller,err=lifecycle.new()
 if not controller then error("[roads] cannot initialize job slot: "..tostring(err.reason)) end
 local preview_renderer,preview_error=preview.new(core,function() return core.get_us_time()/1000000 end)
@@ -257,7 +268,7 @@ do
     outward_service=service
     service:recover()
     growth_service:recover()
-    rawset(_G,"roads",{outward=service,growth=growth_service})
+    rawset(_G,"roads",{outward=service,growth=growth_service,roadside_enabled=roadside_enabled})
     -- Village departures (#113): a second outward service whose "settlement" is a published village.
     -- It shares the store, job slot and growth hooks, so each departure is an ordinary outward road
     -- that growth adopts once verified. Living Villages stays optional: without it nothing happens.
