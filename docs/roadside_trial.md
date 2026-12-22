@@ -1,0 +1,93 @@
+# Roadside terraform trial (#192, part of #170)
+
+Engine trial of Living Villages' public terrain API (`living_villages.terrain.volume` /
+`.terraform`) next to road nodes, and of stock-schematic rotation. Run with
+`python3 -I tools/roadside_trial/run.py` (see `tools/roadside_trial/README.md`). Disposable
+VoxeLibre world, flat mapgen with hand-written terrain, 2026-12-22.
+
+## Setup
+
+- Road strips 3 wide and 20 long, at y = 0 (ground level): cobble, `slab_cobble`, `stair_cobble`
+  (param2 varied), `mcl_mud:mud_bricks`, a plank deck (`mcl_core:wood`) over a 4-deep water gap, and a
+  cobble road with a `mcl_walls:cobble` marker on its shoulder.
+- Four bands: flat or sloped ground (rising 1 per 3 nodes starting at the road edge), each
+  unprotected or protected. Protected means one rectangle per road row (`z0 == z1`, full strip
+  length, margin 1), as in the design.
+- Per strip and per setback (5, 3, 1 free nodes between road edge and the hut footprint) one
+  `small_house` pad (9x8x9) is terraformed. That is 6 kinds x 3 setbacks x 4 bands = 72 pads.
+  Setback 5 is the design value; 3 and 1 were added to find where grading reaches the road.
+- Before and after each terraform, name and param2 of every node in the strip columns
+  (y -6..6) is compared.
+
+## Results
+
+**Protected road columns: byte-identical in all 36 protected pads** (flat and sloped, all six
+strip kinds, setbacks 5, 3 and 1). Terraform returned `ok` every time with no unloaded blocks.
+
+**Unprotected, setback 5 (the design value): nothing happened to any road kind**, flat or
+sloped. Grading wrote about 5 nodes from the footprint edge but did not reach the road.
+(Flat ground gives LV nothing to do; `changed = 0`, so the flat bands prove little by themselves.)
+
+**Unprotected mud brick** is where LV does touch the road, once the pad is close:
+
+| setback | sloped band, mud brick | other kinds |
+| --- | --- | --- |
+| 5 | untouched | untouched |
+| 3 | 13 nodes above the road changed (air -> `dirt_with_grass`) | untouched |
+| 1 | 86 nodes changed: 45 grass + 41 dirt placed on and above the strip | untouched |
+
+Mud brick is not replaced or removed. It is **buried**: LV treats it as ground (as the design
+says) and raises the column to meet the slope, so the road ends up under dirt. Cobble, slab, stair,
+plank deck and wall marker were never changed, even unprotected, at any setback (LV's
+`is_ground_content = false` rule holds). Note this was only seen where the terrain slopes up from the
+road. A mud-brick road with a downhill cut beside it was not tried and may be cut or replaced.
+So protection is needed for mud brick, and for the embankment fill that the road's own columns
+may sit in (not tested here, since the test strips sit on natural ground).
+
+## Rotation -> facing (`core.place_schematic(pos, path, rot, nil, true)`)
+
+Hut size x 9, y 9, z 8 ( entrance door at offset x4, y2, z2). `facing` is the
+side of the footprint nearest the door, in world axes.
+
+| rotation | footprint x by z | door offset | door param2 | entrance faces |
+| --- | --- | --- | --- | --- |
+| 0 | 9 x 8 | (4, 2, 2) | 2 | -Z |
+| 90 | 8 x 9 | (2, 2, 4) | 3 | -X |
+| 180 | 9 x 8 | (4, 2, 5) | 0 | +Z |
+| 270 | 8 x 9 | (5, 2, 4) | 1 | +X |
+
+This agrees with the design: road at -Z -> 0, -X -> 90, +Z -> 180, +X -> 270. For 90 and 270
+the x and z extents swap and `pos` stays the minimum corner of the rotated footprint, so the
+Towns `rotate_offset` and size swap logic applies unchanged.
+
+## Timings (headless server, this machine)
+
+- `terraform` for one hut pad: 19-47 ms on flat unprotected ground (nothing to grade), 65-160 ms
+  on flat ground with protected rectangles, 70-120 ms (sometimes 160) on sloped ground, protected or
+  not. A typical figure is about 100 ms. `volume` is under 1 ms.
+- `place_schematic` for the hut: 0.4 ms for rotations 90-270 and 2.9 ms for the first (cold) call.
+- Emerging the `volume` box: 0 ms when already loaded, 40-170 ms otherwise (here the box was
+  mostly generated already or flat and cheap; real terrain will be slower).
+
+So one terraform plus one placement is roughly 0.1 s of synchronous server time. That fits a
+single write step.
+
+## Things that bear on the design
+
+1. **The `volume` box is large.** For a 9x8x9 hut at y = 0 it was x/z about 80 wide and
+   y -64..79 (144 tall), i.e. roughly 5 x 9 x 5 mapblocks, because it includes LV's +/-48 node
+   ground inspection and tree reach rounded out to mapblocks. The design's "at most 3 emerges"
+   per job needs the box to be loaded in one `emerge_area` of this size, not three small
+   ones. In a real world that is a lot of emerged mapblocks near the road for each building,
+   though they are the same blocks the road survey and neighbouring buildings mostly touch.
+2. `terrain.volume` needs an integer `pos.y` or `surface_y`; the service must have the ground y before
+   asking, so the candidate scan has to read ground itself first.
+3. Unprotected mud brick is buried rather than removed (above), so any protected rectangle
+   construction must include it. Protected rows were per z row with margin 1 and worked, and
+   cost a little more time than unprotected on flat ground.
+4. Engine mod security blocks `place_schematic` from a path outside the mod directories, so the
+   roads catalog must live inside the roads mod (as the design already says), not be read from Towns.
+5. Not tested: trees, non-natural ground such as existing buildings near the pad, real mapgen
+   terrain, a road that runs through the pad's yard (the service rejects that earlier), a
+   mud-brick road with a downhill cut next to it, and the hut's vertical placement offset
+   (`pos.y` was set to the ground y; its floor level was not verified).
