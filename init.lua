@@ -191,7 +191,9 @@ do
         if kind=="village" then return village_arrivals.providers.village end
         return town_destinations.providers[kind]
     end})
-    local growth_service,growth_error=growth.new({policy=growth_policy,store=growth_db,jobs=controller,now=now,after=ops.after,
+    local roadside_hook=nil -- set below once the roadside service exists (#197)
+    local growth_service,growth_error=growth.new({policy=growth_policy,
+        on_segment_built=function(road_id,segment_id) if roadside_hook then roadside_hook(road_id,segment_id) end end,store=growth_db,jobs=controller,now=now,after=ops.after,
         providers=growth_providers,
         attachments={town=town_destinations.attachments.town,road=road_joins.attachments.road,village=village_arrivals.attachments.village},
         destination_unavailable=function(d)
@@ -269,6 +271,59 @@ do
     service:recover()
     growth_service:recover()
     rawset(_G,"roads",{outward=service,growth=growth_service,roadside_enabled=roadside_enabled})
+    -- Roadside buildings (#170, #197): new plain road legs may get a building beside them.
+    if roadside_enabled and core.settings:get_bool("roads_roadside_buildings",true)==true then
+        local roadside_sites=load("src/roadside_sites.lua")
+        local roadside_catalog=load("src/roadside_catalog.lua")
+        local roadside_place=load("src/roadside_place.lua")
+        local roadside_store=load("src/roadside_store.lua")
+        local roadside_service=load("src/roadside_service.lua")
+        local catalog=roadside_catalog.load(load("schematics/roadside/catalog.lua"),{
+            exists=function(path) local f=io.open(modpath.."/"..path,"rb"); if f then f:close() return true end return false end,
+            sidecar=function(path) local ok,t=pcall(dofile,modpath.."/"..path); return ok and t or nil end,
+            registered=function(name) return core.registered_nodes[name]~=nil end,
+            log=function(message) core.log("warning",message) end})
+        local min=math.floor(tonumber(core.settings:get("roads_roadside_spacing_min")) or 200)
+        local max=math.floor(tonumber(core.settings:get("roads_roadside_spacing_max")) or 320)
+        if min<1 or max<min or max>1000 then min,max=200,320 end
+        local sites_db=roadside_store.new({storage={get=function(key) local v=mod_storage:get_string(key); if v=="" then return nil end return v end,
+            set=function(key,value) mod_storage:set_string(key,value) end},serialize=core.serialize,deserialize=core.deserialize})
+        local function settlements_nearby(pos,radius)
+            for _,kind in ipairs({"town","village"}) do
+                local provider=growth_providers[kind]
+                if provider then
+                    local ok,result=pcall(provider.nearby,provider,{x=pos.x,y=pos.y,z=pos.z},radius,growth_policy.SETTLEMENT_CAP)
+                    if not ok or type(result)~="table" then return nil end
+                    if #(result.items or {})>0 then return true end
+                end
+            end
+            return false
+        end
+        local roadside=roadside_service.new({catalog=catalog,sites=roadside_sites,store=sites_db,place=roadside_place,
+            modpath=modpath,terrain=living_villages.terrain,jobs=controller,spacing_min=min,spacing_max=max,
+            load_record=function(id) return growth_db:load_record(id) end,
+            road_columns=function(rect,limit) return growth_service:road_columns(rect,limit) end,
+            settlements_nearby=settlements_nearby,
+            players=function()
+                local list={}
+                for _,player in ipairs(core.get_connected_players()) do
+                    local feet=surface.player_feet(player)
+                    if feet then list[#list+1]=feet end
+                end
+                return list
+            end,
+            emerge=function(minp,maxp,done)
+                core.emerge_area(minp,maxp,function(_,_,remaining) if remaining==0 then done() end end)
+            end,
+            get_node=core.get_node,is_protected=function(pos) return core.is_protected(pos,"") end,classify=surface.classify,
+            after=ops.after,log=function(level,message) core.log(level,message) end,
+            place_engine={read_schematic=function(path) return core.read_schematic(path,{}) end,
+                load_sidecar=function(path) return dofile(path) end,place_schematic=core.place_schematic,
+                get_node=core.get_node,swap_node=core.swap_node,get_meta=core.get_meta,
+                get_item_group=core.get_item_group,registered_nodes=core.registered_nodes}})
+        roadside_hook=roadside.enqueue
+        core.log("action","[roads] roadside buildings are enabled ("..#catalog.." catalog entries, spacing "..min.."-"..max..")")
+    end
     -- Village departures (#113): a second outward service whose "settlement" is a published village.
     -- It shares the store, job slot and growth hooks, so each departure is an ordinary outward road
     -- that growth adopts once verified. Living Villages stays optional: without it nothing happens.
