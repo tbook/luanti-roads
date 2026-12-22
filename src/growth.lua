@@ -1170,6 +1170,12 @@ function growth.new(ops)
         if waits[act.road_id] then waits[act.road_id] = nil; wait_count = wait_count - 1 end
         end_cycle(act)
         notify(act.road_id)
+        -- Roadside buildings (#197): a leg that was just built, never a failed or port result.
+        -- The hook can never change the road outcome, so an error is logged and dropped.
+        if ops.on_segment_built and result ~= "port" then
+            local called, why = pcall(ops.on_segment_built, act.road_id, sid)
+            if not called then log("warning", "segment hook failed: " .. tostring(why)) end
+        end
     end
 
     local function builder_done(act, token, err, metrics)
