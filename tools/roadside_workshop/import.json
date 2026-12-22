@@ -1,0 +1,5 @@
+[
+  {"id":"inn","label":"Inn with stable","source":"Creative","min":{"x":-237,"y":5,"z":1083},"max":{"x":-227,"y":14,"z":1099},"origin":{"x":440,"y":8,"z":500}},
+  {"id":"wayside_hut","label":"Wayside hut","source":"Creative","min":{"x":-314,"y":52,"z":838},"max":{"x":-309,"y":57,"z":844},"origin":{"x":470,"y":8,"z":500}},
+  {"id":"garrison_tower","label":"Garrison tower","source":"Creative","min":{"x":-441,"y":75,"z":749},"max":{"x":-434,"y":83,"z":756},"origin":{"x":490,"y":8,"z":500}}
+]
