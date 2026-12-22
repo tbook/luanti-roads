@@ -123,10 +123,10 @@ survey area in each, so these only tally legs that were built):
 | placed | 11 (seed 7: 6 in 10 legs; seed 21: 5 in 5 legs) |
 | `skipped: road_overlap` (all 6 candidates) | 1 (seed 7, a leg that bent 28 nodes sideways) |
 | `skipped: not a plain road leg` (track or bridge leg) | 2 (seed 7) |
-| `skipped: non_plain_road` | 1 (seed 7, leg with a track/shape) |
+| `skipped: non_plain_road` | 1 (seed 7, road columns near the site were not plain road, e.g. stairs or slabs) |
 
 Combined with the 16 legs above, 27 of 31 plain-terrain legs got a building (87%). Only one site search failed on
-geometry (a bending leg); no `slope`, `water`, `protected` or `emerge timeout` skips occurred. With spacing 200-320 in
+geometry (a bending leg); no `slope`, `water`, `protected` or `emerge timeout` skip reached the log (rejected candidates are only logged when a whole leg is skipped). With spacing 200-320 in
 the real settings far fewer legs would be offered a building (the spacing gate, not the terrain, is the limit).
 
 ## Not covered / limits
