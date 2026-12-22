@@ -137,3 +137,32 @@ the real settings far fewer legs would be offered a building (the spacing gate, 
   is only checked by reading.
 - Replay after restart is a re-offer of each leg, not a real crash; the store conversion of `building` to `uncertain` is
   covered by the pure store tests only.
+
+## Residents check for the workshop buildings (#218)
+
+`python3 -I tools/roadside_service_trial/run.py --residents --port 30218` (3 game days, `time_speed` 360, so a day is 4 real
+minutes; about 12 minutes in all). The real service places the inn, the wayside hut and the garrison tower one at a time
+(forced catalog entry) beside three scripted roads 300 nodes apart on flat ground. Then game time runs and villagers, bed
+meta and job claims are sampled every 5 seconds. Result, 2026-12-22: all expectations met.
+
+| building | villagers at the end | beds (meta) | job claims |
+| --- | --- | --- | --- |
+| inn | 1 (the one over the stable bed) | its bed holds that villager's id; the 2 other beds `roads:guest` | the villager became keeper of the jukebox 0.17 game days after placement (profession butcher, `keeper=true`) |
+| wayside hut | 0 | its one bed `roads:guest` | none (no job nodes) |
+| garrison tower | 3 adults, no children | 3 beds hold the 3 villagers' ids, the 4th is `roads:guest` | one villager became keeper of the jukebox at 0.17 days (quartermaster); another became a fletcher at the fletching table at 0.19 days; the third stayed unemployed |
+
+- No birth happened in 3 game days anywhere; every `roads:guest` was intact at the end and the villager counts never
+  changed.
+- Iron golem: none seen within 60 nodes of the tower at any sample. Not investigated further (whether the summon was
+  even eligible is unknown).
+
+Limits and caveats:
+
+- A headless server has no player, and VoxeLibre suspends every mob without a player in range
+  (`mcl_mobs` `check_suspend`). The first run therefore showed villagers frozen in state `gowp`, with no claims at all.
+  The trial now makes `player_in_active_range` always true and forceloads the building areas; this is trial-only and
+  changes nothing in roads, Living Villages or VoxeLibre.
+- Time runs 5 times faster than the default `time_speed` 72, so villagers get fewer real seconds per game day and
+  claims within a day are a conservative result.
+- Births need two parents and a free bed; the tower had both adults and a reserved spare, but the run does not prove
+  mates were within range, only that none occurred.
