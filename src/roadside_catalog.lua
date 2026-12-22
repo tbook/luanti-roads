@@ -32,6 +32,8 @@ end
 local function check(entry, options)
     if type(entry) ~= "table" then return "not a table" end
     if type(entry.class) ~= "string" then return "no class" end
+    -- Roads assumes the schematic sits on the ground row; other offsets are not supported.
+    if (entry.ground_offset or 0) ~= 0 then return "non-zero ground_offset" end
     if type(entry.weight) ~= "number" or entry.weight < 1 or entry.weight ~= math.floor(entry.weight) then
         return "bad weight"
     end
@@ -92,6 +94,21 @@ function roadside_catalog.pick(entries, hash)
         r = r - entry.weight
     end
     return nil
+end
+
+-- Merges two id -> entry tables into a new table. On a duplicate id the `primary`
+-- entry wins and the `secondary` one is logged and dropped. Inputs are not changed.
+function roadside_catalog.merge(primary, secondary, log)
+    local out = {}
+    for id, entry in pairs(primary) do out[id] = entry end
+    for id, entry in pairs(secondary or {}) do
+        if primary[id] ~= nil then
+            if log then log("[roads] roadside building " .. tostring(id) .. " from the workshop ignored: duplicate id") end
+        else
+            out[id] = entry
+        end
+    end
+    return out
 end
 
 return roadside_catalog

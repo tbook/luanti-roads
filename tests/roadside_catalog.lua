@@ -125,6 +125,33 @@ test('pick returns nil for an empty list', function()
     assert(catalog.pick({}, 5) == nil)
 end)
 
+test('a non-zero ground_offset drops the entry with a reason (#213)', function()
+    local logs = {}
+    local out = catalog.load({
+        flat = entry('flat'),
+        raised = entry('raised', {ground_offset = 1}),
+        sunk = entry('sunk', {ground_offset = -2}),
+    }, {exists = function() return true end, log = function(m) logs[#logs + 1] = m end})
+    assert(ids(out) == 'flat', ids(out))
+    assert(#logs == 2)
+    assert(logs[1] == '[roads] roadside building raised dropped: non-zero ground_offset', logs[1])
+    assert(logs[2] == '[roads] roadside building sunk dropped: non-zero ground_offset', logs[2])
+end)
+
+test('merge keeps the primary entry on a duplicate id and logs it (#213)', function()
+    local logs = {}
+    local primary = {hut = entry('hut', {weight = 3}), farm = entry('farm')}
+    local secondary = {hut = entry('hut', {weight = 9}), inn = entry('inn', {weight = 2})}
+    local merged = catalog.merge(primary, secondary, function(m) logs[#logs + 1] = m end)
+    assert(merged.hut.weight == 3, 'primary hut wins')
+    assert(merged.inn.weight == 2 and merged.farm ~= nil)
+    assert(primary.inn == nil and secondary.hut.weight == 9, 'inputs are not changed')
+    assert(#logs == 1 and logs[1] == '[roads] roadside building hut from the workshop ignored: duplicate id', logs[1])
+    assert(ids(catalog.load(merged, {exists = function() return true end})) == 'farm,hut,inn')
+    -- A missing secondary is fine.
+    assert(catalog.merge(primary, nil).hut ~= nil)
+end)
+
 test('the shipped roadside catalog loads with its files and sidecars', function()
     local function exists(path)
         local f = io.open(path, 'rb')

@@ -279,7 +279,14 @@ do
         local roadside_store=load("src/roadside_store.lua")
         local roadside_service=load("src/roadside_service.lua")
         local roadside_residents=load("src/roadside_residents.lua")
-        local catalog=roadside_catalog.load(load("schematics/roadside/catalog.lua"),{
+        -- Exported Towns workshop buildings (#213) live in their own folder; the hand-written catalog wins on a duplicate id.
+        local catalog_entries=load("schematics/roadside/catalog.lua")
+        local workshop_file=io.open(modpath.."/schematics/roadside/workshop/catalog.lua","rb")
+        if workshop_file then
+            workshop_file:close()
+            catalog_entries=roadside_catalog.merge(catalog_entries,load("schematics/roadside/workshop/catalog.lua"),function(message) core.log("warning",message) end)
+        end
+        local catalog=roadside_catalog.load(catalog_entries,{
             exists=function(path) local f=io.open(modpath.."/"..path,"rb"); if f then f:close() return true end return false end,
             sidecar=function(path) local ok,t=pcall(dofile,modpath.."/"..path); return ok and t or nil end,
             registered=function(name) return core.registered_nodes[name]~=nil end,
