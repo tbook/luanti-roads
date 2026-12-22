@@ -196,3 +196,15 @@ track with the three-wide road. The stair node box facing is also checked agains
 registered node. This scenario enables road shapes (`composition.shapes`), as `init.lua` does.
 Not covered: terrain that is not an artificial ridge (see `tools/growth_sim` for real v7
 terrain), real players walking it, and restart after a track.
+
+## Footbridge scenario (#179)
+
+`--scenario footbridge` (single launch, not part of `all`) uses the track scenario's corridor
+and walking oracle, with a 20-wide canyon (13 deep, sheer walls) and a 24-wide lake (9 deep)
+cut across it instead of the ridge; both are wider than the three-wide bridge's 16. Growth
+cycles must put a plank footbridge over each (`GROWTH_TRIAL_TRACK_CYCLE` lines with `deck`),
+level with the banks (y = 0, nothing written below), and carry the road on beyond. After every
+cycle the walking oracle (planks count as full blocks) must walk the road from its start to its
+end and back, which covers both ends of each deck, and `inspect` must say `matches_intended`
+(it compares the planks and their headroom). Ends with `GROWTH_TRIAL_FOOTBRIDGE_DONE`. Not covered:
+real players, boats, restart after a footbridge (pure Lua tests cover it).

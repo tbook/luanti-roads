@@ -210,4 +210,213 @@ test('a track with no fallback survey or no tracks wired is skipped', function()
     assert(a.track and not a.track.ran and a.track.reason == 'tracks unavailable')
 end)
 
+-- Footbridges (#179). The ground is level at y = 0; a canyon of the given width starts 6 nodes ahead of the road
+-- end, cut 8 deep with sheer walls (or filled with water to y = -1), so only a plank deck gets across.
+local function canyon(h, endpoint, width, water)
+    for dx = 6, 5 + width do
+        for z = -48, 48 do
+            for y = -7, 0 do
+                h.set(endpoint.x + dx, y, z, water and y < 0 and {name = 'mcl_core:water_source', param2 = 0} or {name = 'air', param2 = 0})
+            end
+        end
+    end
+    h.canyon = function(x) return x >= endpoint.x + 6 and x <= endpoint.x + 5 + width end
+    if water then h.column_override = function(x) if h.canyon(x) then return {status = 'water', reason = 'water'} end end end
+end
+local function footbridge(width, water, h)
+    h = h or fixture.harness({track = true})
+    local id = h.adopted()
+    local endpoint = h.road(id).endpoint
+    canyon(h, endpoint, width, water)
+    fail_ordinary(h)
+    local plan
+    h.compose_override = function(p) plan = copy(p); return p end
+    return h, id, endpoint, function() assert(h.run_cycle(id)); return plan end
+end
+-- Every cell of a built track, the old road end and the far road, by column; planks stand for full blocks.
+local function track_cells(h, record)
+    local cells = {}
+    local function add(p, plank)
+        local n = node(h, p)
+        if plank then assert(n.name == 'mcl_core:wood' and n.param2 == 0, 'plank at '..p.x..','..p.y..','..p.z..': '..n.name) end
+        cells[p.x..':'..p.z] = {x = p.x, y = p.y, z = p.z, name = plank and materials.default.full or n.name, param2 = n.param2}
+    end
+    for _, p in ipairs(record.start_seam.surfaces) do add(p) end
+    for i = 1, #record.track.far.headings do
+        for _, p in ipairs(raster.segment(record.track.far.centerline[i], record.track.far.centerline[i + 1]).columns) do add(p) end
+    end
+    for _, p in ipairs(record.track.path) do add(p, p.deck) end
+    return cells
+end
+local function assert_footbridge(h, id, plan, width, below)
+    local road = h.road(id)
+    assert(road.state == 'open', road.state..' '..tostring(road.stop and road.stop.reason))
+    local record = h.growth_store:load_record(road.last_segment_id)
+    assert(plan.version == 6 and h.builds == 1)
+    local decks = {}
+    for _, p in ipairs(record.track.path) do if p.deck then decks[#decks + 1] = p end end
+    assert(#decks == width, 'deck nodes '..#decks)
+    -- A straight level run of planks, flush with the cells either side, over what was there (nothing is written below).
+    local extra = {}
+    for _, p in ipairs(record.footprint.extra) do extra[p.x..':'..p.z] = true end
+    for i, p in ipairs(decks) do
+        assert(p.y == 0 and p.z == decks[1].z and p.x == decks[1].x + i - 1, 'a straight level deck')
+        assert(node(h, p).name == 'mcl_core:wood', 'plank')
+        assert(node(h, {x = p.x, y = -1, z = p.z}).name == below, 'nothing is written under the deck')
+        for dy = 1, 3 do assert(node(h, {x = p.x, y = dy, z = p.z}).name == 'air', 'headroom') end
+        assert(extra[p.x..':'..p.z], 'the deck is part of the footprint other roads avoid')
+    end
+    -- Walkable both ways between every pair of neighbouring cells, planks being level with the banks.
+    local cells = track_cells(h, record)
+    for _, c in pairs(cells) do
+        for _, d in ipairs({{1, 0}, {0, 1}}) do
+            local n = cells[(c.x + d[1])..':'..(c.z + d[2])]
+            if n then assert(walk.step(c, n) and walk.step(n, c), 'a jump at '..c.x..','..c.y..','..c.z) end
+        end
+    end
+    -- Inspect covers the planks and their headroom.
+    local report = assert(h.growth:inspect(id, 'admin'))
+    assert(report.world.status == 'matches_intended' and report.world.bridge and report.world.bridge.matches, report.world.status)
+    assert(#record.verification == 4 * width and record.seam_status == 'verified')
+    local a = road.attempts[#road.attempts]
+    assert(a.track.deck == width, 'status carries the deck length')
+    assert(dofile('src/commands.lua').growth_summary(h.growth:status(id)):find('footbridge'))
+    return record, decks
+end
+
+for _, case in ipairs({{12, false, 'air'}, {32, false, 'air'}, {20, true, 'mcl_core:water_source'}}) do
+    test('a track crosses a '..case[1]..'-node '..(case[2] and 'water' or 'canyon')..' on a plank footbridge and the road grows on', function()
+        local h, id, endpoint, run = footbridge(case[1], case[2])
+        local plan = run()
+        local record, decks = assert_footbridge(h, id, plan, case[1], case[3])
+        assert(decks[1].x == endpoint.x + 6 and h.road(id).endpoint.x > decks[#decks].x)
+        -- A plank taken away is a mismatch inspection reports and never repairs.
+        local p = decks[2]
+        h.set(p.x, 0, p.z, {name = 'air', param2 = 0})
+        assert(assert(h.growth:inspect(id, 'admin')).world.status == 'mismatch')
+        assert(node(h, p).name == 'air')
+        h.set(p.x, 0, p.z, {name = 'mcl_core:wood', param2 = 0})
+        -- A restart keeps the record: inspection still matches and the next cycle grows from the far road.
+        local road = h.road(id)
+        h.restart()
+        assert(assert(h.growth:inspect(id, 'admin')).world.status == 'matches_intended')
+        local from = copy(road.endpoint)
+        h.planner_wrap, h.compose_override = nil, nil
+        local canyon_override = h.column_override
+        h.column_override = function(x, z) if x > from.x + 40 then return nil end return canyon_override and canyon_override(x, z) end
+        assert(h.run_cycle(id))
+        local after = h.road(id)
+        assert(after.state == 'open' and after.revision > road.revision and h.builds == 2, tostring(after.stop and after.stop.reason))
+    end)
+end
+
+test('a footbridge that is too wide is not built', function()
+    local h, id, endpoint = footbridge(33, false)
+    h.run_cycle(id)
+    local road = h.road(id)
+    assert(h.builds == 0 and road.endpoint.x == endpoint.x, 'nothing is built')
+    for dx = 6, 38 do assert(node(h, {x = endpoint.x + dx, y = 0, z = 0}).name == 'air') end
+end)
+
+test('a deck over protected, overgrown or unreadable nodes is not built', function()
+    -- Protected plank: the access reports protection at one deck node.
+    local h, id, endpoint = footbridge(12, false)
+    local protect = h.access.is_protected
+    h.access.is_protected = function(p, owner) if p.x == endpoint.x + 10 and p.y >= -2 and p.y <= 5 then return true end return protect(p, owner) end
+    h.run_cycle(id)
+    assert(h.builds == 0 and h.road(id).endpoint.x == endpoint.x, 'a protected deck node blocks every deck')
+    -- Treetops across the canyon (the survey looks through them, the deck's own reads do not).
+    local h2, id2, endpoint2 = footbridge(12, false)
+    for y = -2, 4 do for z = -48, 48 do h2.set(endpoint2.x + 10, y, z, {name = 'mcl_core:leaves', param2 = 0}) end end
+    h2.run_cycle(id2)
+    assert(h2.builds == 0 and h2.road(id2).endpoint.x == endpoint2.x, 'leaves across the deck block it')
+    -- Nodes the survey cannot read: no footbridge.
+    local h3, id3, endpoint3 = footbridge(12, false)
+    local get = h3.access.get_node
+    h3.access.get_node = function(p) if p.y >= -2 and p.y <= 5 and p.x > endpoint3.x + 5 and p.x < endpoint3.x + 18 and not h3.in_survey then return nil end return get(p) end
+    h3.run_cycle(id3)
+    assert(h3.builds == 0, 'unreadable deck nodes: no footbridge')
+end)
+
+test('deck nodes are read through loaded mapblocks only', function()
+    -- The deck's nodes lie beyond the survey's band: their tiles of the survey area are loaded first (existing
+    -- blocks only), and a tile that cannot be loaded leaves its nodes unread, so no deck is planned there.
+    local function tiles(fail)
+        local h, id, endpoint = footbridge(12, false)
+        local loaded = {}
+        h.load_area = function(a, b)
+            if b.y - a.y > 20 then loaded[#loaded + 1] = {x = a.x, z = a.z}; if fail then return false end end
+        end
+        h.run_cycle(id)
+        return h, id, endpoint, loaded
+    end
+    local h, id, _, loaded = tiles(false)
+    assert(h.builds == 1 and #loaded > 0 and #loaded < 40, 'tiles loaded '..#loaded)
+    for _, t in ipairs(loaded) do assert(t.x % 16 == 0 and t.z % 16 == 0, 'whole mapblock columns') end
+    local failed, id2, endpoint = tiles(true)
+    assert(failed.builds == 0 and failed.road(id2).endpoint.x == endpoint.x, 'no deck without its nodes')
+    assert(failed.road(id2).state == 'stopped' or failed.road(id2).state == 'open')
+end)
+
+test('the builder rejects a tampered footbridge and writes nothing', function()
+    local h, _, _, run = footbridge(12, false)
+    local plan = run()
+    local function builder(p)
+        return build.new(p, {now = function() return 0 end, after = function() end, load = function() end, access = h.access,
+            classify = surface.classify, has_timer = function() return false end, write = function() error('no write expected') end,
+            guard = function() return 'ok' end}, function() end)
+    end
+    assert(builder(plan), 'the untouched plan is accepted')
+    local function tampered(edit, message)
+        local p = copy(plan); edit(p); p.request.track = copy(p.track)
+        local started, err = builder(p)
+        assert(not started and err and err.code == 'build_failed', message)
+    end
+    local function deck_index() for i, c in ipairs(plan.track.path) do if c.deck then return i end end end
+    local first = deck_index()
+    tampered(function(p) p.track.path[first].deck = 'planks' end, 'deck is only ever true')
+    tampered(function(p) p.track.path[first + 3].y = p.track.path[first + 3].y + 1 end, 'a step inside the deck')
+    tampered(function(p) p.track.path[first].deck = nil end, 'a plank without its mark is a wrong shape')
+    tampered(function(p) for i, c in ipairs(p.track.path) do if c.deck then c.deck = nil end end end, 'planks written where the path has road')
+    tampered(function(p)
+        for _, w in ipairs(p.writes) do if w.kind == 'deck' then w.material = 'mcl_core:cobble' end end
+    end, 'a plank must be the deck material')
+    tampered(function(p)
+        for _, w in ipairs(p.writes) do if w.kind == 'deck' then w.kind = 'road'; w.material = nil; break end end
+    end, 'a road write on the deck')
+    local other = copy(plan)
+    for _, c in ipairs(other.track.path) do c.deck = nil end
+    other.request.track = copy(other.track)
+    assert(not builder(other), 'plank writes are only for deck cells')
+    -- Interrupted halfway, the build leaves a stopped road, which a restart and a retry recover.
+end)
+
+test('a footbridge build interrupted halfway is reported, never replayed, and a stopped cycle can be retried', function()
+    local h, id, endpoint = footbridge(12, false)
+    local seen = 0
+    h.write_hook = function(p, n) if n.name == 'mcl_core:wood' then seen = seen + 1; if seen == 4 then error('the engine stopped') end end end
+    assert(h.run_cycle(id))
+    assert(h.road(id).state ~= 'open', 'an interrupted build is not a published road')
+    h.restart()
+    local report = assert(h.growth:inspect(id, 'admin'))
+    assert(report.world.status == 'mismatch', 'the half-built deck does not match: '..tostring(report.world.status))
+    assert(not h.growth:retry(id, 'admin'), 'a partial build is never replayed')
+    -- A cycle that stopped before the build (here a failed survey) is retried into a footbridge.
+    local h2, id2 = footbridge(12, false)
+    h2.survey_error = {code = 'survey_failed', reason = 'scripted stop'}
+    assert(h2.run_cycle(id2))
+    assert(h2.road(id2).state == 'stopped')
+    h2.restart()
+    h2.survey_error = nil
+    local sid, rerr = h2.growth:retry(id2, 'admin')
+    assert(sid, rerr and (rerr.code..': '..tostring(rerr.reason)))
+    h2.run_until(function() return h2.growth.active == nil end)
+    local road = h2.road(id2)
+    assert(road.state == 'open' and road.last_segment_id == sid, tostring(road.state)..' '..tostring(road.stop and road.stop.reason))
+    local decks = 0
+    for _, p in ipairs(h2.growth_store:load_record(sid).track.path) do if p.deck then decks = decks + 1 end end
+    assert(decks == 12, 'the retry built the footbridge: '..decks)
+    assert(assert(h2.growth:inspect(id2, 'admin')).world.status == 'matches_intended')
+end)
+
 print('ok - '..count..' growth track tests')

@@ -179,6 +179,16 @@ while starts<A.n and tried<A.n*60 do
                 local lo,hi=1e9,-1e9
                 for _,p in ipairs(rec.track.path) do lo=math.min(lo,p.y); hi=math.max(hi,p.y) end
                 count('track:nodes',#rec.track.path); count('track:climb',hi-lo)
+                -- Footbridges: each run of deck, over water or open air (by the node under its first plank).
+                local run,wet=0,false
+                for i=1,#rec.track.path+1 do
+                  local c=rec.track.path[i]
+                  if c and c.deck then
+                    -- Over water when the untouched world has water at the plank or under it.
+                    if run==0 then wet=W.name(c.x,c.y,c.z):find('water')~=nil or W.name(c.x,c.y-1,c.z):find('water')~=nil end
+                    run=run+1
+                  elseif run>0 then count('fb:built'); count('fb:cells',run); count('fb:'..(wet and 'water' or 'air')); run=0 end
+                end
               end
             end
             out:write(string.format('CYCLE\t%d\t%d\t%s\t%d,%d,%d\t%d,%d,%d\t%d\t%s\t%s\n',starts,n,r.state,e1.x,e1.y,e1.z,e2.x,e2.y,e2.z,a and a.expansions or 0,table.concat(tg,' '),tostring(a and a.reason)))

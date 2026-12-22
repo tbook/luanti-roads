@@ -1051,12 +1051,45 @@ a bridge: `request.track = {version = 1, path, far = {centerline, headings}}`, a
   `track = {ran, used_expansions, remaining_expansions, length, climb, reason}` and
   `/roads_grow status` prints a `Track fallback` line. A track that fails (no route,
   budget, composition) falls on to the dock; a joined road never attaches to a track.
-- **Not built.** Tracks climb and descend, they do not bend between height changes, they do
-  not cross water (a bridge is the answer) and they are never extended from the middle.
+- **Not built.** Tracks climb and descend, they do not bend between height changes and they are
+  never extended from the middle. They cross water or a gap only on a plank footbridge (below).
 - **Measured** (growth_sim, 120 starts, against #176): still growing 16% to 36%, stopped on
   land 43% to 26%, mean nodes per started road 194 to 232 (paired +38, range +23 to +56),
   reaching 400 nodes 17% to 23%; 49 of 97 track attempts built (1,029 nodes, 223 of climb);
   docks 5 to 4; CPU per road typical 1.0 s to 1.3 s, p90 2.1 s to 2.6 s, max 3.3 s to 3.5 s.
+
+### Footbridges (#179)
+
+A track may cross water or a drop on a straight, level, one-node-wide run of plank deck
+(`mcl_core:wood`), up to 32 nodes (`track.MAX_DECK`), to a cell where an ordinary road could
+stand at the same height; one per track. The path cells carry `deck = true` (schema stays 1; an
+older record without the flag is an ordinary track). `track.check` requires a deck run to be
+straight and level with an ordinary cell at both ends, so the planks are flush with the banks.
+
+- **Search.** From a cell next to a gap (the survey says water, or ground more than two nodes below
+  the cell) the survey is scanned along the direction for the first cell where a road could stand
+  (`usable`); no survey, no world read. The deck then enters the search as one move to that cell
+  at 1.25 per plank. Its nodes are read only when that cell is the best next one: the node under
+  each plank, the plank's place (air or water) and three above (air only), unprotected, through the
+  growth job's loading access (existing mapblocks, within the survey's bounds), at most
+  `MAX_DECK_READS` = 3000 nodes per search. A deck that cannot be read is simply not found. Another
+  road's columns are masked as structure in the survey, so a deck never crosses them.
+- **Plan and build.** The nodes read go to `plans.compose` as `route.deck_nodes` (not stored). Each
+  deck cell becomes a one-column terrain for the ordinary expectation/write loop: expectations for
+  the node under and three above, one `deck` write of the planks, no fill. `build.lua` accepts
+  `deck` writes only on flagged path cells, with the deck material, and skips the support check
+  there. The next seam comes from the far road alone, as for a bridge.
+- **Record.** `record.track.path` keeps the flags; the deck columns are footprint extras like the
+  rest of the path, so other roads' obstacle masks include them. `record.verification` lists each
+  plank and its three clear nodes (4 per plank), checked after the build and by `inspect`
+  (`World: ...` bridge comparison). Status prints "including a N-node plank footbridge".
+- **Measured** (growth_sim, 120 starts, against #181): 13 footbridges built (7 over water, 6 over
+  air, 207 planks), still growing 36% to 45%, stopped on land 26% to 17%, mean nodes per started
+  road 233 to 256 (paired +24, range +8 to +43), reaching 400 nodes 23% to 29%, docks 9 to 10; CPU
+  per road typical 1.4 s to 1.4 s, p90 2.7 s to 2.8 s, max 3.5 s to 3.7 s, total 109 s to 119 s.
+  The first version read the deck of every run along a gap's edge (p90 +40% in the experiment);
+  verifying a deck only when its far cell comes up as best next, after the survey found that far
+  cell, removed that cost.
 
 ## Shore docks (#181)
 
