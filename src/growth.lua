@@ -156,26 +156,38 @@ function growth.new(ops)
     end
 
     ------------------------------------------------------------ obstacles
+    -- Footprint columns of one stored entry, checked against its index cells, and the
+    -- kind of the entry: "dock", "bridge", "track" or "road". Returns list, kind or nil, error.
+    local function stored_columns(id)
+        local entry = store:entry(id)
+        local record, why = store:load_record(id)
+        if not entry or not record then return nil, why or error_result("road_index_corrupt", "entry " .. id .. " vanished") end
+        local list, merr = columns_of(record.centerline, record.footprint and record.footprint.extra,
+            (record.dock and record.dock.version == 2) or (record.bridge and record.bridge.kind == "direct")
+            or record.track ~= nil)
+        if not list then return nil, merr end
+        local summary, serr = footprint_summary(list)
+        if not summary then return nil, serr end
+        local same = #summary.cells == #entry.cells
+        for i, c in ipairs(summary.cells) do same = same and entry.cells[i] == c end
+        if not same then
+            return nil, error_result("road_index_corrupt", "stored footprint of " .. id .. " disagrees with its index cells")
+        end
+        local kind = "road"
+        if type(record.dock) == "table" then kind = "dock"
+        elseif type(record.bridge) == "table" then kind = "bridge"
+        elseif type(record.track) == "table" then kind = "track" end
+        return list, kind
+    end
+
     -- Footprint columns of the given stored entries clipped to rect, minus the
     -- authenticated start-patch columns. An entry whose reconstructed index
     -- cells disagree with the registry is corrupt: fail closed.
     local function obstacle_mask(ids, rect, allowed)
         local mask = {}
         for _, id in ipairs(ids) do
-            local entry = store:entry(id)
-            local record, why = store:load_record(id)
-            if not entry or not record then return nil, why or error_result("road_index_corrupt", "entry " .. id .. " vanished") end
-            local list, merr = columns_of(record.centerline, record.footprint and record.footprint.extra,
-                (record.dock and record.dock.version == 2) or (record.bridge and record.bridge.kind == "direct")
-                or record.track ~= nil)
+            local list, merr = stored_columns(id)
             if not list then return nil, merr end
-            local summary, serr = footprint_summary(list)
-            if not summary then return nil, serr end
-            local same = #summary.cells == #entry.cells
-            for i, c in ipairs(summary.cells) do same = same and entry.cells[i] == c end
-            if not same then
-                return nil, error_result("road_index_corrupt", "stored footprint of " .. id .. " disagrees with its index cells")
-            end
             for _, p in ipairs(list) do
                 if p.x >= rect.x1 and p.x <= rect.x2 and p.z >= rect.z1 and p.z <= rect.z2 and not allowed[key2(p)] then
                     mask[key2(p)] = id
@@ -2477,6 +2489,29 @@ function growth.new(ops)
         end
         line[#line + 1] = tip
         return line
+    end
+
+    -- Read-only (#196): footprint columns of every stored segment that fall inside the
+    -- inclusive rect, as {x, y, z, kind} with kind "road", "bridge", "dock" or "track".
+    -- More than `limit` columns returns nil, "budget"; an unreadable store returns nil
+    -- plus an error. Callers skip on either.
+    function self:road_columns(rect, limit)
+        local ok, why = disabled(); if not ok then return nil, why end
+        if type(limit) ~= "number" then return nil, error_result("invalid_request", "a column limit is required") end
+        local ids, cerr = store:collect(rect)
+        if not ids then return nil, cerr end
+        local out = {}
+        for _, id in ipairs(ids) do
+            local list, kind = stored_columns(id)
+            if not list then return nil, kind end
+            for _, p in ipairs(list) do
+                if p.x >= rect.x1 and p.x <= rect.x2 and p.z >= rect.z1 and p.z <= rect.z2 then
+                    if #out >= limit then return nil, "budget" end
+                    out[#out + 1] = {x = p.x, y = p.y, z = p.z, kind = kind}
+                end
+            end
+        end
+        return out
     end
 
     function self:inspect(road_id, actor)
