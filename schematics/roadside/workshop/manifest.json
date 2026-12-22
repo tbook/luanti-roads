@@ -1,0 +1,226 @@
+{
+  "world": "/Users/tad/Library/Application Support/minetest/worlds/TownsWorkshop",
+  "snapshot_sha256": "7f56996fde313b9cc24a83665e7bf2abf59c3327b1523c06e4d41dc06fe6017a",
+  "last_export_buildings": [
+    "inn",
+    "wayside_hut",
+    "garrison_tower"
+  ],
+  "buildings": [
+    {
+      "entrance": {
+        "x": 2,
+        "y": 2,
+        "z": 2
+      },
+      "entrance_kind": "door",
+      "ground_offset": 0,
+      "id": "inn",
+      "label": "Inn with stable",
+      "required_nodes": [
+        "mcl_beds:bed_cyan_bottom",
+        "mcl_beds:bed_cyan_top",
+        "mcl_beds:bed_silver_bottom",
+        "mcl_beds:bed_silver_top",
+        "mcl_chests:chest_small",
+        "mcl_colorblocks:hardened_clay",
+        "mcl_colorblocks:hardened_clay_orange",
+        "mcl_core:cobble",
+        "mcl_core:dirt",
+        "mcl_core:dirt_with_grass",
+        "mcl_core:redsand",
+        "mcl_core:tree",
+        "mcl_core:water_source",
+        "mcl_core:wood",
+        "mcl_decor:chair_spruce",
+        "mcl_decor:table_spruce",
+        "mcl_doors:trapdoor_open",
+        "mcl_doors:wooden_door_b_1",
+        "mcl_doors:wooden_door_t_1",
+        "mcl_farming:hay_block",
+        "mcl_fences:fence",
+        "mcl_fences:fence_gate",
+        "mcl_furnaces:furnace",
+        "mcl_itemframes:plate",
+        "mcl_jukebox:jukebox",
+        "mcl_lanterns:lantern_ceiling",
+        "mcl_lanterns:lantern_floor",
+        "mcl_stairs:slab_wood",
+        "mcl_stairs:slab_wood_double",
+        "mcl_stairs:slab_wood_top",
+        "mcl_stairs:stair_wood",
+        "mcl_stairs:stair_wood_outer",
+        "mcl_torches:torch_wall",
+        "xpanes:pane_natural_flat"
+      ],
+      "rotation": 0,
+      "size": {
+        "x": 11,
+        "y": 9,
+        "z": 18
+      },
+      "source_max": {
+        "x": 450,
+        "y": 16,
+        "z": 517
+      },
+      "source_min": {
+        "x": 440,
+        "y": 8,
+        "z": 500
+      },
+      "source_size": {
+        "x": 11,
+        "y": 9,
+        "z": 18
+      },
+      "verified_nodes": 1782,
+      "wall_count": 0,
+      "wall_mismatches": 0,
+      "snapshot_sha256": "7f56996fde313b9cc24a83665e7bf2abf59c3327b1523c06e4d41dc06fe6017a",
+      "extra": {
+        "class": "tavern",
+        "weight": 2,
+        "resident_beds": [
+          {
+            "x": 6,
+            "y": 4,
+            "z": 13
+          }
+        ]
+      }
+    },
+    {
+      "entrance": {
+        "x": 2,
+        "y": 1,
+        "z": 1
+      },
+      "entrance_kind": "door",
+      "ground_offset": 0,
+      "id": "wayside_hut",
+      "label": "Wayside hut",
+      "required_nodes": [
+        "mcl_beds:bed_white_bottom",
+        "mcl_beds:bed_white_top",
+        "mcl_colorblocks:hardened_clay",
+        "mcl_core:cobble",
+        "mcl_core:dirt_with_grass",
+        "mcl_core:gravel",
+        "mcl_core:tree",
+        "mcl_core:wood",
+        "mcl_doors:trapdoor_open",
+        "mcl_doors:wooden_door_b_1",
+        "mcl_doors:wooden_door_t_1",
+        "mcl_stairs:slab_wood",
+        "mcl_stairs:slab_wood_top",
+        "mcl_stairs:stair_wood",
+        "mcl_torches:torch_wall"
+      ],
+      "rotation": 0,
+      "size": {
+        "x": 6,
+        "y": 6,
+        "z": 7
+      },
+      "source_max": {
+        "x": 475,
+        "y": 13,
+        "z": 506
+      },
+      "source_min": {
+        "x": 470,
+        "y": 8,
+        "z": 500
+      },
+      "source_size": {
+        "x": 6,
+        "y": 6,
+        "z": 7
+      },
+      "verified_nodes": 252,
+      "wall_count": 0,
+      "wall_mismatches": 0,
+      "snapshot_sha256": "7f56996fde313b9cc24a83665e7bf2abf59c3327b1523c06e4d41dc06fe6017a",
+      "extra": {
+        "class": "hut",
+        "weight": 3,
+        "resident_beds": []
+      }
+    },
+    {
+      "entrance": {
+        "x": 2,
+        "y": 1,
+        "z": 0
+      },
+      "entrance_kind": "door",
+      "ground_offset": 0,
+      "id": "garrison_tower",
+      "label": "Garrison tower",
+      "required_nodes": [
+        "mcl_beds:bed_brown_bottom",
+        "mcl_beds:bed_brown_top",
+        "mcl_core:redsandstonesmooth",
+        "mcl_core:sandstonecarved",
+        "mcl_core:sandstonesmooth",
+        "mcl_core:sandstonesmooth2",
+        "mcl_decor:chair_spruce",
+        "mcl_decor:table_spruce",
+        "mcl_doors:spruce_door_b_1",
+        "mcl_doors:spruce_door_t_1",
+        "mcl_fletching_table:fletching_table",
+        "mcl_itemframes:plate",
+        "mcl_jukebox:jukebox",
+        "mcl_stairs:slab_acaciawood_top",
+        "mcl_stairs:stair_acaciawood"
+      ],
+      "rotation": 180,
+      "size": {
+        "x": 8,
+        "y": 9,
+        "z": 8
+      },
+      "source_max": {
+        "x": 497,
+        "y": 16,
+        "z": 507
+      },
+      "source_min": {
+        "x": 490,
+        "y": 8,
+        "z": 500
+      },
+      "source_size": {
+        "x": 8,
+        "y": 9,
+        "z": 8
+      },
+      "verified_nodes": 576,
+      "wall_count": 0,
+      "wall_mismatches": 0,
+      "snapshot_sha256": "7f56996fde313b9cc24a83665e7bf2abf59c3327b1523c06e4d41dc06fe6017a",
+      "extra": {
+        "class": "garrison",
+        "weight": 1,
+        "resident_beds": [
+          {
+            "x": 6,
+            "y": 4,
+            "z": 5
+          },
+          {
+            "x": 4,
+            "y": 4,
+            "z": 5
+          },
+          {
+            "x": 6,
+            "y": 4,
+            "z": 2
+          }
+        ]
+      }
+    }
+  ]
+}

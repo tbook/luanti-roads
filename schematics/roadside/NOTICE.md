@@ -15,3 +15,12 @@ The matching `.lua` sidecars in this directory are covered by this notice too.
   `schematics/templates/NOTICE-stock-village.md` in the Towns mod.
 
 The entries in `catalog.lua` are hand-written; they are not generated.
+
+## Workshop buildings (`schematics/roadside/workshop/`)
+
+`inn`, `wayside_hut` and `garrison_tower` are the owner's own builds, made in
+TownsWorkshop and exported with `tools/workshop_export/export.py` (see
+`docs/roadside_buildings.md`). They are not copies of other work. They are
+released under the roads mod's licence, GPL-3.0-or-later (see `LICENSE`). The
+generated `.mts`, `.lua`, `catalog.lua` and `manifest.json` in that folder are
+covered by this notice too.
