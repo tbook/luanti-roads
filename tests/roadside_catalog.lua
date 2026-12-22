@@ -149,4 +149,27 @@ test('the shipped roadside catalog loads with its files and sidecars', function(
     assert(farm.entrance_kind == 'object' and farm.entrance == nil)
 end)
 
+-- #214: resident_beds is optional; when present it must be an array of {x, y, z}.
+test('resident_beds: absent, empty and a list of offsets are kept', function()
+    local out = catalog.load({
+        absent = entry('absent'),
+        none = entry('none', {resident_beds = {}}),
+        some = entry('some', {resident_beds = {{x = 1, y = 0, z = 2}, {x = 3, y = 0, z = 2}}}),
+    }, {exists = function() return true end})
+    assert(ids(out) == 'absent,none,some', ids(out))
+    assert(out[1].resident_beds == nil and #out[2].resident_beds == 0 and #out[3].resident_beds == 2)
+end)
+
+test('resident_beds with a bad shape drops the entry', function()
+    local logs = {}
+    local out = catalog.load({
+        notatable = entry('notatable', {resident_beds = 3}),
+        badelem = entry('badelem', {resident_beds = {{x = 1, y = 0}}}),
+        strelem = entry('strelem', {resident_beds = {'1,0,2'}}),
+        ok = entry('ok'),
+    }, {exists = function() return true end, log = function(m) logs[#logs + 1] = m end})
+    assert(ids(out) == 'ok', ids(out))
+    assert(#logs == 3 and logs[1]:find('bad resident_beds', 1, true), tostring(logs[1]))
+end)
+
 print('ok - roadside catalog (' .. count .. ' tests)')

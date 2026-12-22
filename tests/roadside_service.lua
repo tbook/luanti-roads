@@ -99,7 +99,7 @@ local function world(opts)
             return true, {}
         end,
     }
-    w.place = {place = function(entry, pos, rot)
+    w.place = {rotate_offset = place.rotate_offset, place = function(entry, pos, rot)
         ev('place'); w.placed = {entry = entry, pos = pos, rot = rot}
         if opts.place_error then return nil, 'schematic placement failed' end
         return true, {box = {min = pos, max = pos}, beds = {{x = 1, y = 1, z = 1}, {x = 2, y = 1, z = 1}}}
@@ -112,7 +112,7 @@ local function world(opts)
     w.record = {centerline = {{x = 0, y = 0, z = 0}, {x = 100, y = 0, z = 0}}}
     local function after(delay, fn) w.timers[#w.timers + 1] = {at = w.now + delay, fn = fn, n = #w.timers} end
     w.service = service_mod.new({
-        catalog = {HUT}, sites = sites, store = proxy, place = w.place, modpath = '.', place_engine = {}, terrain = w.terrain,
+        catalog = opts.catalog or {HUT}, sites = sites, store = proxy, place = w.place, modpath = '.', place_engine = {}, terrain = w.terrain,
         jobs = w.jobs, load_record = function() return w.record end,
         road_columns = function(rect, limit) return w.road_cols(rect, limit) end,
         settlements_nearby = function() return w.near end,
@@ -126,8 +126,9 @@ local function world(opts)
         is_protected = function() return false end, classify = surface.classify,
         after = after, log = function(level, msg) w.logs[#w.logs + 1] = msg end,
         spacing_min = opts.spacing_min, spacing_max = opts.spacing_max,
-        residents = function(beds)
+        residents = function(beds, staffed)
             w.residents_beds = beds
+            w.staffed = staffed
             if opts.residents_error then error('spawn boom') end
             return opts.residents_count or #beds
         end,
@@ -270,6 +271,40 @@ test('the service records the spawned count, not the bed count', function()
     assert(#w.residents_beds == 2, 'placer beds are passed on')
     local site = w.store:site('roadside:auto:1:1')
     assert(site.state == 'placed' and site.residents == 1, tostring(site.residents))
+end)
+
+test('no resident_beds field: staffed is nil', function()
+    local w = world()
+    w.service.enqueue('r1', 'auto:1:1'); w.run()
+    assert(w.staffed == nil and #w.residents_beds == 2)
+end)
+
+-- #214: the staffed beds are the offset rotated for the placed rotation, plus the min corner.
+-- Expected offsets for {x=1,y=0,z=0} in a 9x9x8 building: 0 -> (1,0,0), 90 -> (0,0,7),
+-- 180 -> (7,0,7), 270 -> (7,0,1).
+test('resident_beds: staffed positions follow every placed rotation (non-square size)', function()
+    local entry = {id = 'staffed', weight = 1, class = 'hut', path = 'p.mts', data_path = 'p.lua',
+        size = {x = 9, y = 9, z = 8}, entrance = {x = 4, y = 2, z = 2, facing = '-Z'}, entrance_kind = 'door',
+        resident_beds = {{x = 1, y = 0, z = 0}}}
+    local expect = {[0] = {1, 0, 0}, [90] = {0, 0, 7}, [180] = {7, 0, 7}, [270] = {7, 0, 1}}
+    local seen, checked = {}, 0
+    for i = 1, 200 do
+        local w = world({catalog = {entry}})
+        if i % 2 == 0 then w.record.centerline = {{x = 0, y = 0, z = 0}, {x = 0, y = 0, z = 100}} end
+        w.service.enqueue('r1', 'auto:1:' .. i); w.run()
+        if w.placed then
+            local rot, pos = tonumber(w.placed.rot), w.placed.pos
+            local e = assert(expect[rot], 'rotation ' .. tostring(rot))
+            assert(w.staffed and #w.staffed == 1, 'one staffed bed')
+            local got = w.staffed[1]
+            assert(got.x == pos.x + e[1] and got.y == pos.y + e[2] and got.z == pos.z + e[3],
+                'rot ' .. rot .. ' got ' .. got.x .. ',' .. got.y .. ',' .. got.z)
+            seen[rot] = true
+            checked = checked + 1
+        end
+    end
+    assert(checked > 0, 'some building placed')
+    for rot in pairs(expect) do assert(seen[rot], 'rotation ' .. rot .. ' not covered') end
 end)
 
 test('a spawn error leaves the site placed with no residents', function()

@@ -28,6 +28,17 @@ local function valid_entrance(entry)
     return type(e) == "table" and type(e.x) == "number" and type(e.y) == "number" and type(e.z) == "number"
 end
 
+-- Optional resident_beds (#214): nil, or an array of {x, y, z} bed-bottom offsets.
+local function valid_beds(beds)
+    if type(beds) ~= "table" then return false end
+    for _, p in ipairs(beds) do
+        if type(p) ~= "table" or type(p.x) ~= "number" or type(p.y) ~= "number" or type(p.z) ~= "number" then
+            return false
+        end
+    end
+    return true
+end
+
 -- Returns nil when the entry is usable, or a reason string when it is dropped.
 local function check(entry, options)
     if type(entry) ~= "table" then return "not a table" end
@@ -37,6 +48,7 @@ local function check(entry, options)
     end
     if not valid_size(entry.size) then return "bad size" end
     if not valid_entrance(entry) then return "bad entrance" end
+    if entry.resident_beds ~= nil and not valid_beds(entry.resident_beds) then return "bad resident_beds" end
     if type(entry.path) ~= "string" or type(entry.data_path) ~= "string" then return "no schematic path" end
     if not options.exists(entry.path) or not options.exists(entry.data_path) then return "missing file" end
     if options.sidecar then
