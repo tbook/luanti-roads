@@ -329,7 +329,12 @@ do
             place_engine={read_schematic=function(path) return core.read_schematic(path,{}) end,
                 load_sidecar=function(path) return dofile(path) end,place_schematic=core.place_schematic,
                 get_node=core.get_node,swap_node=core.swap_node,get_meta=core.get_meta,
-                get_item_group=core.get_item_group,registered_nodes=core.registered_nodes}})
+                get_item_group=core.get_item_group,registered_nodes=core.registered_nodes,
+                -- Chests are drawn by an entity that place_schematic does not spawn (#213).
+                refresh_chest=function(pos,node)
+                    local chests=rawget(_G,"mcl_chests")
+                    if type(chests)=="table" and chests.select_and_spawn_entity then chests.select_and_spawn_entity(pos,node) end
+                end}})
         roadside_hook=roadside.enqueue
         core.log("action","[roads] roadside buildings are enabled ("..#catalog.." catalog entries, spacing "..min.."-"..max..")")
     end

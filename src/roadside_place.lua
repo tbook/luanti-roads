@@ -145,6 +145,11 @@ function M.place(entry, pos, rotation, modpath, engine)
     for list, size in pairs(CHEST_LISTS) do
      if inv:get_size(list) == 0 then inv:set_size(list, size) end
     end
+    -- The visible chest is an entity that place_schematic does not spawn. Skip the right
+    -- half of a double chest, which has no chest_entity group.
+    if engine.refresh_chest and engine.get_item_group(node.name, 'chest_entity') > 0 then
+     engine.refresh_chest(p, node)
+    end
    end
    local def = engine.registered_nodes[node.name]
    if ON_CONSTRUCT[node.name] and def and def.on_construct then def.on_construct(p) end

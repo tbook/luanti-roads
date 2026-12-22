@@ -111,6 +111,8 @@ local function fake_engine(opts)
     local function group(name, g)
         if g == 'wall' then return name:match('^mcl_walls:') and 1 or 0 end
         if g == 'solid' then return (name == 'mcl_core:stone' or name == 'mcl_core:dirt') and 1 or 0 end
+        -- Only the left/small halves carry the entity group, as in VoxeLibre.
+        if g == 'chest_entity' then return (name == 'mcl_chests:chest_small' or name == 'mcl_chests:chest_left') and 1 or 0 end
         return 0
     end
     local engine = {
@@ -239,6 +241,23 @@ test('chests get their lists ensured, not on_construct; workshop nodes get on_co
     assert(st.metas['10,5,20'].inv.main.items == nil, 'no items written')
     local got = table.concat(st.constructed, ' | ')
     assert(got == 'mcl_fences:fence_gate 11 | mcl_grindstone:grindstone 12 | mcl_itemframes:plate 13', got)
+end)
+
+test('chest entities are refreshed only for chests with the chest_entity group (#213)', function()
+    local schem = {size = {x = 3, y = 1, z = 1}, data = {
+        {name = 'mcl_chests:chest_small', param2 = 2},
+        {name = 'mcl_chests:chest_right', param2 = 2},
+        {name = 'mcl_core:stone', param2 = 0},
+    }}
+    local engine = fake_engine({sidecar = {}, schematic = schem})
+    local refreshed = {}
+    engine.refresh_chest = function(p, node) refreshed[#refreshed + 1] = p.x .. ' ' .. node.name .. ' ' .. node.param2 end
+    local ok = place.place({id = 'shop', path = 'schematics/test.mts'}, POS, 0, MODPATH, engine)
+    assert(ok == true)
+    assert(#refreshed == 1 and refreshed[1] == '10 mcl_chests:chest_small 2', table.concat(refreshed, ' | '))
+    -- Without the engine hook, placement still works.
+    local engine2 = fake_engine({sidecar = {}, schematic = schem})
+    assert(place.place({id = 'shop', path = 'schematics/test.mts'}, POS, 0, MODPATH, engine2) == true)
 end)
 
 print('roadside_place: ' .. count .. ' tests passed')
