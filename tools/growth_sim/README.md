@@ -30,7 +30,7 @@ The summary reports roads started, still growing, stopped on land, stopped at
 water ("water ahead" = at least 60% water in the area ahead of the final
 endpoint), ended in dock, mean nodes grown (paired difference with 95% range
 when comparing), share reaching 400 nodes, bridges, tracks (attempts, built, nodes,
-climb) and docks built, stop
+climb), footbridges (built, nodes, over water or air) and docks built, stop
 reasons, planner rejection counts, and CPU per road (median, p90, max, total).
 Paired comparison covers starts that got a road in either run (a start with no road in
 both is not a pair). A counter name ending in `*` in `COUNTERS` sums every counter with that prefix.

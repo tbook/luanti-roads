@@ -240,9 +240,10 @@ function commands.growth_summary(s,auto)
     end
     local track=type(s.track)=="table" and s.track or nil
     if track and track.ran then
-        lines[#lines+1]=string.format("Track fallback: %d of %d search expansions remain%s%s.",
+        lines[#lines+1]=string.format("Track fallback: %d of %d search expansions remain%s%s%s.",
             track.remaining_expansions or 0, tonumber(s.budgets and s.budgets.track_expansions) or 0,
             track.length and string.format("; built %d nodes, height range %d", track.length, track.climb or 0) or "",
+            (track.deck or 0) > 0 and string.format(", including a %d-node plank footbridge", track.deck) or "",
             track.reason and ("; "..track.reason) or "")
     end
     local dock=type(s.dock)=="table" and s.dock or nil

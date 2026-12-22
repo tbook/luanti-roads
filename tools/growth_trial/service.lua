@@ -1369,7 +1369,7 @@ local function surface_cell(x, z)
         local n = core.get_node({x = x, y = y, z = z})
         if n.name ~= 'air' then
             local kind
-            if FULL_ROAD[n.name] then kind = 'full'
+            if FULL_ROAD[n.name] or n.name == 'mcl_core:wood' then kind = 'full'
             elseif n.name == 'mcl_stairs:slab_cobble' and n.param2 < 4 then kind = 'slab'
             elseif n.name == 'mcl_stairs:stair_cobble' and n.param2 < 4 then kind = 'stair' end
             if not kind then return nil end
@@ -1420,7 +1420,10 @@ local function exact_walk(sx, sz, box)
     end
     return seen
 end
-local function track_one(done, mod_storage)
+-- #179 footbridge feature of the same scenario world: a 20-wide canyon (sheer walls, 13 deep) and a
+-- 24-wide lake (9 deep) across the corridor, wider than the wide bridge's 16, so only a plank deck gets across.
+local CANYON_X, CANYON_W, LAKE_X, LAKE_W = 290, 20, 340, 24
+local function track_one(done, mod_storage, footbridge)
     fill_junction_area()
     -- The engine's own stair node box must have its high half on +z at facedir 0.
     local box = core.registered_nodes['mcl_stairs:stair_cobble'].node_box
@@ -1433,16 +1436,24 @@ local function track_one(done, mod_storage)
     local emin, emax = vm:read_from_map(J.a, J.b)
     local area = VoxelArea:new({MinEdge = emin, MaxEdge = emax}); local data = vm:get_data()
     local stone, wall = core.get_content_id('mcl_core:stone'), core.get_content_id(layout.WALL_NODE)
+    local air, water = core.get_content_id('air'), core.get_content_id('mcl_core:water_source')
     for x = 240, J.b.x do
         for z = J.a.z, J.b.z do
             if math.abs(z) > 14 then data[area:index(x, 1, z)] = wall
+            elseif footbridge then
+                local canyon = x >= CANYON_X and x < CANYON_X + CANYON_W
+                local lake = x >= LAKE_X and x < LAKE_X + LAKE_W
+                if canyon then for y = -12, 0 do data[area:index(x, y, z)] = air end end
+                if lake then
+                    for y = -8, 0 do data[area:index(x, y, z)] = y < 0 and water or air end
+                end
             else for y = 1, ridge_height(x) do data[area:index(x, y, z)] = stone end end
         end
     end
     vm:set_data(data); vm:write_to_map(); vm:update_map()
     local BOX = {x1 = 200, x2 = 500, z1 = -100, z2 = 100}
     local s = services({mod_storage = mod_storage}, {surveys = 0, builds = 0}, {roads = true, shapes = true})
-    local tracks = {}
+    local tracks, footbridges = {}, {}
     build_road(s, J.A, function(A)
         local function step(n)
             local before = check(s.service:status(A)).endpoint
@@ -1457,6 +1468,21 @@ local function track_one(done, mod_storage)
                     local path = record.track.path
                     info.track = {length = #path, from_y = path[1].y, to_y = path[#path].y, first = path[1], last = path[#path]}
                     tracks[#tracks + 1] = info.track
+                    -- A footbridge: planks level with their banks over canyon or water, nothing written below.
+                    local planks, over_water = 0, false
+                    for _, c in ipairs(path) do
+                        if c.deck then
+                            planks = planks + 1
+                            assert(core.get_node(c).name == 'mcl_core:wood' and c.y == 0, 'plank at ' .. c.x .. ',' .. c.y .. ',' .. c.z)
+                            local below = core.get_node({x = c.x, y = c.y - 1, z = c.z}).name
+                            assert(below == 'air' or below == 'mcl_core:water_source', 'a plank over ' .. below)
+                            over_water = over_water or below == 'mcl_core:water_source'
+                        end
+                    end
+                    info.track.deck, info.track.water = planks, over_water
+                    if planks > 0 then
+                        footbridges[#footbridges + 1] = {planks = planks, water = over_water}
+                    end
                     -- One node wide: away from both joins, the only road beside a path cell is the path.
                     local own = {}
                     for _, c in ipairs(path) do own[c.x .. ':' .. c.z] = true end
@@ -1491,7 +1517,14 @@ local function track_one(done, mod_storage)
                 end
                 local up, down = false, false
                 for _, t in ipairs(tracks) do if t.to_y > t.from_y then up = true elseif t.to_y < t.from_y then down = true end end
-                if up and down and st.endpoint.x >= RIDGE_X + 60 + 16 then
+                if footbridge then
+                    local over_canyon, over_lake = false, false
+                    for _, f in ipairs(footbridges) do if f.water then over_lake = true else over_canyon = true end end
+                    if over_canyon and over_lake and st.endpoint.x >= LAKE_X + LAKE_W + 16 then
+                        core.log('action', 'GROWTH_TRIAL_FOOTBRIDGE_DONE ' .. core.serialize({cycles = n, footbridges = footbridges, endpoint = st.endpoint}))
+                        return done()
+                    end
+                elseif up and down and st.endpoint.x >= RIDGE_X + 60 + 16 then
                     core.log('action', 'GROWTH_TRIAL_TRACK_DONE ' .. core.serialize({cycles = n, tracks = #tracks, endpoint = st.endpoint}))
                     return done()
                 end
@@ -1511,7 +1544,7 @@ return function(phase, done, mod_storage)
     local village = scenario == 'village'
     local departures = scenario == 'village_departures'
     local partial = scenario == 'partial'
-    local ridge = scenario == 'track'
+    local ridge = scenario == 'track' or scenario == 'footbridge'
     -- The partial scenario's 96 node survey reaches past the junction area's east edge.
     if partial or ridge then J.a = {x = 96, y = -32, z = -110}; J.b = {x = 520, y = 31, z = 110} end
     if junction or village or partial or ridge then a, b = J.a, J.b end
@@ -1521,7 +1554,7 @@ return function(phase, done, mod_storage)
         if left ~= 0 then return end
         core.after(0, guarded(function()
             if ridge then
-                track_one(done, mod_storage)
+                track_one(done, mod_storage, scenario == 'footbridge')
             elseif partial then
                 partial_one(done, mod_storage)
             elseif departures then

@@ -266,6 +266,29 @@ long.
 - An "end" join onto a road whose latest segment is a bridge is offered in the same
   cycle: `road_destinations.lua` reads `bridge.far` for the far step.
 - No railings, supports or decoration.
+- A footbridge (see above) crosses uneven banks and spans up to 32 where this bridge cannot, but
+  only one node wide, and only as part of a track.
+
+## Plank footbridges in tracks (#179)
+
+Where a stuck road's one-node-wide track (#177, `docs/road_growth_design.md`) meets a gap
+or water, it may cross on a plank footbridge instead of the three-wide bridge's uneven
+banks and 32-node spans. This is the simple answer to the "uneven banks and longer
+spans" items above:
+
+- One node wide, straight, level, at most 32 nodes, from a cell of the track over air
+  or water to a cell where ordinary road could stand at the same height. The track
+  itself may climb or descend on either bank; the deck is flush with both cells it
+  joins, so crossing needs no jump.
+- Planks are `mcl_core:wood`, as in the three-wide bridge. No railings, no supports,
+  nothing is written below the deck, and boats cannot pass under.
+- A deck node stands over air or water (the plank's place may be water), has three
+  clear nodes above and is not protected; those nodes and the one below are read from
+  the world (the survey keeps only a band around the ground, which the deck floats
+  above) and revalidated like every other expectation of the plan. One footbridge per
+  track.
+- The wide bridge is still tried first; the footbridge is only found when the track
+  search runs, after the short targets and before the dock.
 
 ## Engine trial results (#139)
 

@@ -261,7 +261,7 @@ function build.new(plan,ops,done)
         for _,p in ipairs(plan.writes) do
             if not valid_position(p) or written[key(p)] or not observed[key(p)]
                 or (p.kind~='road' and p.kind~='air' and p.kind~='fill' and not (terminal and p.kind=='dock')
-                    and not (bridge and p.kind=='deck'))
+                    and not ((bridge or tracked) and p.kind=='deck'))
                 or (p.kind=='fill' and (type(p.material)~='string' or p.material=='')) then
                 return nil,fail('build_failed','invalid or uninspected growth write')
             end
@@ -496,7 +496,7 @@ function build.new(plan,ops,done)
         if not build.validate_surface_steps(route_surfaces) then
             return nil,fail('build_failed','adjacent growth surfaces exceed one node')
         end
-        local track_cells={}
+        local track_cells,track_decks={},{}
         if tracked then
             -- The track itself: connected, level with the roads either side, shapes as its path dictates.
             local far_map={}
@@ -513,6 +513,7 @@ function build.new(plan,ops,done)
                 local k=q.x..':'..q.z
                 route_surfaces[k]={x=q.x,y=q.y,z=q.z}
                 track_cells[k]={kind=materials.kind_of(q.name),param2=q.param2}
+                if q.deck then track_decks[k]=true end
             end
         end
         local preserved_nodes={}
@@ -522,7 +523,13 @@ function build.new(plan,ops,done)
             -- An exact preserved seam node may be an allowlisted shaped road; it is never written.
             local q=preserved_nodes[key(p)]
             local shaped_seam=q~=nil and write_shape_ok({kind='road',name=q.name,param2=q.param2})
-            if not road or not ((road.kind=='natural' and materials.is_road_full(road.material) and not write)
+            local planks=track_decks[p.x..':'..p.z]
+            if planks then
+                -- A footbridge plank replaces air or water; nothing is supported or filled beneath it.
+                if not write or write.kind~='deck' or not state(p,p.y-1) then
+                    return nil,fail('build_failed','missing footbridge plank expectation or write')
+                end
+            elseif not road or not ((road.kind=='natural' and materials.is_road_full(road.material) and not write)
                 or (write and (write.kind=='road' or terminal and deck[key(p)] and write.kind=='dock')) or shaped_seam) then
                 return nil,fail('build_failed','missing road expectation or required write')
             end
@@ -543,9 +550,10 @@ function build.new(plan,ops,done)
                     return nil,fail('build_failed','missing double plant top clearance')
                 end
             end
-            local supported=false
+            local supported=planks==true
             local fills={}
             for y=p.y-1,p.y-2,-1 do
+                if supported then break end
                 local entry,w=state(p,y)
                 if not entry then return nil,fail('build_failed','missing support expectation') end
                 if entry.kind=='natural' and not w then
@@ -585,11 +593,13 @@ function build.new(plan,ops,done)
                 and bottom.kind=='replaceable' and TALL_TOP[bottom.material]
                 and entry.kind=='replaceable' and entry.material==TALL_TOP[bottom.material]
             local cell=track_cells[p.x..':'..p.z]
+            local plank=track_decks[p.x..':'..p.z] and p.kind=='deck' and p.y==surface.y
+                and p.material==tracks.DECK_MATERIAL and p.name==nil and p.param2==nil
             if cell and p.kind=='road' and p.y==surface.y
-                and (materials.kind_of(p.name or materials.default.full)~=cell.kind or (p.param2 or 0)~=cell.param2) then
+                and (track_decks[p.x..':'..p.z] or materials.kind_of(p.name or materials.default.full)~=cell.kind or (p.param2 or 0)~=cell.param2) then
                 return nil,fail('build_failed','track shape differs from its path')
             end
-            local deck_write=(terminal and p.kind=='dock' or bridge and p.kind=='deck') and deck[key(p)]
+            local deck_write=((terminal and p.kind=='dock' or bridge and p.kind=='deck') and deck[key(p)]) or plank
             local deck_clear=bridge and p.kind=='air' and bridge_columns[p.x..':'..p.z]
                 and p.y>bridge_g.deck_y and p.y<=bridge_g.deck_y+3 and entry.kind=='replaceable'
             deck_clear=deck_clear or (bridge and p.kind=='air' and bridge_clears[key(p)] and entry.kind=='replaceable')

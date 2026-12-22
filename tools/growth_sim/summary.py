@@ -16,7 +16,11 @@ COUNTERS = [('bridges built', 'target:bridge:composed', 'sum'),
             ('track attempts', 'target:track:*', 'sum'),
             ('tracks built', 'target:track:composed', 'sum'),
             ('track nodes', 'track:nodes', 'sum'),
-            ('track climb', 'track:climb', 'sum')]
+            ('track climb', 'track:climb', 'sum'),
+            ('footbridges built', 'fb:built', 'sum'),
+            ('footbridge nodes', 'fb:cells', 'sum'),
+            ('footbridges over water', 'fb:water', 'sum'),
+            ('footbridges over air', 'fb:air', 'sum')]
 GRID = {}
 
 

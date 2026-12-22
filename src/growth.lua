@@ -476,6 +476,26 @@ function growth.new(ops)
         return nodes
     end
 
+    -- Bounded post-build check of a footbridge: each plank and its three clear nodes above, observed
+    -- before the writes. The track's far road is verified through the next seam.
+    local function track_verification(plan, snapshot)
+        local observed = {}
+        for _, p in ipairs(snapshot) do observed[p.x .. ":" .. p.y .. ":" .. p.z] = true end
+        local nodes = {}
+        for _, c in ipairs(plan.track.path) do
+            if c.deck then
+                for dy = 0, 3 do
+                    if not observed[c.x .. ":" .. (c.y + dy) .. ":" .. c.z] then
+                        return nil, error_result("invalid_geometry", "missing footbridge observation", {position = c})
+                    end
+                    nodes[#nodes + 1] = {x = c.x, y = c.y + dy, z = c.z, name = dy == 0 and ops.track.DECK_MATERIAL or "air",
+                        param2 = 0, has_metadata = false, protected = false}
+                end
+            end
+        end
+        return nodes
+    end
+
     local function verify_terminal(nodes, owner)
         local unavailable = load_expectation_blocks({expectations = nodes})
         if unavailable then return nil, unavailable end
@@ -1059,7 +1079,9 @@ function growth.new(ops)
             if good then good, rerr = verify_terminal(record.verification, act.owner) end
         else
             good, rerr = check_seam(record.next_seam, act.owner)
-            if good and record.bridge then good, rerr = verify_terminal(record.verification, act.owner) end
+            if good and (record.bridge or record.track and record.verification) then
+                good, rerr = verify_terminal(record.verification, act.owner)
+            end
         end
         record.build = {writes = metrics and metrics.writes, pause_seconds = metrics and metrics.pause_seconds}
         if not good then
@@ -1298,12 +1320,17 @@ function growth.new(ops)
             local far = plan.track.far
             local columns = track_far_columns(far)
             if not columns then return candidate_failed(error_result("invalid_geometry", "track far road cannot be rasterized")) end
+            -- Footbridge planks are not part of the far road's source: as for a bridge, they are left out.
+            local writes = {}
+            for _, w in ipairs(plan.writes) do if w.kind ~= "deck" then writes[#writes + 1] = w end end
             derived, derr = seam.derive(raster, {version = 6, centerline = copy(far.centerline), headings = copy(far.headings),
-                expectations = plan.expectations, writes = plan.writes}, columns, snapshot, ops.classify)
+                expectations = plan.expectations, writes = writes}, columns, snapshot, ops.classify)
             if not derived and derr.cause == "terrain_changed" then return replan(act, derr) end
             if not derived then return candidate_failed(derr) end
             local stats = ops.track.stats(plan.track.path)
-            act.track.length, act.track.climb = stats.length, stats.climb
+            act.track.length, act.track.climb, act.track.deck = stats.length, stats.climb, stats.deck
+            if stats.deck > 0 then verification, derr = track_verification(plan, snapshot) end
+            if stats.deck > 0 and not verification then return candidate_failed(derr) end
         elseif terminal then
             verification, derr = terminal_verification(plan, snapshot)
             if not verification then return attempt_failed(act, derr) end
@@ -1407,7 +1434,11 @@ function growth.new(ops)
     local next_goal
     local function search_slice(act)
         local started = ops.now()
+        -- A track search may read footbridge nodes: its tiles are loaded afresh in each slice, and a tile
+        -- that fails to load only leaves those nodes unread.
+        if act.attempt.kind == "track" then act.dock_loaded = {} end
         local ok, result = pcall(act.search.step, act.search, {max_expansions = 1000, deadline = started + 0.005}, ops.now)
+        if act.attempt.kind == "track" then act.dock_load_failed = nil end
         if not ok or type(result) ~= "table" then
             return attempt_failed(act, error_result("invalid_config", "planner step failed: " .. tostring(result)))
         end
@@ -1984,8 +2015,29 @@ function growth.new(ops)
         act.attachment, act.joined, act.claims = nil, nil, copy(act.base_claims)
         act.terrain, act.mask = act.dock_terrain, act.dock_mask
         act.track.ran = true
+        -- A footbridge reads single nodes beyond the survey's band, inside its bounds, like discovery does.
+        act.dock_access = act.dock_access or loading_access(act)
+        local wrapped, bounds = act.dock_access, act.dock_terrain.bounds
+        local function deck_read(x, y, z)
+            if x < bounds.min_x or x > bounds.max_x or y < bounds.min_y or y > bounds.max_y
+                or z < bounds.min_z or z > bounds.max_z then return nil end
+            local p = {x = x, y = y, z = z}
+            local n_ok, node = pcall(wrapped.get_node, p)
+            if not n_ok or type(node) ~= "table" or type(node.name) ~= "string" then return nil end
+            local meta = false
+            if node.name ~= "air" then
+                local m_ok, m = pcall(wrapped.has_metadata, p)
+                if not m_ok then return nil end
+                meta = m
+            end
+            local p_ok, protected = pcall(wrapped.is_protected, p, act.dock_terrain.owner or OWNER)
+            local c_ok, c = pcall(ops.classify, node, meta)
+            if not (p_ok and type(protected) == "boolean" and c_ok and type(c) == "table" and c.kind ~= "unknown") then return nil end
+            return {kind = c.kind, material = c.material, node_param2 = c.node_param2, protected = protected}
+        end
         local made, search, err = pcall(ops.track.new, act.terrain, act.patch, act.road.preferred,
-            {weights = act.config.planner.weights, road_material = act.config.planner.road_material, max_expansions = budget})
+            {weights = act.config.planner.weights, road_material = act.config.planner.road_material, max_expansions = budget,
+                deck_read = deck_read})
         if not made then return attempt_failed(act, error_result("invalid_config", "track search failed to start: " .. tostring(search))) end
         if not search then return attempt_failed(act, err or error_result("invalid_config", "track search could not start")) end
         act.search, act.search_expansions = search, 0
@@ -2464,8 +2516,9 @@ function growth.new(ops)
         else
             report.world.status = "intended_seam_invalid"
         end
-        -- A bridge also saved its deck and headroom nodes.
-        if type(record.bridge) == "table" and type(record.verification) == "table" and #record.verification > 0 then
+        -- A bridge or footbridge also saved its deck and headroom nodes.
+        if (type(record.bridge) == "table" or type(record.track) == "table") and type(record.verification) == "table"
+            and #record.verification > 0 then
             local cmp = compare_list(record.verification)
             report.world.bridge = cmp
             if not cmp.matches then report.world.status = "mismatch" end

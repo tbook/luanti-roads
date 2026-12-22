@@ -356,6 +356,7 @@ function plans.compose(terrain, route, config)
     -- Track (#177): the far road starts fresh where the track ends. It takes part in the step
     -- check and the shape layout below; the track's own cells are added after both.
     local seam_map,far_map
+    local deck_columns={}
     if track then
         local laid,why=lay(track.far.centerline,track.far.headings,nil,nil)
         if not laid then return nil,why end
@@ -442,16 +443,29 @@ function plans.compose(terrain, route, config)
     if track then
         local ok,why=tracks.check(track.path,seam_map,far_map)
         if not ok then return fail('composition_failed',why) end
-        local cells,err=edges.check_surfaces(terrain,track.path,config.road_material)
+        -- A footbridge's deck cells float over open air or water, beyond the surveyed band. The search read
+        -- the nodes it stands on and under (route.deck_nodes); each cell becomes a one-column terrain.
+        local ordinary={}
+        for _,c in ipairs(track.path) do
+            if c.deck then
+                local band={}
+                for o=0,4 do
+                    band[o]=route.deck_nodes and route.deck_nodes[c.x..':'..(c.y-1+o)..':'..c.z]
+                    if type(band[o])~='table' then return fail('composition_failed','footbridge nodes missing',c) end
+                end
+                deck_columns[key(c.x,c.z)]={status='ok',ground_y=c.y-1,band=band}
+            else ordinary[#ordinary+1]=c end
+        end
+        local cells,err=edges.check_surfaces(terrain,ordinary,config.road_material)
         if not cells then return fail('composition_failed','track rejected: '..tostring(err.reason),err.position) end
         local skinned
         skinned,why=materials.skin(tracks.layout(track.path),config.biome_at)
         if not skinned then return fail('composition_failed','track shapes unavailable: '..tostring(why)) end
-        for _,q in ipairs(skinned) do
+        for i,q in ipairs(skinned) do
             if #surface_list>=50000 then return fail('composition_budget','surface allocation limit reached',q) end
             local p={x=q.x,y=q.y,z=q.z}
             surfaces[key(p.x,p.z)]=p; surface_list[#surface_list+1]=p
-            if q.name~=materials.default.full then shaped[key(q.x,q.z)]={name=q.name,param2=q.param2} end
+            if q.name~=materials.default.full and not track.path[i].deck then shaped[key(q.x,q.z)]={name=q.name,param2=q.param2} end
         end
     end
     local writes, expectations = {}, {}
@@ -474,12 +488,14 @@ function plans.compose(terrain, route, config)
         local s = kind == 'road' and shaped[key(p.x,p.z)]
         if s then w.name = s.name; w.param2 = s.param2 end
         writes[#writes+1] = w
-        counts[kind == 'air' and 'clear_count' or kind..'_count'] = counts[kind == 'air' and 'clear_count' or kind..'_count'] + 1
+        local count_key = kind == 'air' and 'clear_count' or kind == 'deck' and 'road_count' or kind..'_count'
+        counts[count_key] = counts[count_key] + 1
         if kind == 'air' and entry.kind == 'natural' then counts.cut_count = counts.cut_count+1 end
         return true
     end
     for _,p in ipairs(surface_list) do
-        local col = terrain.get_column(p.x,p.z)
+        local deck = deck_columns[key(p.x,p.z)]
+        local col = deck or terrain.get_column(p.x,p.z)
         if type(col)~='table' or col.status~='ok' then return fail('composition_failed','transition terrain unavailable',p) end
         local g,r = col.ground_y,p.y
         local first = r <= g and r-1 or g
@@ -508,7 +524,8 @@ function plans.compose(terrain, route, config)
             end
             if not exact then expect(p,y,entry) end
             local kind,material
-            if y==r then kind='road'
+            if y==r and deck then kind,material='deck',tracks.DECK_MATERIAL
+            elseif y==r then kind='road'
             elseif y>r then kind='air'
             elseif r>g and y>g then kind='fill'; material=col.fill_material or col.material end
             local noop=kind=='air' and entry.kind=='air'

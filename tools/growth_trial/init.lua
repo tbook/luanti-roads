@@ -75,7 +75,7 @@ local function trial()
 end
 -- The junction scenario (roads joining roads) is a separate disposable world: it builds
 -- everything through the growth service, so it skips the direct planner trial above.
-if core.settings:get('roads_trial_scenario')=='junction' or core.settings:get('roads_trial_scenario')=='scheduler' or core.settings:get('roads_trial_scenario')=='walking' or core.settings:get('roads_trial_scenario')=='village' or core.settings:get('roads_trial_scenario')=='village_departures' or core.settings:get('roads_trial_scenario')=='partial' or core.settings:get('roads_trial_scenario')=='track' then
+if core.settings:get('roads_trial_scenario')=='junction' or core.settings:get('roads_trial_scenario')=='scheduler' or core.settings:get('roads_trial_scenario')=='walking' or core.settings:get('roads_trial_scenario')=='village' or core.settings:get('roads_trial_scenario')=='village_departures' or core.settings:get('roads_trial_scenario')=='partial' or core.settings:get('roads_trial_scenario')=='track' or core.settings:get('roads_trial_scenario')=='footbridge' then
  core.after(0,function() safe(function()
   dofile(root..'/service.lua')(phase,function()
    core.log('action',phase==2 and 'GROWTH_TRIAL_PASS' or 'GROWTH_TRIAL_PHASE1_PASS')
