@@ -91,3 +91,49 @@ single write step.
    terrain, a road that runs through the pad's yard (the service rejects that earlier), a
    mud-brick road with a downhill cut next to it, and the hut's vertical placement offset
    (`pos.y` was set to the ground y; its floor level was not verified).
+
+# End-to-end trial with real growth (#198)
+
+Run with `python3 tools/growth_trial/run.py --luanti ... --scenario roadside --mg-name flat|v7` (see the growth
+trial README). The real growth service builds consecutive 96-node legs over the map generator's terrain, the real
+roadside service (init.lua wiring, copied into the trial) is queued from `on_segment_built`, spacing 40-60.
+Towns and players are absent. Both phases passed, 2026-12-22.
+
+## Results
+
+| world | legs | buildings | road nodes compared | restart replay |
+| --- | --- | --- | --- | --- |
+| flat (ground y 0) | 8 | 8 (6 huts, 2 farms) | 18000 unchanged | 8 offers, 8 `skipped: site`, 0 placed |
+| v7 hills, seed 198 | 8 | 8 (6 huts, 2 farms) | 18630 unchanged | 8 offers, 8 `skipped: site`, 0 placed |
+
+- Log line per building: `[roads] roadside placed hut at 268,0,-15 for growth:v1:roadside:a/+x:200:0#1:s2:r1` (flat).
+- The road columns (centerline +/-1, y -4..+5 around the road) beside each leg were identical after the roadside
+  step, for every leg, whether a building was placed or not.
+- Every following `extend` verified the seam and the road reached x 1016 (phase 1) and 1112 (after restart), where
+  `inspect` said `matches_intended` and the buildings were unchanged.
+- After restart every site read `placed` in mod storage; re-offering all legs placed nothing.
+
+## Skip reasons (real terrain)
+
+Extra v7 hill worlds (seeds 7 and 21, up to 12 cycles; the road itself stopped at a planner limit or the trial's
+survey area in each, so these only tally legs that were built):
+
+| outcome | count |
+| --- | --- |
+| placed | 11 (seed 7: 6 in 10 legs; seed 21: 5 in 5 legs) |
+| `skipped: road_overlap` (all 6 candidates) | 1 (seed 7, a leg that bent 28 nodes sideways) |
+| `skipped: not a plain road leg` (track or bridge leg) | 2 (seed 7) |
+| `skipped: non_plain_road` | 1 (seed 7, leg with a track/shape) |
+
+Combined with the 16 legs above, 27 of 31 plain-terrain legs got a building (87%). Only one site search failed on
+geometry (a bending leg); no `slope`, `water`, `protected` or `emerge timeout` skips occurred. With spacing 200-320 in
+the real settings far fewer legs would be offered a building (the spacing gate, not the terrain, is the limit).
+
+## Not covered / limits
+
+- Default v7 mountains at seed 198 put the road outside the trial's y band (-32..31), so mountain terrain was not
+  tried. Trees are off (`nodecorations`). Water level is -30, so no shore or lake cases.
+- The service is wired in the trial, not through `init.lua`'s instance; the two copies share the code but the wiring
+  is only checked by reading.
+- Replay after restart is a re-offer of each leg, not a real crash; the store conversion of `building` to `uncertain` is
+  covered by the pure store tests only.
