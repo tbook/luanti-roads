@@ -1,0 +1,10 @@
+# Keep development files out of `git archive` release zips (mirrors .cdbignore).
+/tests export-ignore
+/tools export-ignore
+/docs export-ignore
+/.github export-ignore
+/AGENTS.md export-ignore
+/CLAUDE.md export-ignore
+/.gitignore export-ignore
+/.cdbignore export-ignore
+/.gitattributes export-ignore
