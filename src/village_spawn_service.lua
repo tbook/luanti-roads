@@ -102,8 +102,8 @@ function service.new(ops)
         local origin = {x = tower.pos.x, y = tower.pos.y, z = tower.pos.z}
         local saved, why = store:update(job.key, "building", {centre = origin, tower_origin = origin})
         if not saved then return fail(job, "storage_failed", why and why.reason) end
-        local ok, result = pcall(tr.terraform, kept, job.pr, {schematic_table = st.schematic_table, protected = job.runs})
-        if not ok or not result then return fail(job, "terraform_failed", tostring(result)) end
+        local ok, result, reason = pcall(tr.terraform, kept, job.pr, {schematic_table = st.schematic_table, protected = job.runs})
+        if not ok or not result then return fail(job, "terraform_failed", tostring(ok and reason or result)) end
         local pok, perr = pcall(function() st.paths(kept); st.place_schematics(kept, job.pr) end)
         if not pok then return fail(job, "place_failed", tostring(perr)) end
         local done, dwhy = store:update(job.key, "pending")

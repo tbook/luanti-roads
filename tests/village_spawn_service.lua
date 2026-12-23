@@ -30,7 +30,7 @@ local function world(opts)
     local ops = {store = w.store, sites = sites, jobs = w.jobs,
         terrain = {volume = function(plan) call('volume'); return {minp = {x = plan[1].pos.x - 50, y = 0, z = plan[1].pos.z - 50},
                 maxp = {x = plan[1].pos.x + 50, y = 20, z = plan[1].pos.z + 50}} end,
-            terraform = function(plan, pr, o) call('terraform'); w.protected = o.protected; w.kept = #plan; return not opts.terraform_fails, {} end},
+            terraform = function(plan, pr, o) call('terraform'); w.protected = o.protected; w.kept = #plan; if opts.terraform_fails then return false, 'unloaded blocks' end; return true, {} end},
         settlements = {schematic_table = SCHEMATICS,
             create_site_plan = function(maxp, minp, pr)
                 call('plan'); w.planned[#w.planned + 1] = {maxp = maxp, minp = minp}
@@ -246,7 +246,7 @@ test('terraform failure after the building record is saved is a failed attempt',
     local w = world({terraform_fails = true})
     w.svc:request(road_end()); w.run(5)
     local e = entry(w)
-    assert(e.state == 'failed' and e.code == 'terraform_failed' and e.tower_origin)
+    assert(e.state == 'failed' and e.code == 'terraform_failed' and e.tower_origin and e.reason == 'unloaded blocks', tostring(e.reason))
     assert(w.jobs.active == nil and not table.concat(w.calls, ','):find('place'))
 end)
 
