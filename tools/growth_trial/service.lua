@@ -205,6 +205,10 @@ local function services(trap, counters, opts)
     local function new_planner(terrain, request, config) return planner.new(terrain, request, config) end
     local function compose(terrain, route, config) return plans.compose(terrain, route, config) end
     local function start_build(plan, finished, guard)
+        if trap.refuse_build then
+            trap.refuse_build = false
+            return nil, {code = 'build_failed', reason = 'trial: the build was refused'}
+        end
         counters.builds = counters.builds + 1
         if trap.block_village then
             trap.block_village = false
@@ -293,6 +297,7 @@ local function services(trap, counters, opts)
     end
     local service = check(growth.new({policy = growth_policy, providers = providers,
         on_segment_built = function(road_id, segment_id) if trap.on_segment_built then trap.on_segment_built(road_id, segment_id) end end, attachments = attachments,
+        on_road_ended = function(road_id, info) if trap.on_road_ended then trap.on_road_ended(road_id, info) end end,
         destination_unavailable = unavailable, towns = adapter, wrap_terrain = towns_adapter.wrap_terrain,
         store = gstore, jobs = slot_jobs, now = now, after = core.after, raster = raster, seam = seam, track = track,
         access = access, has_timer = timer, classify = surface.classify, load_area = core.load_area,
@@ -1763,6 +1768,9 @@ local function village_spawn_one(done, mod_storage)
         protected_runs = load('roadside_sites').protected_runs,
         emerge = function(minp, maxp, cb) core.emerge_area(minp, maxp, function(_, _, remaining) if remaining == 0 then cb() end end) end,
         villages_nearby = function(pos, radius, limit) return adapter:nearby(pos, radius, limit) end,
+        gate = load('village_spawn_spacing').new({store = sstore, villages = function(pos, radius, limit) return adapter:nearby(pos, radius, limit) end,
+            towns_present = function() return type(rawget(_G, 'towns_api')) == 'table' end,
+            towns = load('towns_adapter').new(function() return rawget(_G, 'towns_api') end, os.time)}),
         after = core.after, log = function(level, message) core.log(level, message) end})
     local ay = natural_ground(200, 0)
     local spec = {sid = ROADSIDE_SPEC.sid, exit = ROADSIDE_SPEC.exit, anchor = {x = 200, y = ay, z = 0},
@@ -1782,8 +1790,22 @@ local function village_spawn_one(done, mod_storage)
             assert(s.grow('extend ' .. id):find('started', 1, true))
             wait(function() return s.service.active == nil end, function()
                 local st = check(s.service:status(id))
-                assert(st.state == 'open', 'road stopped at cycle ' .. n .. ': ' .. core.serialize(st.stop or st))
+                if n <= 3 then assert(st.state == 'open', 'road stopped at cycle ' .. n .. ': ' .. core.serialize(st.stop or st)) end
                 if n < 3 then return step(n + 1) end
+                if n == 3 then
+                    -- Cycle 4 is refused by the builder before any write: the road really stops (#228) and the
+                    -- growth hook, wired as in init.lua, asks the spawn service by itself.
+                    trap.refuse_build = true
+                    trap.on_road_ended = function(road_id, info)
+                        local hv = ({{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}})[info.local_heading + 1]
+                        core.log('action', 'GROWTH_TRIAL_VSPAWN_HOOK ' .. core.serialize({road_id = road_id, info = info}))
+                        local ok, err = spawn:request({road_id = road_id, revision = info.revision, kind = info.kind,
+                            pos = info.endpoint, heading = {x = hv[1], z = hv[2]}})
+                        assert(ok, 'hook request refused: ' .. tostring(err and err.code))
+                    end
+                    return step(4)
+                end
+                assert(st.state == 'stopped', 'cycle 4 did not stop the road: ' .. core.serialize(st))
                 -- Snapshot every stored leg, then spawn at the real end.
                 local snaps, legs = {}, 0
                 local record_id = st.last_segment_id
@@ -1795,7 +1817,7 @@ local function village_spawn_one(done, mod_storage)
                 local hv = vectors[st.local_heading + 1]
                 local road_end = {road_id = id, revision = st.revision, kind = 'stopped', pos = st.endpoint, heading = {x = hv[1], z = hv[2]}}
                 core.log('action', 'GROWTH_TRIAL_VSPAWN_REQUEST ' .. core.serialize({road_end = road_end, legs = legs}))
-                assert(spawn:request(road_end))
+                assert(spawn:pending() == 1, 'the growth hook did not queue the spawn')
                 local key = sites.key(id, st.revision)
                 long_wait(function() return spawn:pending() == 0 and s.slot_jobs.active == nil and sstore:get(key) end, function()
                     local e = sstore:get(key)
@@ -1811,7 +1833,18 @@ local function village_spawn_one(done, mod_storage)
                         assert(e2.state == 'published' or e2.state == 'pending', 'no village: ' .. tostring(e2.code) .. ' ' .. tostring(e2.reason))
                         local again = spawn:request(road_end)
                         assert(again == nil, 'the same road end was accepted twice')
-                        done()
+                        if e2.state ~= 'published' then return done() end
+                        -- Spacing, live: a second road end 80 blocks from the new village is refused by the gate.
+                        local near = {road_id = 'trial:near', revision = 1, kind = 'stopped', heading = {x = 1, z = 0},
+                            pos = {x = e2.tower_origin.x + 80, y = e2.tower_origin.y, z = e2.tower_origin.z}}
+                        assert(spawn:request(near))
+                        local nkey = sites.key('trial:near', 1)
+                        long_wait(function() return spawn:pending() == 0 and sstore:get(nkey) and sstore:get(nkey).state ~= 'planning' end, function()
+                            local n2 = sstore:get(nkey)
+                            core.log('action', 'GROWTH_TRIAL_VSPAWN_REFUSAL ' .. core.serialize({state = n2.state, code = n2.code, reason = n2.reason}))
+                            assert(n2.state == 'failed' and n2.code == 'gate', 'the near road end was not refused by the gate')
+                            done()
+                        end, 120)
                     end
                     if e.state == 'pending' then
                         -- Publication is polled at +5, +30 and +120 s.

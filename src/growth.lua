@@ -847,9 +847,18 @@ function growth.new(ops)
             attempted = copy(err.attempted)}
     end
 
+    -- Village spawn (#228): a road that has just ended for good, live only. The hook can never
+    -- change the road outcome, so an error is logged and dropped.
+    local function road_ended(road_id, info)
+        if not info or not ops.on_road_ended then return end
+        local called, why = pcall(ops.on_road_ended, road_id, info)
+        if not called then log("warning", "road end hook failed: " .. tostring(why)) end
+    end
+
     -- Known zero writes: release this segment's intent, reservation and claims.
     local function release_zero(act, err, outcome, reopen)
         local sid = act.segment_id
+        local ended
         local persisted = store:settle(function(d)
             local road = d.roads[act.road_id]
             if not road or not road.pending or road.pending.segment_id ~= sid then return end
@@ -864,11 +873,13 @@ function growth.new(ops)
                 if last and last.outcome == outcome then table.remove(road.attempts) end
             else
                 road.state = "stopped"; road.stop = stop_fields(err)
+                ended = {revision = road.revision, endpoint = copy(road.endpoint), local_heading = road.local_heading, kind = "stopped"}
             end
             push_attempt(road, act, outcome or "blocked", err)
         end)
         if persisted == true then
             store:remove_record(sid)
+            road_ended(act.road_id, ended)
         elseif persisted == false then
             -- The stored registry may still reserve this segment (restart makes it
             -- uncertain), so its geometry record must stay readable.
@@ -1124,6 +1135,7 @@ function growth.new(ops)
                     .. " after construction: " .. tostring(type(why) == "table" and why.reason or why or "no verifier")), "all")
             end
         end
+        local ended
         local updated, update_err = store:update(function(d)
             local road = d.roads[act.road_id]
             if not road or road.state ~= "building" or not road.pending or road.pending.segment_id ~= sid
@@ -1144,6 +1156,7 @@ function growth.new(ops)
             if terminal then
                 road.state = "terminal"; road.activation = "consumed"
                 road.completion = copy(record.completion)
+                ended = {revision = road.revision, endpoint = copy(road.endpoint), local_heading = road.local_heading, kind = "terminal"}
             end
             if result == "connected" then
                 local dest = attempt.descriptor
@@ -1170,6 +1183,7 @@ function growth.new(ops)
         if waits[act.road_id] then waits[act.road_id] = nil; wait_count = wait_count - 1 end
         end_cycle(act)
         notify(act.road_id)
+        road_ended(act.road_id, ended)
         -- Roadside buildings (#197): a leg that was just built, never a failed or port result.
         -- The hook can never change the road outcome, so an error is logged and dropped.
         if ops.on_segment_built and result ~= "port" then

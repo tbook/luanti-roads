@@ -192,8 +192,10 @@ do
         return town_destinations.providers[kind]
     end})
     local roadside_hook=nil -- set below once the roadside service exists (#197)
+    local road_end_hook=nil -- set below once the village spawn service exists (#228)
     local growth_service,growth_error=growth.new({policy=growth_policy,
-        on_segment_built=function(road_id,segment_id) if roadside_hook then roadside_hook(road_id,segment_id) end end,store=growth_db,jobs=controller,now=now,after=ops.after,
+        on_segment_built=function(road_id,segment_id) if roadside_hook then roadside_hook(road_id,segment_id) end end,
+        on_road_ended=function(road_id,info) if road_end_hook then road_end_hook(road_id,info) end end,store=growth_db,jobs=controller,now=now,after=ops.after,
         providers=growth_providers,
         attachments={town=town_destinations.attachments.town,road=road_joins.attachments.road,village=village_arrivals.attachments.village},
         destination_unavailable=function(d)
@@ -338,8 +340,9 @@ do
         roadside_hook=roadside.enqueue
         core.log("action","[roads] roadside buildings are enabled ("..#catalog.." catalog entries, spacing "..min.."-"..max..")")
     end
-    -- Village spawn (#227): a road end may get a Living Villages village built near it, once. Nothing
-    -- calls this yet except /roads_village_spawn; the growth trigger is a separate ticket (#228).
+    -- Village spawn (#227, #228): a road that ends for good (stopped or ending at a dock) may get a
+    -- Living Villages village built near its end, once, if no village or town is within 150 blocks.
+    -- /roads_village_spawn asks for one by hand. roads_village_spawn=false turns all of it off.
     local spawn_store=nil
     local spawn_enabled=core.settings:get_bool("roads_village_spawn",true)==true
     local lv_api=rawget(_G,"living_villages")
@@ -375,9 +378,21 @@ do
                     core.emerge_area(minp,maxp,function(_,_,remaining) if remaining==0 then done() end end)
                 end,
                 villages_nearby=function(pos,radius,limit) return villages:nearby(pos,radius,limit) end,
+                gate=load("src/village_spawn_spacing.lua").new({store=spawn_store,
+                    villages=function(pos,radius,limit) return villages:nearby(pos,radius,limit) end,
+                    towns_present=function() return type(rawget(_G,"towns_api"))=="table" end,towns=towns}),
                 after=ops.after,log=function(level,message) core.log(level,message) end})
             spawn_service:resume()
             rawget(_G,"roads").village_spawn=spawn_service
+            local heading_vectors={{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}}
+            road_end_hook=function(road_id,info)
+                local hv=heading_vectors[(tonumber(info.local_heading) or 0)+1]
+                if not hv then return end
+                local ok,err=spawn_service:request({road_id=road_id,revision=info.revision,kind=info.kind,
+                    pos=info.endpoint,heading={x=hv[1],z=hv[2]}})
+                -- One attempt per road end: a refusal (queue_full included) is final.
+                if not ok then core.log("action","[roads] village spawn not queued for "..road_id.."@"..info.revision..": "..tostring(err and err.code)) end
+            end
             core.register_chatcommand("roads_village_spawn",{params="<growth-road-id> [terminal]",
                 description="Try once to spawn a village near the end of a growth road",privs={server=true},
                 func=function(name,param)
@@ -385,8 +400,7 @@ do
                     if not id then return false,"Usage: /roads_village_spawn <growth-road-id> [terminal]" end
                     local status=growth_service:status(id)
                     if not status then return false,"No growth road "..id end
-                    local vectors={{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}}
-                    local hv=vectors[(tonumber(status.local_heading) or 0)+1]
+                    local hv=heading_vectors[(tonumber(status.local_heading) or 0)+1]
                     local ok,err=spawn_service:request({road_id=id,revision=status.revision,kind=kind=="terminal" and "terminal" or "stopped",
                         pos=status.endpoint,heading={x=hv[1],z=hv[2]}})
                     if not ok then return false,"Village spawn refused: "..tostring(err and err.reason) end

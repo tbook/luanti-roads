@@ -147,6 +147,7 @@ end)
 
 test('a reachable destination attaches through a fake final attachment and stops connected', function()
     local h = harness()
+    local ended = {}; h.on_road_ended = function(r, i) ended[#ended + 1] = r end
     local road_id = adopt(h)
     install_town(h, {town('town-b', 'b/west', 192, 0)})
     local o = install_attachment(h)
@@ -154,6 +155,7 @@ test('a reachable destination attaches through a fake final attachment and stops
     local road = h.road(road_id)
     assert(road.state == 'connected' and road.endpoint.x == 192 and road.connected.approach_id == 'b/west' and road.pending == nil)
     assert(h.builds == 1 and road.attempts[1].result == 'connected')
+    assert(#ended == 0, 'a connected road is not a road end')
     local claim = assert(h.growth_store:claim('exit:town-b/b/west'))
     assert(claim.state == 'held' and claim.road_id == road_id, 'the full exit stays claimed')
     local id, err = h.growth:extend(road_id, 'admin')

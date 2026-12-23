@@ -1193,4 +1193,70 @@ test('growth failures never break the outward road and dependencies are required
     assert(not service and err.code == 'invalid_config')
 end)
 
+------------------------------------------------------------------ road end hook (#228)
+test('a live stop and a terminal publication each report the road end once; nothing else does', function()
+    local function scripted(code, hold)
+        return function(h)
+            return function(plan, done)
+                local b = {cancel = function() end}
+                h.after(0, function() done({code = code, reason = 'scripted '..code, hold = hold}, {writes = 0}) end)
+                return b
+            end
+        end
+    end
+    local function ends(h) local list = {}; h.on_road_ended = function(r, info) list[#list + 1] = {r, info} end; return list end
+    -- Stopped: the zero-write stop that does not reopen.
+    local h = harness()
+    local road_id = h.adopted()
+    local list = ends(h)
+    h.build_script = scripted('seam_changed')(h)
+    assert(h.growth:extend(road_id, 'admin'))
+    h.run_until(function() return h.growth.active == nil end)
+    assert(h.road(road_id).state == 'stopped' and #list == 1, 'one report')
+    local info = list[1][2]
+    local road = h.road(road_id)
+    assert(list[1][1] == road_id and info.kind == 'stopped' and info.revision == road.revision
+        and info.local_heading == road.local_heading and info.endpoint.x == road.endpoint.x
+        and info.endpoint.z == road.endpoint.z and info.endpoint.y == road.endpoint.y)
+    -- A restart does not report it again.
+    h.restart(); ends(h)
+    assert(#ends(h) == 0)
+    -- A hook error never breaks the road.
+    h = harness(); road_id = h.adopted()
+    h.on_road_ended = function() error('boom') end
+    h.build_script = scripted('seam_changed')(h)
+    assert(h.growth:extend(road_id, 'admin'))
+    h.run_until(function() return h.growth.active == nil end)
+    assert(h.road(road_id).state == 'stopped' and h.growth.active == nil)
+    -- Waiting for Towns reopens the road: no report. Uncertain, retire: none either.
+    h = harness(); road_id = h.adopted(); list = ends(h)
+    h.build_script = scripted('towns_busy', {'site-1'})(h)
+    assert(h.growth:extend(road_id, 'admin'))
+    h.run_until(function() return h.growth.active == nil end)
+    assert(h.road(road_id).state == 'open' and #list == 0, 'reopened road is not ended')
+    h = harness(); road_id = h.adopted(); list = ends(h)
+    h.build_script = scripted('partial_build')(h)
+    assert(h.growth:extend(road_id, 'admin'))
+    h.run_until(function() return h.growth.active == nil end)
+    assert(h.road(road_id).state == 'uncertain' and #list == 0)
+    h = harness(); road_id = h.adopted(); list = ends(h)
+    assert(h.growth:retire(road_id, 'admin'))
+    assert(#list == 0)
+    -- Restart converting an interrupted planning stage into stopped is not live.
+    h = harness(); road_id = h.adopted(); list = ends(h)
+    assert(h.growth:extend(road_id, 'alice'))
+    h.run_until(function() return h.growth.active.stage == 'surveying' end)
+    h.restart()
+    assert(h.road(road_id).state == 'stopped' and #list == 0, 'restart conversion is not reported')
+    -- Terminal: reported with the dock tip and heading.
+    h = harness(); road_id = h.adopted(); list = ends(h)
+    terminal_cycle(h)
+    assert(h.run_cycle(road_id))
+    road = h.road(road_id)
+    assert(road.state == 'terminal' and #list == 1)
+    info = list[1][2]
+    assert(info.kind == 'terminal' and info.revision == road.revision and info.local_heading == road.local_heading
+        and info.endpoint.x == road.endpoint.x and info.endpoint.z == road.endpoint.z)
+end)
+
 print('ok - '..count..' growth lifecycle tests')

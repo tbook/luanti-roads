@@ -231,3 +231,10 @@ python3 tools/growth_trial/run.py --luanti /path/to/luanti --scenario village_sp
 Grows a real road over natural terrain for three cycles, then asks the real village spawn
 service for a village at the growth-store end. Reports `GROWTH_TRIAL_VSPAWN_RESULT` with the
 record state, the Living Villages id, and how many road nodes changed (must be 0).
+
+Since #228 the fourth cycle is refused by the builder before any write, so the road really
+stops; the growth `on_road_ended` hook (wired as in `init.lua`) queues the spawn by itself and
+the real 150 block spacing gate runs inside the job (`GROWTH_TRIAL_VSPAWN_HOOK`). After the
+village is published, a second road end 80 blocks from it must be refused by the gate
+(`GROWTH_TRIAL_VSPAWN_REFUSAL`, code `gate`). Towns is not loaded in this world, so its
+spacing checks are skipped; those are covered by the pure Lua tests.

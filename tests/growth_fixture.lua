@@ -218,7 +218,8 @@ local function harness(options)
             now = function() return 1000 + h.time end})
         local outward_service
         h.growth = assert(growth.new({policy = growth_policy,
-            on_segment_built = function(r, sid) if h.on_segment_built then return h.on_segment_built(r, sid) end end, providers = h.providers, attachments = h.attachments,
+            on_segment_built = function(r, sid) if h.on_segment_built then return h.on_segment_built(r, sid) end end,
+            on_road_ended = function(r, info) if h.on_road_ended then return h.on_road_ended(r, info) end end, providers = h.providers, attachments = h.attachments,
             destination_unavailable = function(d) if h.unavailable then return h.unavailable(d) end end, store = h.growth_store, jobs = h.jobs, now = function() return h.time end,
             after = h.after, raster = raster, seam = seam, access = h.access, has_timer = has_timer,
             classify = surface.classify, load_area = function(a, b) if h.load_area then return h.load_area(a, b) end end,

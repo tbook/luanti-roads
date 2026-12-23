@@ -292,6 +292,14 @@ function adapter.new(get_api, now)
         return list
     end
 
+    -- Raw exclusion items overlapping rect {x1,z1,x2,z2} (village spawn spacing, #228).
+    function self:exclusions(rect)
+        local a, e = api(); if not a then return nil, e end
+        local good, aerr = self:available(); if not good then return nil, aerr end
+        local list, le = exclusion_items(a, rect); if not list then return nil, le end
+        return copy(list)
+    end
+
     -- Exclusion rectangles Roads must treat as structures inside a survey rect:
     -- every Towns exclusion of any kind or state plus the footprints of the
     -- other published exits. The selected exit's own steps are protected by
