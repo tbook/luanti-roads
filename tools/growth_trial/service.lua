@@ -1739,6 +1739,92 @@ local function roadside_two(done, mod_storage)
     end)
 end
 
+
+------------------------------------------------------------ village spawn scenario
+-- #227 in its own disposable world (roads_trial_scenario = village_spawn): a road is really grown
+-- over natural terrain, then the real village spawn service (same wiring as init.lua) is asked for a
+-- village at the road's growth-store end. Reports whether any road node changed and whether the Living
+-- Villages record was published and matched.
+local function village_spawn_one(done, mod_storage)
+    local trap = {mod_storage = mod_storage}
+    local s = services(trap, {surveys = 0, builds = 0}, {natural_ground = natural_ground})
+    s.show({})
+    local sites, sstore_mod, sservice = load('village_spawn_sites'), load('village_spawn_store'), load('village_spawn_service')
+    local adapter = load('village_adapter').new(function() return rawget(_G, 'living_villages') end)
+    local sstore = sstore_mod.new({storage = {get = function(k) local v = mod_storage:get_string(k); if v == '' then return nil end return v end,
+        set = function(k, v) mod_storage:set_string(k, v) end}, serialize = core.serialize,
+        deserialize = function(t) return core.deserialize(t, true) end, now = os.time,
+        log = function(l, m) core.log(l, m) end})
+    assert(not sstore:unreadable())
+    local spawn = sservice.new({store = sstore, sites = sites, jobs = s.slot_jobs, terrain = living_villages.terrain, settlements = settlements,
+        pseudo_random = function(seed) return PseudoRandom(seed) end,
+        towns_writer = function() local api = rawget(_G, 'towns_api'); if type(api) == 'table' and api.writer then return api.writer() end end,
+        road_columns = function(rect, limit) return s.service:road_columns(rect, limit) end,
+        protected_runs = load('roadside_sites').protected_runs,
+        emerge = function(minp, maxp, cb) core.emerge_area(minp, maxp, function(_, _, remaining) if remaining == 0 then cb() end end) end,
+        villages_nearby = function(pos, radius, limit) return adapter:nearby(pos, radius, limit) end,
+        after = core.after, log = function(level, message) core.log(level, message) end})
+    local ay = natural_ground(200, 0)
+    local spec = {sid = ROADSIDE_SPEC.sid, exit = ROADSIDE_SPEC.exit, anchor = {x = 200, y = ay, z = 0},
+        direction = ROADSIDE_SPEC.direction, target = ROADSIDE_SPEC.target}
+    build_road(s, spec, function(id)
+        local function long_wait(predicate, then_do, limit)
+            local started = core.get_us_time() / 1e6
+            local poll
+            poll = guarded(function()
+                if predicate() then return then_do() end
+                if core.get_us_time() / 1e6 - started > limit then error('trial timed out') end
+                core.after(1, poll)
+            end)
+            poll()
+        end
+        local function step(n)
+            assert(s.grow('extend ' .. id):find('started', 1, true))
+            wait(function() return s.service.active == nil end, function()
+                local st = check(s.service:status(id))
+                assert(st.state == 'open', 'road stopped at cycle ' .. n .. ': ' .. core.serialize(st.stop or st))
+                if n < 3 then return step(n + 1) end
+                -- Snapshot every stored leg, then spawn at the real end.
+                local snaps, legs = {}, 0
+                local record_id = st.last_segment_id
+                for _, sid in ipairs(s.gstore:road(id).segments) do
+                    local record = s.gstore:load_record(sid)
+                    if record and record.centerline then snaps[#snaps + 1] = leg_snapshot(record); legs = legs + 1 end
+                end
+                local vectors = {{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}}
+                local hv = vectors[st.local_heading + 1]
+                local road_end = {road_id = id, revision = st.revision, kind = 'stopped', pos = st.endpoint, heading = {x = hv[1], z = hv[2]}}
+                core.log('action', 'GROWTH_TRIAL_VSPAWN_REQUEST ' .. core.serialize({road_end = road_end, legs = legs}))
+                assert(spawn:request(road_end))
+                local key = sites.key(id, st.revision)
+                long_wait(function() return spawn:pending() == 0 and s.slot_jobs.active == nil and sstore:get(key) end, function()
+                    local e = sstore:get(key)
+                    local function finish()
+                        local e2 = sstore:get(key)
+                        local changed, total = 0, 0
+                        for _, snap in ipairs(snaps) do local c, t = snapshot_changes(snap); changed, total = changed + c, total + t end
+                        core.log('action', 'GROWTH_TRIAL_VSPAWN_RESULT ' .. core.serialize({state = e2.state, code = e2.code, reason = e2.reason,
+                            village_id = e2.village_id, tower_origin = e2.tower_origin, centre = e2.centre, road_nodes_changed = changed,
+                            road_nodes_compared = total, road_end = st.endpoint, axis = e2.axis,
+                            axis_override = e2.tower_origin and sstore:axis_override({tower_origin = e2.tower_origin}) or false}))
+                        assert(changed == 0, 'the village build changed ' .. changed .. ' road nodes')
+                        assert(e2.state == 'published' or e2.state == 'pending', 'no village: ' .. tostring(e2.code) .. ' ' .. tostring(e2.reason))
+                        local again = spawn:request(road_end)
+                        assert(again == nil, 'the same road end was accepted twice')
+                        done()
+                    end
+                    if e.state == 'pending' then
+                        -- Publication is polled at +5, +30 and +120 s.
+                        return long_wait(function() local x = sstore:get(key); return x.state == 'published' end, finish, 150)
+                    end
+                    finish()
+                end, 240)
+            end)
+        end
+        step(1)
+    end)
+end
+
 return function(phase, done, mod_storage)
     local scenario = core.settings:get('roads_trial_scenario')
     local junction = scenario == 'junction'
@@ -1749,16 +1835,20 @@ return function(phase, done, mod_storage)
     local partial = scenario == 'partial'
     local ridge = scenario == 'track' or scenario == 'footbridge'
     local roadside = scenario == 'roadside'
+    local vspawn = scenario == 'village_spawn'
     -- The partial scenario's 96 node survey reaches past the junction area's east edge.
     if partial or ridge then J.a = {x = 96, y = -32, z = -110}; J.b = {x = 520, y = 31, z = 110} end
     if junction or village or partial or ridge then a, b = J.a, J.b end
     if departures then a, b = DEP.a, DEP.b end
+    if vspawn then a, b = {x = 160, y = -32, z = -110}, {x = 248 + 5 * 96 + 40, y = 31, z = 110} end
     if roadside then a, b = {x = 160, y = -32, z = -110}, {x = 248 + (ROADSIDE_CYCLES + 2) * 96 + 40, y = 31, z = 110} end
     if scheduler then b = {x = 800, y = 31, z = 70}; sched_towns() end
     core.emerge_area(a, b, function(_, _, left)
         if left ~= 0 then return end
         core.after(0, guarded(function()
-            if roadside then
+            if vspawn then
+                village_spawn_one(done, mod_storage)
+            elseif roadside then
                 if phase == 1 then roadside_one(done, mod_storage) else roadside_two(done, mod_storage) end
             elseif ridge then
                 track_one(done, mod_storage, scenario == 'footbridge')

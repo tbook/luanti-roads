@@ -338,6 +338,63 @@ do
         roadside_hook=roadside.enqueue
         core.log("action","[roads] roadside buildings are enabled ("..#catalog.." catalog entries, spacing "..min.."-"..max..")")
     end
+    -- Village spawn (#227): a road end may get a Living Villages village built near it, once. Nothing
+    -- calls this yet except /roads_village_spawn; the growth trigger is a separate ticket (#228).
+    local spawn_store=nil
+    local spawn_enabled=core.settings:get_bool("roads_village_spawn",true)==true
+    local lv_api=rawget(_G,"living_villages")
+    local mcl_settlements=rawget(_G,"settlements")
+    if spawn_enabled and (not roadside_enabled or type(mcl_settlements)~="table" or type(mcl_settlements.create_site_plan)~="function"
+        or type(mcl_settlements.place_schematics)~="function" or type(mcl_settlements.paths)~="function"
+        or type(mcl_settlements.schematic_table)~="table") then
+        spawn_enabled=false
+        core.log("warning","[roads] village spawn is disabled: the settlements or living_villages API is missing")
+    end
+    if spawn_enabled then
+        local spawn_sites=load("src/village_spawn_sites.lua")
+        local spawn_service_module=load("src/village_spawn_service.lua")
+        spawn_store=load("src/village_spawn_store.lua").new({
+            storage={get=function(key) local v=mod_storage:get_string(key); if v=="" then return nil end return v end,
+                set=function(key,value) mod_storage:set_string(key,value) end},
+            serialize=core.serialize,deserialize=function(text) return core.deserialize(text,true) end,now=os.time,
+            log=function(level,message) core.log(level,message) end})
+        if spawn_store:unreadable() then
+            spawn_store=nil
+        else
+            local spawn_service=spawn_service_module.new({store=spawn_store,sites=spawn_sites,jobs=controller,terrain=lv_api.terrain,
+                settlements=mcl_settlements,
+                pseudo_random=function(seed) return PseudoRandom(seed) end,
+                towns_writer=function()
+                    local api=rawget(_G,"towns_api")
+                    if type(api)~="table" or type(api.writer)~="function" then return nil end
+                    return api.writer()
+                end,
+                road_columns=function(rect,limit) return growth_service:road_columns(rect,limit) end,
+                protected_runs=load("src/roadside_sites.lua").protected_runs,
+                emerge=function(minp,maxp,done)
+                    core.emerge_area(minp,maxp,function(_,_,remaining) if remaining==0 then done() end end)
+                end,
+                villages_nearby=function(pos,radius,limit) return villages:nearby(pos,radius,limit) end,
+                after=ops.after,log=function(level,message) core.log(level,message) end})
+            spawn_service:resume()
+            rawget(_G,"roads").village_spawn=spawn_service
+            core.register_chatcommand("roads_village_spawn",{params="<growth-road-id> [terminal]",
+                description="Try once to spawn a village near the end of a growth road",privs={server=true},
+                func=function(name,param)
+                    local id,kind=param:match("^%s*(%S+)%s*(%S*)%s*$")
+                    if not id then return false,"Usage: /roads_village_spawn <growth-road-id> [terminal]" end
+                    local status=growth_service:status(id)
+                    if not status then return false,"No growth road "..id end
+                    local vectors={{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}}
+                    local hv=vectors[(tonumber(status.local_heading) or 0)+1]
+                    local ok,err=spawn_service:request({road_id=id,revision=status.revision,kind=kind=="terminal" and "terminal" or "stopped",
+                        pos=status.endpoint,heading={x=hv[1],z=hv[2]}})
+                    if not ok then return false,"Village spawn refused: "..tostring(err and err.reason) end
+                    return true,"Village spawn queued for "..id.."@"..status.revision.."."
+                end})
+            core.log("action","[roads] village spawn is enabled (roads_village_spawn)")
+        end
+    end
     -- Village departures (#113): a second outward service whose "settlement" is a published village.
     -- It shares the store, job slot and growth hooks, so each departure is an ordinary outward road
     -- that growth adopts once verified. Living Villages stays optional: without it nothing happens.
@@ -367,6 +424,7 @@ do
             return surface.player_feet(player)
         end,
         villages=villages,service=departure_service,slots=village_slots,departures=village_departures,
+        axis_override=spawn_store and function(record) return spawn_store:axis_override(record) end or nil,
         slot_busy=function() return controller.active~=nil end,
         log=function(level,message) core.log(level,message) end})
     if not departure_auto then error("[roads] cannot initialize village departures: "..tostring(departure_auto_error.reason)) end

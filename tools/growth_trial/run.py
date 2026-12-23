@@ -20,7 +20,7 @@ parser.add_argument('--interrupt', default='planning', choices=['planning', 'bui
     help='where the fourth cycle is cut off before the restart: during planning (zero writes, '
          'expect stopped) or right after construction (expect uncertain)')
 parser.add_argument('--port', type=int, default=30126, help='server port for the disposable world')
-parser.add_argument('--scenario', default='all', choices=['growth', 'junction', 'scheduler', 'walking', 'village', 'village_departures', 'partial', 'track', 'footbridge', 'roadside', 'all'],
+parser.add_argument('--scenario', default='all', choices=['growth', 'junction', 'scheduler', 'walking', 'village', 'village_departures', 'partial', 'track', 'footbridge', 'roadside', 'village_spawn', 'all'],
     help='growth: bends, Towns attachment and interruption; junction: roads joining roads (T and end to end, '
          'interruption in a second disposable world); scheduler: automatic growth by scripted player proximity '
          '(own disposable world, not part of all); village_departures: #113 automatic village '
@@ -58,7 +58,7 @@ def make_world(scenario=None):
     (world / 'world.mt').write_text('gameid = mineclone2\nbackend = sqlite3\nplayer_backend = sqlite3\n'
         'auth_backend = sqlite3\nmod_storage_backend = sqlite3\nload_mod_roads = true\nload_mod_roads_trial = true\n'
         'load_mod_living_villages = true\nload_mod_mcl_decor = true\n')
-    if scenario == 'roadside':
+    if scenario in ('roadside', 'village_spawn'):
         # Natural terrain (the trial's survey band is y -32..31): flat ground at 0, or default v7 with the sea pushed down.
         extra = 'mgflat_ground_level = 0\n' if args.mg_name == 'flat' else 'mgv7_spflags = nomountains,noridges,nofloatlands\n'
         (world / 'map_meta.txt').write_text(f'mg_name = {args.mg_name}\nseed = {args.seed}\nwater_level = -30\nchunksize = 5\n{extra}[end_of_params]\n')
@@ -84,7 +84,7 @@ def launch(world, phase, pass_marker, scenario):
     log.write_text(result.stdout)
     print(f'--- phase {phase} ---', flush=True)
     for line in result.stdout.splitlines():
-        if 'GROWTH_TRIAL_' in line or 'ERROR[' in line or '[roads] roadside' in line:
+        if 'GROWTH_TRIAL_' in line or 'ERROR[' in line or '[roads] roadside' in line or '[roads] village spawn' in line:
             print(line)
     if result.returncode or pass_marker not in result.stdout or 'GROWTH_TRIAL_FAIL' in result.stdout:
         raise SystemExit(f'Phase {phase} failed; full output: {log}')
@@ -96,6 +96,6 @@ for scenario in scenarios:
     print(f'Disposable world ({scenario}): {world}', flush=True)
     if args.phase != 2:
         launch(world, 1, 'GROWTH_TRIAL_PHASE1_PASS', scenario)
-    if args.phase != 1 and scenario not in ("walking", "village", "village_departures", "partial", "track", "footbridge"):
+    if args.phase != 1 and scenario not in ("walking", "village", "village_departures", "partial", "track", "footbridge", "village_spawn"):
         launch(world, 2, 'GROWTH_TRIAL_PASS', scenario)
         print(f'Trial passed: both phases ({scenario}).')

@@ -221,3 +221,13 @@ byte for byte what they were when the leg was built, and the next `extend` must 
 restarts: all sites must still be stored as `placed` with their buildings unchanged, offering every leg again must place
 nothing (`skipped: site`), and growth must still continue and `inspect` as `matches_intended`.
 v7 uses `nomountains,noridges,nofloatlands` because the harness surveys only y -32..31.
+
+## Village spawn scenario (#227)
+
+```sh
+python3 tools/growth_trial/run.py --luanti /path/to/luanti --scenario village_spawn --phase 1 [--mg-name flat|v7] --port 30128
+```
+
+Grows a real road over natural terrain for three cycles, then asks the real village spawn
+service for a village at the growth-store end. Reports `GROWTH_TRIAL_VSPAWN_RESULT` with the
+record state, the Living Villages id, and how many road nodes changed (must be 0).
