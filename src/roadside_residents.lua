@@ -12,7 +12,7 @@
 local M = {}
 
 M.ENTITY = "mobs_mc:villager"
-M.GUEST = "roads:guest"
+M.GUEST = "country_roads:guest"
 
 local function key(p) return p.x .. "," .. p.y .. "," .. p.z end
 

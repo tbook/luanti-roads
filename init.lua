@@ -272,7 +272,7 @@ do
     outward_service=service
     service:recover()
     growth_service:recover()
-    rawset(_G,"roads",{outward=service,growth=growth_service,roadside_enabled=roadside_enabled})
+    rawset(_G,"country_roads",{outward=service,growth=growth_service,roadside_enabled=roadside_enabled})
     -- Roadside buildings (#170, #197): new plain road legs may get a building beside them.
     if roadside_enabled and core.settings:get_bool("roads_roadside_buildings",true)==true then
         local roadside_sites=load("src/roadside_sites.lua")
@@ -383,7 +383,7 @@ do
                     towns_present=function() return type(rawget(_G,"towns_api"))=="table" end,towns=towns}),
                 after=ops.after,log=function(level,message) core.log(level,message) end})
             spawn_service:resume()
-            rawget(_G,"roads").village_spawn=spawn_service
+            rawget(_G,"country_roads").village_spawn=spawn_service
             local heading_vectors={{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}}
             road_end_hook=function(road_id,info)
                 local hv=heading_vectors[(tonumber(info.local_heading) or 0)+1]

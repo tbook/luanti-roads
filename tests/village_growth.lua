@@ -13,7 +13,7 @@ local record={id='v1:120,0,0',revision=1,bell={x=124,y=8,z=4},
 local api={version=1,get=function(id) if id==record.id then return record end end,
     nearby=function() return {records={record},truncated=false} end}
 local villages=destinations.new({villages=adapter.new(function() return {villages=api} end),
-    access=h.access,surface=fx.surface,ground=ground,owner='roads:growth'})
+    access=h.access,surface=fx.surface,ground=ground,owner='country_roads:growth'})
 h.providers.road=nil
 h.providers.village=villages.providers.village
 h.attachments.village=villages.attachments.village
@@ -40,7 +40,7 @@ record={id='v1:300,0,0',revision=1,bell={x=304,y=8,z=4},
     buildings={{name='belltower',bounds={minp={x=300,y=-20,z=0},maxp={x=308,y=30,z=8}}},
         {name='house',bounds={minp={x=108,y=-20,z=-4},maxp={x=116,y=30,z=4}}}}}
 local waypoint=destinations.new({villages=adapter.new(function() return {villages=api} end),
-    access=g.access,surface=fx.surface,ground=ground,owner='roads:growth'})
+    access=g.access,surface=fx.surface,ground=ground,owner='country_roads:growth'})
 g.providers.road=nil
 g.providers.village=waypoint.providers.village
 g.attachments.village=waypoint.attachments.village
@@ -59,7 +59,7 @@ record={id='v1:120,0,0',revision=1,bell={x=124,y=8,z=4},
     extent={minp={x=105,y=-20,z=-10},maxp={x=140,y=30,z=20}},
     buildings={{name='belltower',bounds={minp={x=120,y=-20,z=0},maxp={x=128,y=30,z=8}}}}}
 local blocked_dest=destinations.new({villages=adapter.new(function() return {villages=api} end),
-    access=b.access,surface=fx.surface,ground=ground,owner='roads:growth'})
+    access=b.access,surface=fx.surface,ground=ground,owner='country_roads:growth'})
 b.providers.road=nil
 b.providers.village=blocked_dest.providers.village
 b.attachments.village=blocked_dest.attachments.village

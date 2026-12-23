@@ -1,4 +1,4 @@
-local root=core.get_modpath('roads')
+local root=core.get_modpath('country_roads')
 local function load(n) return dofile(root..'/src/'..n..'.lua') end
 local surface,connectors=load('surface'),load('connectors')
 local raster,edges,planner,plans,builder=load('raster'),load('edges'),load('planner'),load('plans'),load('build')

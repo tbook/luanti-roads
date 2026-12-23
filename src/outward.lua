@@ -12,7 +12,7 @@ local MAX_EXPANSIONS = 150000
 local MAX_CANDIDATES = 4
 local MAX_PREVIEW_OPERATIONS = 64
 local WRITER_WAIT = 180
-local OWNER = "roads:outward" -- a colon cannot appear in a player name
+local OWNER = "country_roads:outward" -- a colon cannot appear in a player name
 
 local function copy(value)
     if type(value) ~= "table" then return value end

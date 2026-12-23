@@ -1,12 +1,12 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Engine glue for the decorative working masons (#126). src/mason.lua decides which
--- roads get a mason; this module spawns, moves and removes the roads:mason entity and
+-- roads get a mason; this module spawns, moves and removes the country_roads:mason entity and
 -- plays its idle work effect. Masons are never saved (static_save = false), never
 -- interactive, and are rebuilt from growth road state each session. The growth store
 -- is read only. Nothing here changes growth planning, building or records.
 local entity = {}
 
-local ENTITY = "roads:mason"
+local ENTITY = "country_roads:mason"
 local PASS_INTERVAL = 2           -- seconds between plan passes
 local LOG_INTERVAL = 60           -- seconds between logged pass errors
 local TAP_IDLE, TAP_BUSY = 4, 0.8 -- seconds between work effects (idle, planning/building)

@@ -21,7 +21,7 @@ assert(h.writes == writes and #h.growth_store:road_ids() == 1 and h.growth_store
 
 -- Real stores and services recreated over durable state backfill without replay.
 h = fixture.harness(); now = 0
-status = h.seeded_road({requester = 'roads:auto'}); writes = h.writes
+status = h.seeded_road({requester = 'country_roads:auto'}); writes = h.writes
 h.restart()
 reg = make(true); reg:step()
 assert(reg:status(status.op_id, h.outward:operation(status.op_id)).state == 'registered')
@@ -52,7 +52,7 @@ do
     assert(h.outward:status(), 'automatic worker did not start outward construction')
     h.run_until(function() return h.outward:status() == nil end)
     local built = assert(h.outward:status(fixture.SID))
-    assert(built.state == 'built' and built.requester == 'roads:auto')
+    assert(built.state == 'built' and built.requester == 'country_roads:auto')
     writes = h.writes; reg = make(true); reg:step()
     assert(reg:status(built.op_id, built).state == 'registered' and h.writes == writes)
 end
@@ -60,7 +60,7 @@ end
 -- An interrupted build leaves a reservation, never an adoptable road.
 h = fixture.harness(); now = 0
 h.build_script = function() return {cancel = function() end} end
-assert(h.outward:start({settlement_id = fixture.SID, exit_id = fixture.EAST, requester = 'roads:auto',
+assert(h.outward:start({settlement_id = fixture.SID, exit_id = fixture.EAST, requester = 'country_roads:auto',
     policy = {version = 1, seed = 1}, candidates = {{x = 48, z = 0}}}))
 h.run_until(function() return h.builds == 1 end)
 local interrupted_id = h.outward:status().op_id
@@ -75,7 +75,7 @@ h.build_script = function(plan, done)
     h.after(0, function() done({code = 'partial_build', reason = 'scripted'}, {writes = 3}) end)
     return {cancel = function() end}
 end
-status = assert(h.build_outward({requester = 'roads:auto'}))
+status = assert(h.build_outward({requester = 'country_roads:auto'}))
 reg = make(true); reg:step()
 assert(status.state == 'partial' and reg:status(status.op_id, status).state == 'blocked')
 assert(#h.growth_store:road_ids() == 0)

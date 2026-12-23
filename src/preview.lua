@@ -175,7 +175,7 @@ function preview.new(engine,now)
                 -- Particle sizes use engine units: 10 units span one node.
                 -- A large glowing marker is visible against varied terrain.
                 expirationtime=EXPIRY,size=8,glow=14,collisiondetection=false,
-                texture="roads_preview.png"..group.color,playername=owner,
+                texture="country_roads_preview.png"..group.color,playername=owner,
             })
             if not ok then return nil,{code="preview_failed",reason="could not create route preview: "..tostring(why)} end
         end end

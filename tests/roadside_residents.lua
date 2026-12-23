@@ -71,7 +71,7 @@ test('a spawn error propagates to the caller', function()
 end)
 
 -- #214: staffed beds. nil keeps every free bed staffed; a list staffs only those beds
--- and reserves the rest with roads:guest.
+-- and reserves the rest with country_roads:guest.
 local THREE = {{x = 1, y = 1, z = 1}, {x = 2, y = 1, z = 1}, {x = 3, y = 1, z = 1}}
 
 test('staffed nil keeps today behaviour: every free bed gets a villager, no guests', function()
@@ -83,7 +83,7 @@ end)
 test('staffed empty list spawns nothing and reserves every bed', function()
     local e = engine()
     assert(residents.spawn(THREE, e, {}) == 0 and #e.spawned == 0)
-    for _, b in ipairs(THREE) do assert(e.get_meta(b):get_string('villager') == 'roads:guest') end
+    for _, b in ipairs(THREE) do assert(e.get_meta(b):get_string('villager') == 'country_roads:guest') end
 end)
 
 test('a staffed list spawns only on the listed beds and reserves the spare ones', function()
@@ -91,14 +91,14 @@ test('a staffed list spawns only on the listed beds and reserves the spare ones'
     assert(residents.spawn(THREE, e, {{x = 1, y = 1, z = 1}, {x = 3, y = 1, z = 1}}) == 2)
     assert(#e.spawned == 2 and e.spawned[1].pos.x == 1 and e.spawned[2].pos.x == 3)
     assert(e.get_meta(THREE[1]):get_string('villager') == 'v1')
-    assert(e.get_meta(THREE[2]):get_string('villager') == 'roads:guest')
+    assert(e.get_meta(THREE[2]):get_string('villager') == 'country_roads:guest')
     assert(e.get_meta(THREE[3]):get_string('villager') == 'v2')
 end)
 
 test('a staffed position that is not a placed bed is ignored', function()
     local e = engine()
     assert(residents.spawn(THREE, e, {{x = 9, y = 9, z = 9}}) == 0)
-    for _, b in ipairs(THREE) do assert(e.get_meta(b):get_string('villager') == 'roads:guest') end
+    for _, b in ipairs(THREE) do assert(e.get_meta(b):get_string('villager') == 'country_roads:guest') end
 end)
 
 test('a bed that already has a villager is left alone', function()
@@ -112,7 +112,7 @@ test('reservation happens even without mobs_mc, and nothing spawns', function()
     local e = engine({absent = true})
     assert(residents.spawn(THREE, e, {{x = 1, y = 1, z = 1}}) == 0 and #e.spawned == 0)
     assert(e.get_meta(THREE[1]):get_string('villager') == '')
-    assert(e.get_meta(THREE[2]):get_string('villager') == 'roads:guest')
+    assert(e.get_meta(THREE[2]):get_string('villager') == 'country_roads:guest')
 end)
 
 print('ok - ' .. count .. ' roadside residents tests')

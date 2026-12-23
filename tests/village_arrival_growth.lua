@@ -15,7 +15,7 @@ local function world()
     local rec=record()
     local api={version=1,get=function(id) if id==rec.id then return rec end end,
         nearby=function() return {records={rec},truncated=false} end}
-    local v=destinations.new({villages=adapter.new(function() return {villages=api} end),access=h.access,surface=fx.surface,ground=dofile('src/natural_ground.lua'),owner='roads:growth',
+    local v=destinations.new({villages=adapter.new(function() return {villages=api} end),access=h.access,surface=fx.surface,ground=dofile('src/natural_ground.lua'),owner='country_roads:growth',
         -- As in init.lua (#113): arrivals already held on a side rank that side last.
         slots=function(id) local list=h.growth_store:claims_with_prefix('village:'..id..'/arrival:',3); return #list,{served={},claims=list} end})
     h.providers.road=nil; h.providers.village=v.providers.village; h.attachments.village=v.attachments.village

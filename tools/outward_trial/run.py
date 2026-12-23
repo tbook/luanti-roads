@@ -30,7 +30,7 @@ def copy_mods(source_world_mt, worldmods, towns_dir):
     lines = []
     for line in source_world_mt.read_text().splitlines():
         m = re.match(r'^\s*load_mod_([^=\s]+)\s*=\s*(.+?)\s*$', line)
-        if not m or m.group(1) in ('towns', 'roads'):
+        if not m or m.group(1) in ('towns', 'country_roads'):
             continue
         name, value = m.groups()
         src = Path(value) if Path(value).is_absolute() else USER_DATA / value
@@ -65,12 +65,12 @@ def main():
              'auth_backend = sqlite3', 'mod_storage_backend = sqlite3', 'creative_mode = true',
              'enable_damage = false', 'server_announce = false']
     lines += copy_mods(args.settings_from / 'world.mt', worldmods, args.towns)
-    (worldmods / 'roads').symlink_to(ROOT, target_is_directory=True)
+    (worldmods / 'country_roads').symlink_to(ROOT, target_is_directory=True)
     helper = worldmods / 'roads_outward_trial'
     helper.mkdir()
     for name in ('init.lua', 'mod.conf'):
         shutil.copy2(HELPER / name, helper / name)
-    lines += ['load_mod_roads = true', 'load_mod_roads_outward_trial = true']
+    lines += ['load_mod_country_roads = true', 'load_mod_roads_outward_trial = true']
     (work / 'world.mt').write_text('\n'.join(lines) + '\n')
     (work / 'map_meta.txt').write_text('mg_name = v7\nseed = %s\nchunksize = 5\n[end_of_params]\n' % args.map_seed)
     (work / 'trial.conf').write_text(
@@ -102,7 +102,7 @@ def main():
     try:
         import sqlite3
         db = sqlite3.connect('file:%s?mode=ro' % (work / 'mod_storage.sqlite'), uri=True)
-        rows = db.execute("select key, value from entries where modname = 'roads' and key like 'outward_auto%'").fetchall()
+        rows = db.execute("select key, value from entries where modname = 'country_roads' and key like 'outward_auto%'").fetchall()
         report['auto_state'] = {k: (v.decode() if isinstance(v, bytes) else v) for k, v in rows}
     except Exception as exc:  # the storage layout is the engine's; a failure is only reported
         report['auto_state'] = 'unreadable: %s' % exc

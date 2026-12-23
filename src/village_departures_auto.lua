@@ -190,7 +190,7 @@ function auto.new(ops)
         for _, n in ipairs(departures.TARGETS) do targets[#targets + 1] = {x = start.x + d.x * n, z = start.z + d.z * n} end
         current = {id = id, letter = letter}
         local started, start_err = ops.service:start({settlement_id = departures.settlement_id(id), exit_id = letter,
-            requester = "roads:village", policy = {version = 1, assigned = {x = d.x, z = d.z}}, candidates = targets,
+            requester = "country_roads:village", policy = {version = 1, assigned = {x = d.x, z = d.z}}, candidates = targets,
             on_done = function(summary)
                 finished(id, letter, summary, function()
                     village.sides[letter] = before_side

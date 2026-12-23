@@ -37,7 +37,7 @@ function M.setup(options)
     end})
     local dest = destinations.new({store = store, digest = towns_destinations.revision, connectors = connectors, edges = edges,
         raster = raster, surface = surface, access = access, load = function() end,
-        has_timer = function() return false end, owner = 'roads:growth'})
+        has_timer = function() return false end, owner = 'country_roads:growth'})
     h.providers.road = dest.providers.road
     h.attachments.road = dest.attachments.road
     h.unavailable = dest.unavailable

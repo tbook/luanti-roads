@@ -67,7 +67,7 @@ function M.setup(options)
     local env = {access = access}
     local dest = destinations.new({towns = a, outward = function() return h.outward end, connectors = connectors, edges = edges,
         raster = raster, surface = surface, access = env.access, load = function() end,
-        has_timer = function() return false end, owner = 'roads:growth', present = options.present})
+        has_timer = function() return false end, owner = 'country_roads:growth', present = options.present})
     h.providers.town = dest.providers.town
     h.attachments.town = dest.attachments.town
     h.unavailable = dest.unavailable

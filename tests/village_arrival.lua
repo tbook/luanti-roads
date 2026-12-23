@@ -23,7 +23,7 @@ local function setup(record)
     reset()
     local api={version=1,get=function(id) if id==record.id then return record end end,
         nearby=function() return {records={record},truncated=false} end}
-    local d=destinations.new({villages=adapter.new(function() return {villages=api} end),access=access,surface=surface,ground=dofile('src/natural_ground.lua'),owner='roads:growth'})
+    local d=destinations.new({villages=adapter.new(function() return {villages=api} end),access=access,surface=surface,ground=dofile('src/natural_ground.lua'),owner='country_roads:growth'})
     local desc=assert(d.providers.village:nearby({x=-30,y=0,z=4},100,10)).items[1]
     return d,desc,api
 end

@@ -269,7 +269,7 @@ test('a town completing in observed land is new and builds one road per cardinal
     local st = w.auto:status()
     assert(st.accepted == 1 and st.pending == 1 or #w.started == 1, 'accepted')
     w.run(3)
-    assert(#w.started == 1 and w.started[1].settlement_id == 'auto:3:0' and w.started[1].requester == 'roads:auto')
+    assert(#w.started == 1 and w.started[1].settlement_id == 'auto:3:0' and w.started[1].requester == 'country_roads:auto')
     assert(#w.started[1].candidates >= 1)
     -- Nothing else starts while the first operation holds the slot.
     w.run(20)

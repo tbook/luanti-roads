@@ -48,7 +48,7 @@ config.write_text(f'mg_name = flat\nserver_announce = false\nport = {args.port}\
     + (f'roadside_trial_mode = residents\nroadside_trial_days = {args.days}\ntime_speed = {args.time_speed}\nmax_forceloaded_blocks = 2000\n' if args.residents else ''))
 print(f'Disposable world: {world}', flush=True)
 # Private user path with only the games directory: sibling checkouts of this mod in the
-# global mods directory would otherwise collide on the mod name "roads".
+# global mods directory would otherwise collide on the mod name "country_roads".
 user = world / 'userpath'
 user.mkdir()
 (user / 'games').symlink_to(MODS.parent / 'games', target_is_directory=True)

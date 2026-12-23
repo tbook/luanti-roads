@@ -43,7 +43,7 @@ local WAIT_LOG_INTERVAL = 600
 local MAX_WAITS = 128
 local MAX_HOLDS = 8
 local MAX_REPLANS = 2             -- fresh cycles after terrain changed before a build
-local OWNER = "roads:growth"
+local OWNER = "country_roads:growth"
 -- Errors that prove a builder made no writes. A generic build_failed from the
 -- builder callback is deliberately absent: it can follow the first write.
 local ZERO_WRITE = {stale_plan = true, towns_busy = true, towns_conflict = true, write_budget = true,
