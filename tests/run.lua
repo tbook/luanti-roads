@@ -76,7 +76,8 @@ local function diagonal_expected(a, b)
         for z = math.min(a.z, b.z) - 2, math.max(a.z, b.z) + 2 do
             local u, w = x - p.x, (z - p.z) * s
             local along, across = u + w, u - w
-            if along >= -2 and along <= 10 and across >= -1 and across <= 2 then
+            local cap = along == -2 or along == 10
+            if along >= -2 and along <= 10 and across >= -1 and across <= (cap and 0 or 2) then
                 result[k(x, z)] = true
             end
         end
@@ -112,7 +113,7 @@ test("all orientations, supercover and profiles", function()
             local diagonal = d[1] ~= 0 and d[2] ~= 0
             local actual = map(segment.columns)
             local want = diagonal and diagonal_expected(a,b) or expected(a,b)
-            assert(#segment.columns == (diagonal and 26 or 21))
+            assert(#segment.columns == (diagonal and 24 or 21))
             for id in pairs(want) do assert(actual[id] ~= nil, "missing " .. id) end
             for id in pairs(actual) do assert(want[id], "unexpected " .. id) end
             local length2 = (b.x-a.x)^2 + (b.z-a.z)^2
@@ -151,8 +152,8 @@ test("flat bends and reversed segments", function()
     end
     local ab = assert(raster.segment({x=0,y=0,z=0},{x=4,y=0,z=0}))
     local bc = assert(raster.segment({x=4,y=0,z=0},{x=8,y=0,z=4}))
-    -- 21 cardinal + 26 diagonal columns, sharing the 8 at the lattice point.
-    assert(#assert(raster.join(ab,bc)).columns == 39)
+    -- 21 cardinal + 24 diagonal columns, sharing the 8 at the lattice point.
+    assert(#assert(raster.join(ab,bc)).columns == 37)
 end)
 
 test("diagonal edges are four nodes per row and column, 4-connected, reversal-symmetric", function()
@@ -201,6 +202,48 @@ test("endpoints are covered and every heading pair joins 4-connected", function(
             local present = map(joined.columns)
             assert(present[k(b.x,b.z)], "join point missing for headings " .. i .. "," .. j)
             connected(joined.columns)
+        end
+    end
+end)
+
+test("45 degree straight-diagonal junctions leave no protrusion", function()
+    local dirs = {{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}}
+    local j = {x=0,y=0,z=0}
+    -- Every column within two nodes of the junction must lie on the straight's
+    -- footprint or on the diagonal's strip between its two lattice ends.
+    local function check(first, second, straight, diagonal)
+        local joined = assert(raster.join(first, second))
+        local on_straight = map(straight.columns)
+        local ends = diagonal.ends
+        local len2 = (ends[2].x-ends[1].x)^2 + (ends[2].z-ends[1].z)^2
+        local strip = {}
+        for _, p in ipairs(diagonal.columns) do
+            local t = ((p.x-ends[1].x)*(ends[2].x-ends[1].x)+(p.z-ends[1].z)*(ends[2].z-ends[1].z))/len2
+            if t >= 0 and t <= 1 then strip[k(p.x,p.z)] = true end
+        end
+        for _, p in ipairs(joined.columns) do
+            if math.max(math.abs(p.x), math.abs(p.z)) <= 2 then
+                assert(on_straight[k(p.x,p.z)] or strip[k(p.x,p.z)],
+                    "protrusion at " .. k(p.x,p.z))
+            end
+        end
+    end
+    for i, d in ipairs(dirs) do
+        if d[1] ~= 0 and d[2] ~= 0 then
+            for _, sd in ipairs({dirs[(i-2)%8+1], dirs[i%8+1]}) do
+                local straight_out = {x=4*sd[1],y=0,z=4*sd[2]}
+                local diagonal_out = {x=4*d[1],y=0,z=4*d[2]}
+                local straight_in = {x=-4*sd[1],y=0,z=-4*sd[2]}
+                local diagonal_in = {x=-4*d[1],y=0,z=-4*d[2]}
+                -- straight -> diagonal
+                local s_in = assert(raster.segment(straight_in, j))
+                local d_out = assert(raster.segment(j, diagonal_out))
+                check(s_in, d_out, s_in, {columns=d_out.columns, ends={j, diagonal_out}})
+                -- diagonal -> straight
+                local d_in = assert(raster.segment(diagonal_in, j))
+                local s_out = assert(raster.segment(j, straight_out))
+                check(d_in, s_out, s_out, {columns=d_in.columns, ends={diagonal_in, j}})
+            end
         end
     end
 end)

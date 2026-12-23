@@ -55,7 +55,10 @@ function raster.segment(a, b)
             for z = math.min(a.z, b.z) - 2, math.max(a.z, b.z) + 2 do
                 local u, w = x - p.x, (z - p.z) * s
                 local along, across = u + w, u - w
-                if along >= -2 and along <= 10 and across >= -1 and across <= 2 then
+                -- The +2 offset is dropped at the end caps: there it would stick
+                -- out two nodes past the lattice point, opposite the turn.
+                local cap = along == -2 or along == 10
+                if along >= -2 and along <= 10 and across >= -1 and across <= (cap and 0 or 2) then
                     put(x, z)
                 end
             end
