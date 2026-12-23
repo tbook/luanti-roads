@@ -294,6 +294,7 @@ local function auto_for(w, options)
         sample = function() return options.position or {x = 5.4, y = 1, z = 3.2} end,
         villages = options.villages or w.villages, service = options.service or proxy, slots = slots_of(w),
         slot_busy = function() return w.h.jobs.active ~= nil end, departures = departures,
+        axis_override = options.axis_override,
         log = function(level, message) logs[#logs + 1] = level .. ': ' .. message end})
     assert(a, e and e.reason)
     local self = {auto = a, clock = clock, logs = logs}
@@ -565,4 +566,33 @@ test('a failed save leaves no override behind', function()
     w.h.storage.fail_set = nil
     a.run(40)
     assert(side_letters(w) == (departures.axis_for('v1:0,0,0') == 'EW' and 'E:built,W:built' or 'N:built,S:built'))
+end)
+
+------------------------------------------------------- spawn axis lookup (#227)
+test('the spawn lookup axis is used and saved when no axis is saved yet', function()
+    local w = world()
+    local other = departures.axis_for('v1:0,0,0') == 'EW' and 'NS' or 'EW'
+    local seen
+    local a = auto_for(w, {axis_override = function(record) seen = record; return other end})
+    a.run(40)
+    local expected = other == 'EW' and 'E:built,W:built' or 'N:built,S:built'
+    assert(side_letters(w) == expected, side_letters(w))
+    assert(doc_of(w).villages['v1:0,0,0'].axis == other and seen.id == 'v1:0,0,0')
+end)
+
+test('the spawn lookup is ignored once an axis is saved, and a bad answer falls back', function()
+    local w = world()
+    local recorded = departures.axis_for('v1:0,0,0')
+    local other = recorded == 'EW' and 'NS' or 'EW'
+    local first = recorded == 'EW' and 'E' or 'N'
+    w.h.storage.data['village_departures/v1'] = outward_fixture.serialize({schema = 1, villages = {
+        ['v1:0,0,0'] = {axis = recorded, sides = {[first] = {attempts = 1, outcome = 'built'}}}}})
+    auto_for(w, {axis_override = function() return other end}).run(40)
+    assert(doc_of(w).villages['v1:0,0,0'].axis == recorded)
+    local v = world()
+    auto_for(v, {axis_override = function() return 'XY' end}).run(40)
+    assert(doc_of(v).villages['v1:0,0,0'].axis == recorded)
+    local x = world()
+    auto_for(x, {axis_override = function() error('boom') end}).run(40)
+    assert(doc_of(x).villages['v1:0,0,0'].axis == recorded)
 end)

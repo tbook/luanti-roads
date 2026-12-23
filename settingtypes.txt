@@ -5,3 +5,5 @@ roads_roadside_buildings (Roadside buildings) bool true
 # Minimum and maximum spacing in nodes between roadside buildings and settlements.
 roads_roadside_spacing_min (Roadside spacing minimum) int 200 1 1000
 roads_roadside_spacing_max (Roadside spacing maximum) int 320 1 1000
+# Try once to build a village near the end of a road that stopped or ended at a dock (needs Living Villages).
+roads_village_spawn (Spawn villages at road ends) bool true

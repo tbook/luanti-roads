@@ -238,7 +238,13 @@ function auto.new(ops)
         for _, claim in ipairs(info.claims) do if departures.LIVE[claim.state] then claim_ids[#claim_ids + 1] = claim.id end end
         local village = doc.villages[id]
         -- A recorded axis wins; before the first departure an override (if any) stands in for axis_for.
-        local plan = departures.plan_sides(record, village and (village.axis or village.override), claim_ids)
+        local axis = village and (village.axis or village.override)
+        -- No axis saved yet: a village that Roads spawned itself leaves perpendicular to its arriving road (#227).
+        if not axis and ops.axis_override then
+            local ok, found = pcall(ops.axis_override, record)
+            if ok and departures.AXES[found] then axis = found end
+        end
+        local plan = departures.plan_sides(record, axis, claim_ids)
         if used >= departures.MAX_ROADS then return drop(id) end
         for _, letter in ipairs(plan.sides) do
             local side = village and village.sides[letter]
