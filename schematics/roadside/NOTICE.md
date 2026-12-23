@@ -18,9 +18,13 @@ The entries in `catalog.lua` are hand-written; they are not generated.
 
 ## Workshop buildings (`schematics/roadside/workshop/`)
 
-`inn`, `wayside_hut` and `garrison_tower` are the owner's own builds, made in
-TownsWorkshop and exported with `tools/workshop_export/export.py` (see
-`docs/roadside_buildings.md`). They are not copies of other work. They are
-released under the roads mod's licence, GPL-3.0-or-later (see `LICENSE`). The
-generated `.mts`, `.lua`, `catalog.lua` and `manifest.json` in that folder are
-covered by this notice too.
+`inn`, `wayside_hut` and `garrison_tower` are the owner's own builds (Tad Book,
+ContentDB author "tbook"), made in TownsWorkshop and exported from it with the
+Towns mod's export tooling. They are not copies of other work.
+
+- Author: Tad Book ("tbook")
+- Licence: Creative Commons Attribution-ShareAlike 4.0 (CC-BY-SA 4.0),
+  https://creativecommons.org/licenses/by-sa/4.0/
+- The generated `.mts`, `.lua`, `catalog.lua` and `manifest.json` in that folder,
+  and the hand-written `schematics/roadside/catalog.lua`, are covered by this
+  notice too.
