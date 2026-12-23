@@ -48,6 +48,17 @@ function departures.axis_for(id)
     return h % 2 == 0 and "EW" or "NS"
 end
 
+-- Departure axis perpendicular to a heading {x, z} (a road direction; its sign is
+-- irrelevant). A road running mainly east-west is crossed by a north-south axis and
+-- vice versa; exact diagonals take NS. Nil for a zero or missing heading.
+function departures.perpendicular_axis(heading)
+    local x = type(heading) == "table" and tonumber(heading.x)
+    local z = type(heading) == "table" and tonumber(heading.z)
+    if not x or not z or (x == 0 and z == 0) then return nil end
+    if math.abs(x) >= math.abs(z) then return "NS" end
+    return "EW"
+end
+
 -- Side of the bell on which an incoming road arrives, from its destination
 -- claim id ("village:<id>/arrival:x:y:z"), as the dominant cardinal.
 function departures.arrival_side(record, claim_id)
