@@ -64,6 +64,8 @@ Commands that change the world require the server privilege.
   seconds. Requests are limited to one every eight seconds.
 - `/roads_village [status [village-id]]` shows the departure state of each side of
   a Living Villages village.
+- `/roads_village_spawn <growth-road-id> [terminal]` tries once to spawn a
+  village near the end of a growth road.
 - `/roads_outward_auto [status|on|off]` shows or pauses automatic outward roads
   for new Towns settlements.
 - `/roads_outward [all|list|gate <exit-id>]` plans outward roads by hand for the
