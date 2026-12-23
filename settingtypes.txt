@@ -7,3 +7,9 @@ roads_roadside_spacing_min (Roadside spacing minimum) int 200 1 1000
 roads_roadside_spacing_max (Roadside spacing maximum) int 320 1 1000
 # Try once to build a village near the end of a road that stopped or ended at a dock (needs Living Villages).
 roads_village_spawn (Spawn villages at road ends) bool true
+# Roads extend by themselves when a player approaches an open road end.
+roads_growth_automatic (Automatic road growth) bool true
+# Completed Living Villages villages send out two roads when a player first comes near.
+roads_village_departures (Village departures) bool true
+# Newly completed Towns settlements build up to four outward roads (needs Towns).
+roads_outward_automatic (Automatic outward roads for new towns) bool false

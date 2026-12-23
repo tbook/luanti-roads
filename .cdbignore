@@ -1,0 +1,9 @@
+tests/
+tools/
+docs/
+.github/
+.claude/
+AGENTS.md
+CLAUDE.md
+.gitignore
+.cdbignore
