@@ -497,3 +497,72 @@ test('an arrival lands on the side facing the incoming road and avoids a departu
     assert(arrival_side(w, {x = 80, y = 0, z = 0}, true) ~= 'E')
     assert(arrival_side(w, {x = -80, y = 0, z = 0}, true) == 'W')
 end)
+
+------------------------------------------------------------- axis override (#229)
+test('the perpendicular axis of a heading is cardinal and deterministic', function()
+    local p = departures.perpendicular_axis
+    assert(p({x = 1, z = 0}) == 'NS' and p({x = -1, z = 0}) == 'NS')
+    assert(p({x = 0, z = 1}) == 'EW' and p({x = 0, z = -1}) == 'EW')
+    assert(p({x = 2, z = 1}) == 'NS' and p({x = 1, z = 3}) == 'EW')
+    assert(p({x = 1, z = 1}) == 'NS' and p({x = 1, z = -1}) == 'NS' and p({x = -1, z = 1}) == 'NS')
+    assert(p({x = 0, z = 0}) == nil and p(nil) == nil and p({x = 'a', z = 0}) == nil)
+end)
+
+test('an axis override is used instead of the id axis and survives a restart', function()
+    local w = world()
+    local other = departures.axis_for('v1:0,0,0') == 'EW' and 'NS' or 'EW'
+    local a = auto_for(w)
+    assert(a.auto:set_axis('v1:0,0,0', other) == true)
+    a.run(40)
+    local expected = other == 'EW' and 'E:built,W:built' or 'N:built,S:built'
+    assert(side_letters(w) == expected, side_letters(w))
+    assert(doc_of(w).villages['v1:0,0,0'].axis == other)
+    -- Restart with the override saved but nothing started yet: the same axis is used.
+    local v = world()
+    assert(auto_for(v).auto:set_axis('v1:0,0,0', other) == true)
+    v.h.restart(); v.service()
+    auto_for(v).run(40)
+    assert(side_letters(v) == expected, side_letters(v))
+end)
+
+test('an override is ignored once the village axis is recorded', function()
+    local w = world()
+    local recorded = departures.axis_for('v1:0,0,0')
+    local other = recorded == 'EW' and 'NS' or 'EW'
+    local first = recorded == 'EW' and 'E' or 'N'
+    w.h.storage.data['village_departures/v1'] = outward_fixture.serialize({schema = 1, villages = {
+        ['v1:0,0,0'] = {axis = recorded, override = other, sides = {[first] = {attempts = 1, outcome = 'built'}}}}})
+    auto_for(w).run(40)
+    local expected_opposite = departures.OPPOSITE[first]
+    assert(side_letters(w) == first .. ':built,' .. expected_opposite .. ':built', side_letters(w))
+    assert(doc_of(w).villages['v1:0,0,0'].axis == recorded)
+end)
+
+test('an invalid axis or village id is rejected and nothing is stored', function()
+    local w = world()
+    local a = auto_for(w)
+    local ok, e = a.auto:set_axis('v1:0,0,0', 'XY')
+    assert(ok == nil and e.code == 'invalid_axis')
+    ok, e = a.auto:set_axis('v1:0,0,0', 'E')
+    assert(ok == nil and e.code == 'invalid_axis')
+    ok, e = a.auto:set_axis('', 'NS')
+    assert(ok == nil and e.code == 'invalid_village')
+    ok, e = a.auto:set_axis('a/b', 'NS')
+    assert(ok == nil and e.code == 'invalid_village')
+    assert(w.h.storage.data['village_departures/v1'] == nil)
+    -- A bad stored override makes the document unreadable, like any other bad document.
+    local bad = world()
+    bad.h.storage.data['village_departures/v1'] = outward_fixture.serialize({schema = 1, villages = {['v1:0,0,0'] = {override = 'XY', sides = {}}}})
+    assert(auto_for(bad).auto:status().unreadable)
+end)
+
+test('a failed save leaves no override behind', function()
+    local w = world()
+    w.h.storage.fail_set = function(key) return key == 'village_departures/v1' end
+    local a = auto_for(w)
+    local ok, e = a.auto:set_axis('v1:0,0,0', 'NS')
+    assert(ok == nil and e.code == 'storage_failed')
+    w.h.storage.fail_set = nil
+    a.run(40)
+    assert(side_letters(w) == (departures.axis_for('v1:0,0,0') == 'EW' and 'E:built,W:built' or 'N:built,S:built'))
+end)

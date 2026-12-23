@@ -61,7 +61,7 @@ function auto.new(ops)
         end
         for id, v in pairs(d.villages) do
             if type(id) ~= "string" or type(v) ~= "table" or (v.axis ~= nil and not departures.AXES[v.axis])
-                or type(v.sides) ~= "table" then return false end
+                or (v.override ~= nil and not departures.AXES[v.override]) or type(v.sides) ~= "table" then return false end
             for letter, side in pairs(v.sides) do
                 if not departures.DIRS[letter] or type(side) ~= "table" or not finite(side.attempts)
                     or side.attempts < 0 or side.attempts > 1 or side.attempts ~= math.floor(side.attempts)
@@ -237,7 +237,8 @@ function auto.new(ops)
         local claim_ids = {}
         for _, claim in ipairs(info.claims) do if departures.LIVE[claim.state] then claim_ids[#claim_ids + 1] = claim.id end end
         local village = doc.villages[id]
-        local plan = departures.plan_sides(record, village and village.axis, claim_ids)
+        -- A recorded axis wins; before the first departure an override (if any) stands in for axis_for.
+        local plan = departures.plan_sides(record, village and (village.axis or village.override), claim_ids)
         if used >= departures.MAX_ROADS then return drop(id) end
         for _, letter in ipairs(plan.sides) do
             local side = village and village.sides[letter]
@@ -283,6 +284,29 @@ function auto.new(ops)
             for i = 1, math.min(#ids, 10) do result.list[i] = {id = ids[i], village = copy(doc.villages[ids[i]])} end
         end
         return result
+    end
+
+    -- Give a village its departure axis ("EW" or "NS") before it has departed. Stored
+    -- durably; ignored once the village's axis is recorded by its first departure.
+    function self:set_axis(id, axis)
+        if unreadable or not doc then return err("unreadable", "village departure state is unavailable") end
+        if not departures.usable_id(id) then return err("invalid_village", "a village id is required") end
+        if not departures.AXES[axis] then return err("invalid_axis", "axis must be EW or NS") end
+        local previous = doc.villages[id]
+        if not previous and count(doc.villages) >= auto.MAX_VILLAGES then
+            return err("storage_full", "village departure state is full")
+        end
+        local village = previous or {sides = {}}
+        local before = village.override
+        village.override = axis
+        doc.villages[id] = village
+        local saved, why = persist()
+        if not saved then
+            village.override = before
+            if not previous then doc.villages[id] = nil end
+            return nil, why
+        end
+        return true
     end
 
     function self:unreadable() return unreadable end
