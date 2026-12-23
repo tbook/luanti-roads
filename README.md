@@ -20,8 +20,8 @@ growing.
 
 ## Installation
 
-Place this repository in a directory named `roads` under Luanti's `mods`
-directory, or in a world's `worldmods` directory. Enable `roads` in a VoxeLibre
+Place this repository in a directory named `country_roads` under Luanti's `mods`
+directory, or in a world's `worldmods` directory. Enable `country_roads` in a VoxeLibre
 world.
 
 Roads changes terrain and has no rollback. Try it in a disposable world first.

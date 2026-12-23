@@ -82,7 +82,7 @@ test("renderer targets owner, expires particles, and enforces per-player rate ca
     assert(n==#emitted and n<=preview.MAX_PARTICLES)
     for _,p in ipairs(emitted) do
         assert(p.playername=="alice" and p.expirationtime==preview.EXPIRY)
-        assert(p.texture:find("roads_preview.png",1,true)==1 and p.texture:find("fff35c",1,true)
+        assert(p.texture:find("country_roads_preview.png",1,true)==1 and p.texture:find("fff35c",1,true)
             and p.collisiondetection==false)
         assert(p.size>=8 and p.glow==14 and p.expirationtime>=30,
             "markers should be conspicuous, lit, and last long enough to inspect")
@@ -153,7 +153,7 @@ test("repeated previews stay bounded while older markers remain visible",functio
         assert(#active<=preview.MAX_PARTICLES*math.ceil(preview.EXPIRY/preview.RATE_LIMIT))
         for _,p in ipairs(active) do assert(p.owner=="alice") end
     end
-    local texture=assert(io.open("textures/roads_preview.png","rb"))
+    local texture=assert(io.open("textures/country_roads_preview.png","rb"))
     assert(texture:read(8)=="\137PNG\r\n\26\n")
     texture:close()
 end)

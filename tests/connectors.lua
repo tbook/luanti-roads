@@ -143,7 +143,7 @@ local plans=dofile('src/plans.lua'); assert(plans.set_dependencies(dofile('src/r
 local function exit_resolve(d,kind,width,mutate,desc_mutate,target_mutate)
     local access,overrides,desc,target=fixture.exit(d,kind,width)
     if mutate then mutate(access,overrides,desc) end
-    local terrain=assert(surface.inspect(bounds,'roads:outward',access))
+    local terrain=assert(surface.inspect(bounds,'country_roads:outward',access))
     if desc_mutate then desc_mutate(desc) end
     if target_mutate then target_mutate(target) end
     local result,err=connectors.exit_endpoints(terrain,desc,target,access,function() end,surface,edges)
@@ -190,7 +190,7 @@ test('published exit lands on the strip centre for the real Testlandia width-4 e
         is_protected=function() return false end,get_natural_light=function() return 15 end}
     local desc={api_version=1,settlement_id='auto:-1:2',exit_id='+x:-273:2554',source='street',
         direction={x=1,z=0},anchor={x=ox,y=15,z=oz},offsets={min=0,max=3},length=4,profile=profile}
-    local terrain=assert(surface.inspect({min_x=-288,max_x=-177,min_y=0,max_y=31,min_z=2544,max_z=2575},'roads:outward',access))
+    local terrain=assert(surface.inspect({min_x=-288,max_x=-177,min_y=0,max_y=31,min_z=2544,max_z=2575},'country_roads:outward',access))
     local p,err=connectors.exit_endpoints(terrain,desc,{x=ox+80,z=oz+2},access,function() end,surface,edges)
     assert(p,err and err.reason)
     -- Not the old edge-relative z=2551; the policy's nominal landing is (-268,2556).
@@ -251,7 +251,7 @@ test('coarse dirt at connector landing and as filler survives survey, planning a
         end
         return node
     end
-    local terrain=assert(surface.inspect(bounds,'roads:outward',access))
+    local terrain=assert(surface.inspect(bounds,'country_roads:outward',access))
     local result,err=connectors.exit_endpoints(terrain,desc,{x=26,z=0},access,function() end,surface,edges)
     assert(result,err and err.reason)
     assert(result.start.resolved.x==7 and terrain.get_column(7,0).material=='mcl_core:coarse_dirt')
@@ -285,7 +285,7 @@ test('coarse dirt at connector landing and as filler survives survey, planning a
             return n
         end
         bad(changed)
-        local snapshot=assert(surface.inspect(bounds,'roads:outward',changed))
+        local snapshot=assert(surface.inspect(bounds,'country_roads:outward',changed))
         local rejected=connectors.exit_endpoints(snapshot,desc,{x=26,z=0},changed,function() end,surface,edges)
         assert(not rejected)
     end
@@ -318,7 +318,7 @@ test('Testlandia west gate descending -x coarse-dirt regression and build revali
         source='street',direction=d,anchor={x=ox,y=profile[1].y,z=oz},offsets={min=0,max=1},
         length=#profile,profile=profile}
     local testlandia_bounds={min_x=5536,max_x=5599,min_y=16,max_y=31,min_z=2384,max_z=2431}
-    local terrain=assert(surface.inspect(testlandia_bounds,'roads:outward',access))
+    local terrain=assert(surface.inspect(testlandia_bounds,'country_roads:outward',access))
     local target={x=ox-25,z=oz}
     local result,err=connectors.exit_endpoints(terrain,desc,target,access,function() end,surface,edges)
     assert(result,err and err.reason)
@@ -335,7 +335,7 @@ test('Testlandia west gate descending -x coarse-dirt regression and build revali
         end
         return surface.classify(node,metadata)
     end}
-    local old_terrain=assert(surface.inspect(testlandia_bounds,'roads:outward',access,old_surface.classify))
+    local old_terrain=assert(surface.inspect(testlandia_bounds,'country_roads:outward',access,old_surface.classify))
     local rejected=connectors.exit_endpoints(old_terrain,desc,target,access,function() end,old_surface,edges)
     assert(not rejected,'counterfactual coarse-dirt obstacle unexpectedly attached')
 
@@ -426,7 +426,7 @@ test('published exit accepts explicit coarse-dirt support and grass-path approac
             return node
         end
         if extra then extra(access) end
-        local terrain=assert(surface.inspect(bounds,'roads:outward',access))
+        local terrain=assert(surface.inspect(bounds,'country_roads:outward',access))
         local result,err=connectors.exit_endpoints(terrain,desc,target,access,function() end,surface,edges)
         return result,err
     end
@@ -472,7 +472,7 @@ local tall={min_x=-48,max_x=47,min_y=-8,max_y=48,min_z=-48,max_z=47}
 local function sloped(spec,mutate,target_mutate)
     local access,overrides,desc,target=fixture.exit(spec.direction,nil,spec.width,spec.opts)
     if mutate then mutate(access,overrides,desc) end
-    local terrain=assert(surface.inspect(tall,'roads:outward',access))
+    local terrain=assert(surface.inspect(tall,'country_roads:outward',access))
     if target_mutate then target_mutate(target) end
     local result,err=connectors.exit_endpoints(terrain,desc,target,access,function() end,surface,edges)
     return result,err,terrain,desc,target,access
@@ -605,7 +605,7 @@ test('graded exits still reject a column more than one node off, a larger seam s
 end)
 test('published exit departure pairs only the exit heading +-45 degrees',function()
     local access,_,desc,target=fixture.exit({x=1,z=0,p2=1},'flat',2)
-    local terrain=assert(surface.inspect(bounds,'roads:outward',access))
+    local terrain=assert(surface.inspect(bounds,'country_roads:outward',access))
     -- Heading 0 is the exit heading for an east-facing exit; 2 and 6 are sideways.
     local function departs(allowed)
         local proxy={connector_constraints=edges.connector_constraints,evaluate=function(t,anchor,state,heading,config)
@@ -660,7 +660,7 @@ test('no-landing errors name a blocking Towns exclusion and keep terrain detail 
     end
     local function excluded(rects)
         local access,_,desc,target=fixture.exit(spec.direction,nil,spec.width,spec.opts)
-        local terrain=assert(surface.inspect(tall,'roads:outward',access))
+        local terrain=assert(surface.inspect(tall,'country_roads:outward',access))
         local wrapped=towns.wrap_terrain(terrain,rects)
         local p,err=connectors.exit_endpoints(wrapped,desc,target,access,function() end,surface,edges)
         return p,err,desc
@@ -685,7 +685,7 @@ test('no-landing errors name a blocking Towns exclusion and keep terrain detail 
     assert(sloped(spec))
 end)
 test('inspect_published_exit: a road exit accepts worn full blocks, a settlement exit does not',function()
-    local function env(access) return {access=access,load=function() end,classify=surface.classify,owner='roads:growth'} end
+    local function env(access) return {access=access,load=function() end,classify=surface.classify,owner='country_roads:growth'} end
     -- Road exit (our own road): a mossy cobble block stands in its cobble profile.
     local access,overrides,desc=fixture.exit({x=1,z=0,p2=1},'flat',2)
     desc.kind='road'

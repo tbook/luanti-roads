@@ -526,7 +526,7 @@ test('verification rejects a broken road, a changed exit and a wrong final headi
     assert(h.run_cycle(road_id))
     assert(h.road(road_id).state == 'connected' and captured)
     local env = {access = w.access, load = function() end, classify = surface.classify, has_timer = function() return false end,
-        raster = fx.raster, owner = 'roads:growth'}
+        raster = fx.raster, owner = 'country_roads:growth'}
     local plan = captured.plan
     assert(fx.connectors.verify_arrival(plan, env))
     local function expect_fail(mutate, restore, reason)
@@ -594,7 +594,7 @@ test('a graded arrival over one cut and one fill column is built, verified and a
     assert(name(fill.x, 0, fill.z) == 'mcl_core:cobble' and name(fill.x, -1, fill.z) == fx.fixture.STONE, 'fill column laid')
     -- The finished world verifies, and it stops verifying when a graded column is broken.
     local env = {access = w.access, load = function() end, classify = surface.classify, has_timer = function() return false end,
-        raster = fx.raster, owner = 'roads:growth'}
+        raster = fx.raster, owner = 'country_roads:growth'}
     assert(fx.connectors.verify_arrival(captured.plan, env))
     h.set(cut.x, 1, cut.z, {name = fx.fixture.STONE, param2 = 0})
     local ok, err = fx.connectors.verify_arrival(captured.plan, env)
@@ -627,7 +627,7 @@ test('a full-block drop from the exit to the landing is built and verified as a 
     local c = captured.plan.endpoints.goal.connector
     assert(c.landing.y == -1 and c.path[#c.path].y == 0.5)
     local env = {access = w.access, load = function() end, classify = surface.classify, has_timer = function() return false end,
-        raster = fx.raster, owner = 'roads:growth'}
+        raster = fx.raster, owner = 'country_roads:growth'}
     assert(fx.connectors.verify_arrival(captured.plan, env))
     assert(claim_of(h, s, e).state ~= nil)
 end)
@@ -786,7 +786,7 @@ test('the planner, composer and builder enforce the arrival heading and keep goa
     local road_id = w.adopt()
     local s, e = west_town(w, 'flat', 2)
     local desc = assert(w.a:exit(assert(w.a:settlement(s.id)), e.id))
-    local job = h.start_survey({x = 48, y = 0, z = 0}, {x = 120, y = 0, z = 0}, 'roads:growth')
+    local job = h.start_survey({x = 48, y = 0, z = 0}, {x = 120, y = 0, z = 0}, 'country_roads:growth')
     local terrain = job:status().terrain
     local rects = assert(w.a:overlay({x1 = terrain.bounds.min_x, z1 = terrain.bounds.min_z, x2 = terrain.bounds.max_x,
         z2 = terrain.bounds.max_z}, nil, nil, {{settlement_id = s.id, exit_id = e.id}}))

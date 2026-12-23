@@ -18,7 +18,7 @@ local access={get_node=function(p)
     return {name='air'}
 end,is_protected=function() return false end}
 local adapter_instance=adapter.new(function() return {villages=api} end)
-local d=destinations.new({villages=adapter_instance,access=access,surface=surface,ground=ground,owner='roads:growth'})
+local d=destinations.new({villages=adapter_instance,access=access,surface=surface,ground=ground,owner='country_roads:growth'})
 local function descriptor()
     return assert(d.providers.village:nearby({x=-5,y=0,z=4},100,10)).items[1]
 end
@@ -31,7 +31,7 @@ test('provider steers at actual bell using the published revision',function()
     assert(selected.scan.providers.village=='ok' and selected.candidates[1].descriptor.kind=='village')
 end)
 test('disabled optional provider stays absent and waypoint lookup does not read an unloaded bell',function()
-    local disabled=destinations.new({villages=adapter_instance,access=access,surface=surface,ground=ground,owner='roads:growth',present=function() return false end})
+    local disabled=destinations.new({villages=adapter_instance,access=access,surface=surface,ground=ground,owner='country_roads:growth',present=function() return false end})
     assert(disabled.providers.village==nil)
     local got=descriptor()
     local old=access.get_node

@@ -44,7 +44,7 @@ local function harness(options)
         h.queue[#h.queue+1] = {at = h.time + delay, fn = fn, order = #h.queue}
     end
     h.after = after
-    h.terrain = {version = 1, owner = 'roads:outward',
+    h.terrain = {version = 1, owner = 'country_roads:outward',
         bounds = {min_x = -200, max_x = 200, min_y = -50, max_y = 50, min_z = -200, max_z = 200},
         get_column = function(x, z) return {status = 'ok', ground_y = 1, material = 'mcl_core:dirt'} end}
     h.controller = assert(lifecycle.new())
@@ -250,8 +250,8 @@ test('a request completes: durable intent precedes construction, then the settle
     local waited_from = h.time
     h.run_until(function() return h.build ~= nil end)
     assert(h.time - waited_from >= 6.3 - 1e-9) -- one map save interval plus a second
-    assert(h.service:status().stage == 'building' and h.build.guard and h.build.plan.owner == 'roads:outward')
-    assert(h.surveys[1].owner == 'roads:outward' and h.surveys[1].first.x == 0 and h.surveys[1].second.x == 100)
+    assert(h.service:status().stage == 'building' and h.build.guard and h.build.plan.owner == 'country_roads:outward')
+    assert(h.surveys[1].owner == 'country_roads:outward' and h.surveys[1].first.x == 0 and h.surveys[1].second.x == 100)
     h.build.done(nil, {writes = 2, pause_seconds = 0.01})
     assert(h.controller.active == nil and h.service.active == nil)
     local status = h.latest()
@@ -669,7 +669,7 @@ local function real_pipeline(direction, kind, width)
     local fixture = dofile('tests/connector_fixture.lua')
     local access, _, desc, target = fixture.exit(direction, kind, width)
     local bounds = {min_x = -32, max_x = 47, min_y = -32, max_y = 31, min_z = -32, max_z = 47}
-    local terrain = assert(surface.inspect(bounds, 'roads:outward', access))
+    local terrain = assert(surface.inspect(bounds, 'country_roads:outward', access))
     local exit = towns_fixture.exit({x = direction.x, z = direction.z}, kind, width)
     local fake = towns_fixture.new()
     local settlement = towns_fixture.settlement(SID, {exit})

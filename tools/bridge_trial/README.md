@@ -14,7 +14,7 @@ python3 -I tools/bridge_trial/run.py --case probes   # lava under a deck, light 
 `--mg-name flat|v7` (default flat), `--port` (default 30126), `--luanti PATH`.
 VoxeLibre must be installed as `mineclone2`. The runner gives the server a private
 user path (games directory only), so sibling checkouts of this mod in the global
-mods directory cannot collide on the name `roads`.
+mods directory cannot collide on the name `country_roads`.
 
 It reuses the growth trial's real growth service (as the dock trial does), injects
 `scenario.lua` into a disposable copy, and does not change checked-in trial files.

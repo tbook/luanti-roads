@@ -598,7 +598,7 @@ function auto.new(ops)
                     return
                 end
                 local started, start_why = ops.service:start({settlement_id = chosen.settlement_id, exit_id = chosen.exit_id,
-                    requester = "roads:auto", policy = chosen.policy, candidates = chosen.candidates})
+                    requester = "country_roads:auto", policy = chosen.policy, candidates = chosen.candidates})
                 if started then
                     current = {settlement_id = chosen.settlement_id, exit_id = chosen.exit_id, op_id = started.op_id,
                         direction = L, prior = prior}

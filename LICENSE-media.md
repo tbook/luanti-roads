@@ -6,7 +6,7 @@ https://creativecommons.org/licenses/by-sa/4.0/
 
 Media paths:
 
-- `textures/` (for example `textures/roads_preview.png`)
+- `textures/` (for example `textures/country_roads_preview.png`)
 - `schematics/` (`.mts` schematics, their `.lua` sidecars, `catalog.lua` and
   `manifest.json`)
 

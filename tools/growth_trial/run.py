@@ -46,7 +46,7 @@ def make_world(scenario=None):
     world = Path(tempfile.mkdtemp(prefix='roads-growth-trial-'))
     trial = world / 'worldmods' / 'roads_trial'
     trial.mkdir(parents=True)
-    (world / 'worldmods' / 'roads').symlink_to(root, target_is_directory=True)
+    (world / 'worldmods' / 'country_roads').symlink_to(root, target_is_directory=True)
     for name in ('init.lua', 'service.lua', 'layout.lua'):
         (trial / name).write_bytes((here / name).read_bytes())
     shutil.copytree(root / 'src', trial / 'src')
@@ -54,9 +54,9 @@ def make_world(scenario=None):
     # roads hard-depends on Living Villages (and it on mcl_decor); link them read-only.
     for name in ('living_villages', 'mcl_decor'):
         (world / 'worldmods' / name).symlink_to(MODS / name, target_is_directory=True)
-    (trial / 'mod.conf').write_text('name = roads_trial\ndepends = roads\n')
+    (trial / 'mod.conf').write_text('name = roads_trial\ndepends = country_roads\n')
     (world / 'world.mt').write_text('gameid = mineclone2\nbackend = sqlite3\nplayer_backend = sqlite3\n'
-        'auth_backend = sqlite3\nmod_storage_backend = sqlite3\nload_mod_roads = true\nload_mod_roads_trial = true\n'
+        'auth_backend = sqlite3\nmod_storage_backend = sqlite3\nload_mod_country_roads = true\nload_mod_roads_trial = true\n'
         'load_mod_living_villages = true\nload_mod_mcl_decor = true\n')
     if scenario in ('roadside', 'village_spawn'):
         # Natural terrain (the trial's survey band is y -32..31): flat ground at 0, or default v7 with the sea pushed down.
@@ -72,7 +72,7 @@ def launch(world, phase, pass_marker, scenario):
         + ('roads_roadside_buildings = true\nroads_roadside_spacing_min = 40\nroads_roadside_spacing_max = 60\n' if scenario == 'roadside' else '') +
         f'roads_growth_automatic = {str(scenario in ("scheduler", "walking")).lower()}\nroads_trial_phase = {phase}\nroads_trial_interrupt = {args.interrupt}\nroads_trial_scenario = {scenario}\nroads_trial_roadside_cycles = {args.cycles}\n')
     # A private user path with only the games directory: other checkouts of this mod in the
-    # global mods directory would otherwise collide on the mod name "roads".
+    # global mods directory would otherwise collide on the mod name "country_roads".
     user = world / 'userpath'
     if not user.exists():
         user.mkdir()

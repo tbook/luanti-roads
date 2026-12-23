@@ -30,7 +30,7 @@ world = Path(tempfile.mkdtemp(prefix='roads-bridge-trial-'))
 worldmods = world / 'worldmods'
 trial = worldmods / 'roads_trial'
 trial.mkdir(parents=True)
-(worldmods / 'roads').symlink_to(ROOT, target_is_directory=True)
+(worldmods / 'country_roads').symlink_to(ROOT, target_is_directory=True)
 for name in ('init.lua', 'layout.lua'):
     shutil.copy2(BASE / name, trial / name)
 shutil.copytree(ROOT / 'src', trial / 'src')
@@ -73,10 +73,10 @@ t = replace(t, "elseif phase == 1 then phase_one(done, mod_storage) else phase_t
     "elseif scenario == 'bridge' then bridge_one(done, mod_storage)\n"
     "            elseif phase == 1 then phase_one(done, mod_storage) else phase_two(done, mod_storage) end")
 (trial / 'service.lua').write_text(t)
-(trial / 'mod.conf').write_text('name = roads_trial\ndepends = roads\n')
+(trial / 'mod.conf').write_text('name = roads_trial\ndepends = country_roads\n')
 (world / 'world.mt').write_text(
     'gameid = mineclone2\nbackend = sqlite3\nplayer_backend = sqlite3\nauth_backend = sqlite3\n'
-    'mod_storage_backend = sqlite3\nload_mod_roads = true\nload_mod_roads_trial = true\n')
+    'mod_storage_backend = sqlite3\nload_mod_country_roads = true\nload_mod_roads_trial = true\n')
 config = world / 'trial.conf'
 config.write_text(
     f'mg_name = {args.mg_name}\nserver_announce = false\nport = {args.port}\n'
@@ -87,7 +87,7 @@ config.write_text(
 
 print(f'Disposable {args.mg_name} {args.case} world (seed {args.seed}): {world}', flush=True)
 # A private user path with only the games directory: other checkouts of this mod in the
-# global mods directory would otherwise collide on the mod name "roads".
+# global mods directory would otherwise collide on the mod name "country_roads".
 user = world / 'userpath'
 user.mkdir()
 (user / 'games').symlink_to(Path.home() / 'Library' / 'Application Support' / 'minetest' / 'games', target_is_directory=True)

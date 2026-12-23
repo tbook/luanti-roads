@@ -15,14 +15,14 @@ for descending in (False, True):
     mods = world / "worldmods"
     trial = mods / "roads_trial"
     trial.mkdir(parents=True)
-    (mods / "roads").symlink_to(root, target_is_directory=True)
+    (mods / "country_roads").symlink_to(root, target_is_directory=True)
     (trial / "init.lua").write_bytes((Path(__file__).parent / "init.lua").read_bytes())
     (trial / "town_roads.lua").write_bytes((args.towns / "src/town_roads.lua").read_bytes())
-    (trial / "mod.conf").write_text("name = roads_trial\ndepends = roads, mcl_stairs\n")
+    (trial / "mod.conf").write_text("name = roads_trial\ndepends = country_roads, mcl_stairs\n")
     (world / "world.mt").write_text(
         "gameid = mineclone2\nbackend = sqlite3\nplayer_backend = sqlite3\n"
         "auth_backend = sqlite3\nmod_storage_backend = sqlite3\n"
-        "load_mod_roads = true\nload_mod_roads_trial = true\n")
+        "load_mod_country_roads = true\nload_mod_roads_trial = true\n")
     config = world / "trial.conf"
     config.write_text(
         "mg_name = singlenode\ncreative_mode = true\nenable_damage = false\n"

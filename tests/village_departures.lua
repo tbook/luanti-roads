@@ -87,7 +87,7 @@ local function world(options)
     local w = {h = h, record = record, villages = villages, api = api}
     function w.service()
         local adapter = departures.new_adapter({villages = villages})
-        local resolver = departures.new_resolver({access = h.access, surface = surface, ground = ground, owner = 'roads:outward'})
+        local resolver = departures.new_resolver({access = h.access, surface = surface, ground = ground, owner = 'country_roads:outward'})
         local svc = assert(outward.new({jobs = h.jobs, towns = adapter, store = h.store, now = function() return h.time end, after = h.after,
             world_config = function() return h.config end, survey = h.survey, start_survey = h.start_survey,
             exit_endpoints = resolver, new_planner = h.new_planner, compose = h.compose, start_build = h.start_build,
@@ -102,7 +102,7 @@ local function world(options)
         local s = departures.start_point(record, letter)
         local targets = {}
         for _, n in ipairs(departures.TARGETS) do targets[#targets + 1] = {x = s.x + d.x * n, z = s.z + d.z * n} end
-        local started, err = w.svc:start({settlement_id = departures.settlement_id(record.id), exit_id = letter, requester = 'roads:village',
+        local started, err = w.svc:start({settlement_id = departures.settlement_id(record.id), exit_id = letter, requester = 'country_roads:village',
             policy = {version = 1, assigned = {x = d.x, z = d.z}}, candidates = targets})
         if not started then return nil, err end
         h.run_until(function() return h.outward:status() == nil and w.svc:status() == nil end)
@@ -150,7 +150,7 @@ test('the resolver skips stations inside a building and stays on natural ground'
     local adapter = departures.new_adapter({villages = w.villages})
     local descriptor = assert(adapter:exit(assert(adapter:settlement('village:v1:0,0,0')), 'E'))
     assert(descriptor.anchor.x == 17 and descriptor.direction.x == 1 and descriptor.settlement_id == 'village:v1:0,0,0')
-    local resolver = departures.new_resolver({access = h.access, surface = surface, ground = ground, owner = 'roads:outward'})
+    local resolver = departures.new_resolver({access = h.access, surface = surface, ground = ground, owner = 'country_roads:outward'})
     local terrain = {bounds = {min_x = -80, max_x = 120, min_z = -40, max_z = 40}, get_column = function(x, z)
         if x < -80 or x > 120 or z < -40 or z > 40 then return {status = 'outside'} end
         return {status = 'ok', ground_y = 0, material = 'mcl_core:stone', band = {[1] = {kind = 'natural', material = 'mcl_core:stone', protected = false}}}
@@ -181,7 +181,7 @@ test('tall grass above the start is accepted, blocks are loaded first, and rejec
         if grass and p.y == 1 then return {name = 'mcl_flowers:tallgrass', param2 = 0} end
         return h.access.get_node(p)
     end, is_protected = h.access.is_protected}
-    local resolver = departures.new_resolver({access = access, surface = surface, ground = ground, owner = 'roads:outward',
+    local resolver = departures.new_resolver({access = access, surface = surface, ground = ground, owner = 'country_roads:outward',
         load_area = function() loaded = loaded + 1 end, log = function(l, m) logs[#logs + 1] = m end})
     assert(assert(resolver(terrain, descriptor, {x = 81, z = 0})).start.resolved.x == 17 and loaded >= 1)
     -- A node that is not loaded is named in the log.
@@ -223,7 +223,7 @@ local function add_claim(w, x, state)
 end
 local function destination_of(w, slots)
     local d = village_destinations.new({villages = w.villages, access = w.h.access, surface = surface, ground = ground,
-        owner = 'roads:growth', slots = slots})
+        owner = 'country_roads:growth', slots = slots})
     return d
 end
 
@@ -264,7 +264,7 @@ test('an interrupted building departure still counts across a restart', function
     local w = world(); local h = w.h
     local slots = slots_of(w)
     h.build_script = function() return {cancel = function() end} end   -- the builder never finishes
-    assert(w.svc:start({settlement_id = 'village:v1:0,0,0', exit_id = 'E', requester = 'roads:village',
+    assert(w.svc:start({settlement_id = 'village:v1:0,0,0', exit_id = 'E', requester = 'country_roads:village',
         policy = {version = 1, assigned = {x = 1, z = 0}}, candidates = {{x = 81, z = 0}}}))
     h.run_until(function() return w.svc.active and w.svc.active.stage == 'building' end)
     assert(slots('v1:0,0,0') == 1)
@@ -476,7 +476,7 @@ end)
 test('an arrival lands on the side facing the incoming road and avoids a departure side', function()
     local function arrival_side(w, from, with_slots)
         local dest = village_destinations.new({villages = w.villages, access = w.h.access, surface = surface, ground = ground,
-            owner = 'roads:growth', slots = with_slots and slots_of(w) or nil})
+            owner = 'country_roads:growth', slots = with_slots and slots_of(w) or nil})
         local item = assert(dest.providers.village:nearby(from, 200, 10)).items[1]
         local attachment = assert(dest.attachments.village:resolve(item, {mode = 'final', road_id = 'r'}))
         local terrain = {bounds = {min_x = -120, max_x = 120, min_z = -120, max_z = 120}, get_column = function(x, z)

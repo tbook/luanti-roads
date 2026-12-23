@@ -27,7 +27,7 @@ world = Path(tempfile.mkdtemp(prefix='roads-dock-trial-'))
 worldmods = world / 'worldmods'
 trial = worldmods / 'roads_trial'
 trial.mkdir(parents=True)
-(worldmods / 'roads').symlink_to(ROOT, target_is_directory=True)
+(worldmods / 'country_roads').symlink_to(ROOT, target_is_directory=True)
 for name in ('init.lua', 'layout.lua'):
     shutil.copy2(BASE / name, trial / name)
 shutil.copytree(ROOT / 'src', trial / 'src')
@@ -183,10 +183,10 @@ service_text = service_text.replace(
 if "elseif scenario == 'dock' then dock_one" not in service_text:
     raise SystemExit('could not wire injected dock scenario')
 (trial / 'service.lua').write_text(service_text)
-(trial / 'mod.conf').write_text('name = roads_trial\ndepends = roads\n')
+(trial / 'mod.conf').write_text('name = roads_trial\ndepends = country_roads\n')
 (world / 'world.mt').write_text(
     'gameid = mineclone2\nbackend = sqlite3\nplayer_backend = sqlite3\nauth_backend = sqlite3\n'
-    'mod_storage_backend = sqlite3\nload_mod_roads = true\nload_mod_roads_trial = true\n')
+    'mod_storage_backend = sqlite3\nload_mod_country_roads = true\nload_mod_roads_trial = true\n')
 config = world / 'trial.conf'
 config.write_text(
     f'mg_name = {args.mg_name}\nserver_announce = false\nport = {args.port}\n'

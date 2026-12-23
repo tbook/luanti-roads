@@ -47,7 +47,7 @@ local function harness(options)
         now = function() return 1000 end})
     h.adapter = adapter.new(function() return h.fake.api end, function() return h.time end)
     local function after(delay, fn) h.queue[#h.queue + 1] = {at = h.time + delay, fn = fn, order = #h.queue} end
-    h.terrain = {version = 1, owner = 'roads:outward', bounds = {min_x = -500, max_x = 500, min_y = -50, max_y = 50,
+    h.terrain = {version = 1, owner = 'country_roads:outward', bounds = {min_x = -500, max_x = 500, min_y = -50, max_y = 50,
         min_z = -500, max_z = 500}, get_column = function() return {status = 'ok', ground_y = 1, material = 'mcl_core:dirt'} end}
     h.controller = assert(lifecycle.new())
     local ops = {jobs = h.controller, towns = h.adapter, store = h.store,
@@ -185,7 +185,7 @@ test('list discovers multiple durable operations including a minor exit', functi
     local h = harness()
     h.settlement.exits[1].source = 'wall_postern'
     local function saved(exit)
-        local op = h.store:new_op(SID, exit, {settlement_id = SID, requester = 'roads:auto', source = {},
+        local op = h.store:new_op(SID, exit, {settlement_id = SID, requester = 'country_roads:auto', source = {},
             policy = {}, candidates = {}, attempts = {}, aggregate = {}})
         op.state = 'partial'; op.writes = 'some'; assert(h.store:save(SID, op)); return op.op_id
     end

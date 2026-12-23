@@ -156,7 +156,7 @@ local function fake_engine(opts)
 end
 
 local ENTRY = {id = 'test', path = 'schematics/test.mts', data_path = 'schematics/test.lua'}
-local MODPATH = '/mods/roads'
+local MODPATH = '/mods/country_roads'
 local POS = {x = 10, y = 5, z = 20}
 
 test('rot 0 places, recounts walls, restores metadata and calls only whitelisted on_construct', function()

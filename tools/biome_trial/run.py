@@ -23,12 +23,12 @@ world = Path(tempfile.mkdtemp(prefix='roads-biome-trial-'))
 worldmods = world / 'worldmods'
 trial = worldmods / 'roads_trial'
 trial.mkdir(parents=True)
-(worldmods / 'roads').symlink_to(ROOT, target_is_directory=True)
+(worldmods / 'country_roads').symlink_to(ROOT, target_is_directory=True)
 (trial / 'init.lua').write_bytes((HERE / 'init.lua').read_bytes())
-(trial / 'mod.conf').write_text('name = roads_trial\ndepends = roads, mcl_stairs\n')
+(trial / 'mod.conf').write_text('name = roads_trial\ndepends = country_roads, mcl_stairs\n')
 (world / 'world.mt').write_text(
     'gameid = mineclone2\nbackend = sqlite3\nplayer_backend = sqlite3\nauth_backend = sqlite3\n'
-    'mod_storage_backend = sqlite3\nload_mod_roads = true\nload_mod_roads_trial = true\n')
+    'mod_storage_backend = sqlite3\nload_mod_country_roads = true\nload_mod_roads_trial = true\n')
 config = world / 'trial.conf'
 config.write_text(
     f'mg_name = v7\nserver_announce = false\nport = {args.port}\n'
@@ -36,7 +36,7 @@ config.write_text(
     'roads_growth_automatic = false\n')
 (world / 'map_meta.txt').write_text(f'mg_name = v7\nseed = {args.seed}\nchunksize = 5\n[end_of_params]\n')
 print(f'Disposable v7 world (seed {args.seed}): {world}', flush=True)
-# A private user path with only the games directory avoids duplicate "roads" mods.
+# A private user path with only the games directory avoids duplicate "country_roads" mods.
 user = world / 'userpath'
 user.mkdir()
 (user / 'games').symlink_to(Path.home() / 'Library' / 'Application Support' / 'minetest' / 'games', target_is_directory=True)

@@ -140,7 +140,7 @@ return function(m)
                     local last = s.history[#s.history]
                     log('FINAL', {id = s.id, snap = last, first_jukebox = s.first_jukebox, first_fletch = s.first_fletch})
                     local guests, claimed = 0, 0
-                    for _, v in ipairs(last.beds) do if v == 'roads:guest' then guests = guests + 1 elseif v ~= '' then claimed = claimed + 1 end end
+                    for _, v in ipairs(last.beds) do if v == 'country_roads:guest' then guests = guests + 1 elseif v ~= '' then claimed = claimed + 1 end end
                     local expects = {inn = {adults = 1, guests = (#s.beds) - 1}, wayside_hut = {adults = 0, guests = #s.beds},
                         garrison_tower = {adults = 3, guests = #s.beds - 3}}
                     local expect = expects[s.id]

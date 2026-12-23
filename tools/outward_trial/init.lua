@@ -55,7 +55,7 @@ local real_connected, real_by_name = core.get_connected_players, core.get_player
 local function from_roads()
 	local info = debug.getinfo(3, "S")
 	local source = info and info.source or ""
-	return source:find("/roads/", 1, true) ~= nil
+	return source:find("/country_roads/", 1, true) ~= nil
 end
 core.get_connected_players = function()
 	if fake.present and from_roads() then return {player} end
@@ -181,7 +181,7 @@ end
 ------------------------------------------------------------------ road inspection
 local ROAD = {["mcl_core:cobble"] = 1, ["mcl_stairs:stair_cobble"] = 1, ["mcl_stairs:slab_cobble"] = 1,
 	["mcl_stairs:stair_cobble_top"] = 1, ["mcl_stairs:slab_cobble_top"] = 1}
-local adapter = dofile(core.get_modpath("roads") .. "/src/towns_adapter.lua")
+local adapter = dofile(core.get_modpath("country_roads") .. "/src/towns_adapter.lua")
 local towns_adapt = adapter.new(function() return towns_api end, function() return core.get_us_time() / 1e6 end)
 
 -- Highest road node (cobble family) of a column in [y0, y1] and its walking height.
@@ -323,7 +323,7 @@ local function collect(settlement, rects, snap)
 			report.final.exit_probe[e.id] = {seam_column = {x = x, z = z}, exclusions = kinds}
 		end
 	end
-	local served, why = roads.outward:served(settlement.id)
+	local served, why = country_roads.outward:served(settlement.id)
 	report.final.served = served
 	report.final.served_error = why and tostring(why.reason) or nil
 	report.final.operations = {}
@@ -332,7 +332,7 @@ local function collect(settlement, rects, snap)
 		local entry = served and served[L]
 		if entry and not seen[entry.op_id] then
 			seen[entry.op_id] = true
-			local op = roads.outward:operation(entry.op_id)
+			local op = country_roads.outward:operation(entry.op_id)
 			report.final.operations[#report.final.operations + 1] = op and inspect_op(op, settlement, rects) or {op_id = entry.op_id}
 		end
 	end
@@ -340,7 +340,7 @@ local function collect(settlement, rects, snap)
 	report.final.all_operations = {}
 	for _, e in ipairs(settlement.exits) do
 		for n = 1, 12 do
-			local op = roads.outward:operation(settlement.id .. "/" .. e.id .. "#" .. n)
+			local op = country_roads.outward:operation(settlement.id .. "/" .. e.id .. "#" .. n)
 			if op then
 				local item = {op_id = op.op_id, exit_id = op.exit_id, state = op.state, writes = op.writes,
 					assigned = op.policy and letter(op.policy.assigned) or nil,
@@ -373,9 +373,9 @@ local function after_town(settlement)
 	fake.pos = {x = settlement.center.x, y = settlement.center.y, z = settlement.center.z}
 	fake.present = true
 	local keys = {}
-	for k, v in pairs(roads.outward) do keys[#keys + 1] = k .. ":" .. type(v) end
+	for k, v in pairs(country_roads.outward) do keys[#keys + 1] = k .. ":" .. type(v) end
 	table.sort(keys)
-	say("roads.outward fields: " .. table.concat(keys, " "))
+	say("country_roads.outward fields: " .. table.concat(keys, " "))
 	fake.present = false
 	fake.present = true
 	local _, plan_text = command("roads_outward", "list")
@@ -397,10 +397,10 @@ local function after_town(settlement)
 	end
 	local function poll()
 		local elapsed = (core.get_us_time() - started) / 1e6
-		local active = roads.outward:status()
+		local active = country_roads.outward:status()
 		local _, auto_text = command("roads_outward_auto", "status")
 		local pending = MODE == "auto" and auto_text and tonumber(auto_text:match("(%d+)/%d+ pending")) or 0
-		local served = roads.outward:served(settlement.id) or {}
+		local served = country_roads.outward:served(settlement.id) or {}
 		local count = 0
 		for _ in pairs(served) do count = count + 1 end
 		if active then idle_polls = 0 else idle_polls = idle_polls + 1 end
@@ -413,7 +413,7 @@ local function after_town(settlement)
 			local pending
 			for _, e in ipairs(settlement.exits) do
 				if not report.extra_gates[e.id] and (e.source == "wall_gatehouse" or e.source == "street")
-						and roads.outward:eligibility(settlement.id, e.id) == "open" then
+						and country_roads.outward:eligibility(settlement.id, e.id) == "open" then
 					pending = e.id; break
 				end
 			end
