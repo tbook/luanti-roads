@@ -35,8 +35,9 @@ as implemented in `towns/src/towns_api.lua` (Towns #458/#459, merged).
 5. **Persist the intended road, wait one save interval, then build.** The
    intended road is saved with `state="building"` and read back. The service
    then waits until Luanti has committed mod storage to disk, and only then
-   starts construction. A restart turns `building` into an `interrupted` state
-   with unknown writes, which reserves that exit. Construction is never
+   starts construction. A hard crash turns `building` into an `interrupted`
+   state with unknown writes, which reserves that exit. A normal exit from the
+   game does better (see "Clean shutdown" in section 5). Construction is never
    replayed.
 
 ## 2. Towns adapter (`src/towns_adapter.lua`, pure)
@@ -360,6 +361,10 @@ builder: ok              -> built   (writes=all)   reserves its exit only (#41)
                          -> failed | cancelled (writes=none); the exit opens again
 restart: planning -> interrupted (writes=none; open, retryable)
          building -> interrupted (writes=unknown; reserves its exit)
+clean shutdown (register_on_shutdown, service:shutdown()), builder not started yet
+         (survey, search, composition, durability wait)
+                         -> interrupted (writes=none; open, seed released)
+clean shutdown with the builder running: record stays building, as after a crash
 save failure after writes may have happened -> the in-memory state (built/partial) still
          reserves, and the disk still says building, so the restart sweep makes it
          interrupted/unknown (reserves the exit)
@@ -400,6 +405,23 @@ save failure after writes may have happened -> the in-memory state (built/partia
   settlement's other exits become eligible (this is the intended change).
   Zero-write failures never block anything. Only one operation runs at a time
   because of the global slot.
+- **Clean shutdown (#243).** `service:shutdown()` is registered with
+  `core.register_on_shutdown` for both outward services (settlements and village
+  departures). If the active operation's builder has not started, nothing has
+  been written, whatever the saved record says: the operation ends as
+  `interrupted` with writes `none` through the ordinary `finish` path. That
+  saves the record, voids its growth seed (`settle_seed`, the same path as any
+  zero-write failure) and frees the slot. It schedules nothing and starts no
+  follow-up work. Once the builder has started the record stays `building`,
+  and a hard crash at any point keeps the conservative result above: the
+  durability wait is the only window where a crash reserves an exit although
+  nothing was written, and this is accepted rather than adding a durable
+  "waiting" state. That state would only help if its later `building` save were
+  itself durable before the first write, which is the same wait again. The
+  growth startup sweep (`growth:recover`) also voids any `intended` seed whose
+  operation is `interrupted` with writes `none`. A save that fails during
+  shutdown leaves the old `building` record, which stays reserved after the
+  restart.
 - **Retry.** A new explicit `start` creates a new `seq`/`op_id`. The service
   never loops or retries automatically. With the same policy and terrain it will
   probably fail the same way, and that is accepted.
@@ -417,7 +439,10 @@ save failure after writes may have happened -> the in-memory state (built/partia
   conversions. If such a save fails, log an error, keep the in-memory
   conversion (still reserving where applicable), and the next start repeats
   the sweep. No automatic build is ever replayed. Recovering a reserved
-  operation is out of scope (see Q1). Documents loaded from disk are
+  operation is out of scope (see Q1); records from earlier versions that are
+  `interrupted`/unknown stay reserved and are never compared with the world.
+  Giving an interrupted zero-write operation another try is the caller's job
+  (automatic outward roads do it, see `docs/roads_outward.md`). Documents loaded from disk are
   converted lazily on first access as well, so a conversion whose save failed
   is repeated on the next start for that settlement.
 
@@ -576,7 +601,8 @@ Resolved here with defaults, no input needed:
   typically 150-190 nodes deep, which no 64-128 node target could clear. The
   road and its target may use the unbuilt belt.
 - Outward roads use the conservative protection owner `roads:outward`.
-- Planning interrupted by a restart is retryable.
+- Planning interrupted by a restart, and any operation interrupted before its
+  builder started by a normal exit from the game, is retryable.
 - The durability wait adds about 6 s before construction.
 
 (The former manual `/roads_plan` is removed (#129), so the observation that it

@@ -965,22 +965,25 @@ test('restart mid-operation: no writes earns the fallback, unknown writes are un
         assert(#w.started == 1 and letter(w.started[1]) == 'E')
         return w, w.started[1]
     end
-    -- Writes none (planning interrupted by the restart): E retries from the other east gate.
+    -- Writes none (interrupted before construction): the attempt is given back (#243) and the same gate is retried.
     local w, first = setup()
     w.active = nil
     w.build['auto:9:9/'..first.exit_id] = {op_id = 'auto:9:9/op1', settlement_id = 'auto:9:9', exit_id = first.exit_id,
         state = 'interrupted', writes = 'none', assigned = first.policy.assigned}
+    w.state['auto:9:9'] = w.build['auto:9:9/'..first.exit_id]
     w.make(); w.run(5)
-    assert(#w.started == 2 and w.started[2].exit_id ~= first.exit_id and letter(w.started[2]) == 'E', 'fallback for E')
+    assert(#w.started == 2 and w.started[2].exit_id == first.exit_id and letter(w.started[2]) == 'E', 'retry for E')
     w.finish('built'); drain(w)
     assert(w.auto:status().pending == 0)
     local seen = {}
-    for _, r in ipairs(w.started) do assert(not seen[r.exit_id], 'no replay'); seen[r.exit_id] = true end
+    for _, r in ipairs(w.started) do if letter(r) == 'E' then seen[r.exit_id] = (seen[r.exit_id] or 0) + 1 end end
+    assert(seen[first.exit_id] == 2, 'one retry, then the operation is built')
     -- Writes unknown: E is uncertain, final and reported; nothing replays it.
     local w2, first2 = setup()
     w2.active = nil
     w2.build['auto:9:9/'..first2.exit_id] = {op_id = 'auto:9:9/op1', settlement_id = 'auto:9:9', exit_id = first2.exit_id,
         state = 'interrupted', writes = 'unknown', assigned = first2.policy.assigned}
+    w2.state['auto:9:9'] = w2.build['auto:9:9/'..first2.exit_id]
     w2.make(); drain(w2)
     local e = 0
     for _, r in ipairs(w2.started) do if letter(r) == 'E' then e = e + 1 end end
@@ -1069,6 +1072,174 @@ test('real Towns settlements get one road per direction where their exits allow'
             assert(d.status == 'served' or (d.status == 'unavailable' and d.reason), s.id..' '..L)
         end
     end
+end)
+
+-- ---------------------------------------------------------------------------
+-- Restart recovery and outcome logging (#243)
+-- ---------------------------------------------------------------------------
+local function logging(w)
+    w.logs = {}
+    return function(level, message) w.logs[#w.logs+1] = level..': '..message end
+end
+local function logged(w, needle)
+    local n = 0
+    for _, line in ipairs(w.logs) do if line:find(needle, 1, true) then n = n + 1 end end
+    return n
+end
+-- The restart as the store leaves it: the live operation becomes `state`/`writes` and the auto worker is new.
+-- When `forget` is set the operation never reached the store (the crash came before its record was saved).
+local function restart_as(w, state, writes, forget)
+    local op = w.active
+    w.active = nil
+    if op and forget then
+        w.state[op.settlement_id] = nil
+    elseif op then
+        op.active = false; op.state = state; op.writes = writes
+        op.error = {code = 'interrupted', reason = 'restart'}
+        w.build[op.settlement_id..'/'..op.exit_id] = op
+        w.state[op.settlement_id] = op
+    end
+    w.make({log = logging(w)})
+    return op
+end
+local function saved_entry(w) return deserialize(w.store.data[auto.KEY]).pending[1] end
+local function gates() return ctown('auto:9:9', 300, 0, {{'+x', 'wall_gatehouse', 0}, {'+x', 'wall_gatehouse', 12}, {'-x'}}) end
+
+test('an interrupted attempt with no writes is given back and the same exit runs again', function()
+    -- The record is the same whether a clean shutdown or a hard crash ended the survey, search or wait.
+    local w = new_world(gates())
+    assert(#w.started == 1 and letter(w.started[1]) == 'E')
+    local first = w.started[1]
+    restart_as(w, 'interrupted', 'none')
+    local snapshot
+    local original = w.service.start
+    w.service.start = function(self, request)
+        local entry = saved_entry(w)
+        snapshot = {restarts = entry.restarts, tried = entry.tried[request.exit_id], attempts = entry.dirs.E.attempts}
+        return original(self, request)
+    end
+    w.run(1)
+    local e = saved_entry(w)
+    assert(e.restarts == 1 and not e.tried[first.exit_id] and e.dirs.E.attempts == 0 and e.starts == 0, 'given back and saved')
+    assert(#w.started == 1, 'the retry waits for the next step')
+    w.run(4)
+    assert(#w.started == 2 and w.started[2].exit_id == first.exit_id)
+    -- The retry count was already durable when the retry started; the attempt counts again.
+    assert(snapshot and snapshot.restarts == 1 and snapshot.tried == true and snapshot.attempts == 1)
+    assert(logged(w, 'side E exit '..first.exit_id..': interrupted') == 1)
+end)
+
+test('retries after restarts are bounded by a saved count, then the fallback gate is used', function()
+    local w = new_world(gates())
+    local first = w.started[1]
+    for n = 1, auto.MAX_RESTARTS do
+        restart_as(w, 'interrupted', 'none')
+        w.run(4)
+        assert(w.started[#w.started].exit_id == first.exit_id and saved_entry(w).restarts == n, n)
+    end
+    assert(#w.started == auto.MAX_RESTARTS + 1)
+    restart_as(w, 'interrupted', 'none')
+    w.run(4)
+    local e = saved_entry(w)
+    assert(e.restarts == auto.MAX_RESTARTS and e.tried[first.exit_id] and e.dirs.E.attempts == 2, 'spent: not given back again')
+    local last = w.started[#w.started]
+    assert(last.exit_id ~= first.exit_id and letter(last) == 'E', 'the other east gate is the fallback')
+    assert(logged(w, 'retry limit of '..auto.MAX_RESTARTS..' is reached') == 1)
+    -- The saved count survives another restart.
+    w.make({log = logging(w)}); assert(saved_entry(w).restarts == auto.MAX_RESTARTS)
+end)
+
+test('interruptions that may have written, or that finished unseen, are not given back', function()
+    for _, writes in ipairs({'unknown', 'some'}) do
+        local w = new_world(gates())
+        local first = w.started[1]
+        restart_as(w, 'interrupted', writes)
+        w.run(3)
+        local e = saved_entry(w)
+        assert(e.tried[first.exit_id] and e.restarts == nil and e.dirs.E.outcome == 'interrupted' and e.dirs.E.attempts == 1, writes)
+        assert(logged(w, 'writes '..writes..'; the exit stays reserved') == 1, writes)
+        for i, r in ipairs(w.started) do assert(i == 1 or r.exit_id ~= first.exit_id, 'never replayed') end
+    end
+    -- It failed (no writes) before the restart but nobody collected it: that attempt stays spent.
+    local w3 = new_world(gates())
+    local f3 = w3.started[1]
+    local op = restart_as(w3, 'failed', 'none'); op.error = {code = 'bounded_no_route', reason = 'no route'}
+    w3.run(1)
+    local e3 = saved_entry(w3)
+    assert(e3.tried[f3.exit_id] and e3.restarts == nil and e3.dirs.E.outcome == 'failed' and e3.dirs.E.code == 'bounded_no_route')
+    assert(logged(w3, 'exit '..f3.exit_id..': failed (bounded_no_route: no route)') == 1)
+end)
+
+test('an attempt whose operation record was never saved is given back', function()
+    local w = new_world(gates())
+    local first = w.started[1]
+    restart_as(w, nil, nil, true)
+    w.run(4)
+    assert(#w.started == 2 and w.started[2].exit_id == first.exit_id and saved_entry(w).restarts == 1)
+end)
+
+test('documents saved before restart recovery still load and recover', function()
+    local w = new_world(gates())
+    local first = w.started[1]
+    assert(saved_entry(w).restarts == nil)
+    -- As an old world has it: dirs still say "started" and the operation was interrupted with no writes.
+    restart_as(w, 'interrupted', 'none')
+    assert(not w.auto:status().unreadable)
+    w.run(4)
+    assert(#w.started == 2 and w.started[2].exit_id == first.exit_id)
+    -- A malformed count fails closed like the rest of the document.
+    for _, bad in ipairs({'x', -1, 1.5, auto.MAX_RESTARTS + 1}) do
+        local d = deserialize(w.store.data[auto.KEY])
+        d.pending[1].restarts = bad
+        w.store.data[auto.KEY] = serialize(d)
+        w.make()
+        assert(w.auto:status().unreadable, tostring(bad))
+    end
+end)
+
+test('a failed save while giving back leaves the attempt as it was and tries again later', function()
+    local w = new_world(gates())
+    local first = w.started[1]
+    restart_as(w, 'interrupted', 'none')
+    local set = w.store.set
+    w.store.set = function() error('disk full') end
+    w.run(3)
+    assert(#w.started == 1 and saved_entry(w).dirs.E.outcome == 'started')
+    w.store.set = set
+    w.run(auto.RETRY_DELAY + 5)
+    assert(#w.started == 2 and w.started[2].exit_id == first.exit_id)
+end)
+
+test('every automatic road logs one line with settlement, side, exit, outcome and reason', function()
+    local w = new_world(ctown('auto:9:9', 300, 0, {{'+x'}, {'-x'}, {'+z'}, {'-z'}}), {busy = true})
+    w.make({log = logging(w)}); w.busy = false
+    w.run(3)
+    local seen = {}
+    for _, step in ipairs({{'built'}, {'failed', 'bounded_no_route'}, {'partial', 'partial_build'}, {'cancelled', 'cancelled'}}) do
+        assert(w.active, step[1])
+        local r = w.started[#w.started]
+        w.finish(step[1], step[2], nil)
+        if step[2] then w.build[r.settlement_id..'/'..r.exit_id].error.reason = 'reason of '..step[2] end
+        w.run(3)
+        local needle = 'outward road from auto:9:9 side '..letter(r)..' exit '..r.exit_id..': '..step[1]
+        assert(logged(w, needle) == 1, needle)
+        if step[2] then assert(logged(w, needle..' ('..step[2]..': reason of '..step[2]..')') == 1) end
+        seen[#seen+1] = step[1]
+        if step[1] == 'cancelled' then break end
+    end
+    assert(#seen == 4)
+    assert(w.logs[1]:find('^action: %[roads%] outward road from auto:9:9 side %a exit '), w.logs[1])
+    assert(w.logs[2]:find('^warning: '))
+end)
+
+test('exits skipped as unsupported are logged once per settlement', function()
+    local s = ctown('auto:9:9', 300, 0, {{'+x'}, {'-x'}, {'+z'}})
+    s.exits[3].profile[1].name = 'default:stone'   -- not a gate profile Roads can use
+    local w = new_world(s, {busy = true})
+    w.make({log = logging(w)}); w.busy = false
+    drain(w)
+    assert(logged(w, 'skip 1 unsupported exit(s): '..s.exits[3].id) == 1, table.concat(w.logs, '\n'))
+    assert(logged(w, 'unsupported exit') == 1)
 end)
 
 print('ok - '..count..' automatic outward start tests')

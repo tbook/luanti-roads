@@ -629,8 +629,38 @@ them.
 in `outward_auto/v1`; entries saved before four-direction roads existed have no `dirs`
 and start with empty records (their tried exits stay tried). After a restart the
 next step recomputes the plan from the store, so a road that was `building` stays
-reserved and its direction is served or uncertain, and an interrupted attempt is not
-repeated (its attempt was saved before `start`). **No backfill:** settlements completed
+reserved and its direction is served or uncertain. An attempt interrupted by the
+restart is looked at once, before any new start (#243): the direction still says
+`started`, and the store says what happened to that operation.
+
+- **Interrupted with no writes** (a normal exit during survey, search, composition or the
+  durability wait, or a crash during planning; also an attempt whose operation record was
+  never saved) gives the attempt back: the exit is no longer tried, the direction's
+  attempt and the start count go down by one, and the settlement's saved `restarts` count
+  goes up by one. That save happens before the exit is started again, so a crash that
+  repeats still counts. At most `auto.MAX_RESTARTS` (3) attempts per settlement are given
+  back; after that the exit stays tried and the fallback gate is used as before.
+- **Interrupted with writes `unknown` or `some`**, which includes a crash during the
+  durability wait and a build that was running, keeps the exit reserved: it is never
+  replayed and its direction is uncertain or served.
+- **Finished before the restart but not collected** records its real outcome and is not
+  retried.
+
+`restarts` is optional in the saved entry, so documents saved earlier still load. In
+worlds that already have such records, a pending settlement whose direction still says
+`started` and whose operation was interrupted with writes `none` gets its attempt back
+the same way. Interrupted/unknown records, and settlements already finished or served
+by another gate in the meantime, are left as they are: there is no migration and the
+world is not compared with the saved road.
+
+**Log lines.** Each automatic outward road logs one line when it ends, with settlement,
+side, exit, outcome and reason, for example
+`outward road from auto:1:2 side S exit -z:10:20: failed (bounded_no_route: ...)`
+(`action` level when built, `warning` otherwise), including operations found
+interrupted after a restart. Exits skipped as unsupported are logged once per settlement
+and session, with the reason Towns gave.
+
+**No backfill:** settlements completed
 before this change, or before the completion floor, are never planned
 automatically; settlements that were pending under the major-gates-only logic simply
 continue under the cardinal plan.

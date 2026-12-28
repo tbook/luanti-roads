@@ -629,6 +629,20 @@ function outward.new(ops)
         return result
     end
 
+    -- Clean shutdown (register_on_shutdown). Until the builder has started
+    -- nothing has been written, whatever the record says, so the operation ends
+    -- as interrupted with no writes and its exit, direction and growth seed are
+    -- released. Once the builder runs the record is left as it is. Never
+    -- schedules anything. A hard crash cannot run this; that record stays as
+    -- the store converts it.
+    function self:shutdown()
+        local act = self.active
+        if not act or act.builder then return false end
+        finish(act, "interrupted", "none", error_result("interrupted",
+            "the game stopped before construction started; no writes were made"))
+        return true
+    end
+
     -- Startup sweep (called once). Never builds anything.
     function self:recover()
         local summary, err = store:recover()

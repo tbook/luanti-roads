@@ -825,6 +825,89 @@ test('served: an unreadable settlement record is reported, not as an empty map',
     assert(r == nil and e and e.code == 'unreadable')
 end)
 
+-- ---------------------------------------------------------------------------
+-- Shutdown and restart of an operation that has not started building (#243)
+-- ---------------------------------------------------------------------------
+-- A growth fake that records the seed lifecycle.
+local function with_seeds(h)
+    local g = {voided = {}, prepared = 0}
+    function g.prepare(op, plan, descriptor) g.prepared = g.prepared + 1; return {seed_id = 'seed'..g.prepared} end
+    function g.verify(seed) return true end
+    function g.void(seed) g.voided[#g.voided+1] = seed.seed_id end
+    function g.claim() return nil end
+    h.ops.growth = g
+    h.service = assert(outward.new(h.ops))
+    return g
+end
+local STAGES = {
+    survey = function(h) h.hold_survey = true; assert(h.service:start(h.request())); h.run_until(function() return h.stage() == 'surveying' end) end,
+    search = function(h) assert(h.service:start(h.request())); h.run_until(function() return h.stage() == 'searching' end) end,
+    durability_wait = function(h) assert(h.service:start(h.request())); h.run_until(function() return h.stage() == 'durability_wait' end) end,
+}
+local STAGE_ORDER = {'survey', 'search', 'durability_wait'}
+
+test('clean shutdown before construction ends the operation with no writes and releases exit, direction and seed', function()
+    for _, stage in ipairs(STAGE_ORDER) do
+        local h = harness(); local g = with_seeds(h)
+        STAGES[stage](h)
+        local queued = #h.queue
+        assert(h.service:shutdown() == true, stage)
+        assert(#h.queue == queued, 'shutdown schedules nothing')
+        assert(h.service.active == nil and h.controller.active == nil, stage)
+        local op = fx.deserialize(h.storage.data[outward_store.PREFIX..SID]).operations[1]
+        assert(op.state == 'interrupted' and op.writes == 'none' and op.error.code == 'interrupted', stage)
+        if stage == 'durability_wait' then assert(g.voided[1] == 'seed1' and op.growth.state == 'void') end
+        -- Callbacks still queued must not start a builder.
+        h.run()
+        assert(#h.builds == 0, 'nothing was built')
+        -- After the restart the exit is open, its direction is not served and a new operation can run.
+        h.restart()
+        assert(h.service:eligibility(SID, EAST) == 'open' and next(h.service:served(SID)) == nil, stage)
+        assert(h.latest().state == 'interrupted' and h.latest().writes == 'none')
+        assert(h.service:start(h.request()), stage)
+    end
+end)
+
+test('shutdown once the builder runs, or with nothing active, changes nothing', function()
+    local h = harness(); local g = with_seeds(h)
+    assert(h.service:shutdown() == false)
+    to_build(h)
+    assert(h.service:shutdown() == false)
+    assert(h.service.active and #g.voided == 0)
+    local op = fx.deserialize(h.storage.data[outward_store.PREFIX..SID]).operations[1]
+    assert(op.state == 'building' and op.writes == 'unknown' and op.growth.state == 'intended')
+    -- The game then stops: the exit stays reserved and the seed is kept.
+    h.restart()
+    assert(h.service:eligibility(SID, EAST) == 'reserved' and h.latest().writes == 'unknown')
+    assert(h.service:served(SID).E.status == 'uncertain')
+end)
+
+test('hard crash: planning-time records read as no writes, the durability wait stays reserved with its seed', function()
+    for _, stage in ipairs(STAGE_ORDER) do
+        local h = harness(); local g = with_seeds(h)
+        STAGES[stage](h)
+        h.restart()
+        local s = h.latest()
+        if stage == 'durability_wait' then
+            assert(s.state == 'interrupted' and s.writes == 'unknown' and h.service:eligibility(SID, EAST) == 'reserved', stage)
+            assert(#g.voided == 0)
+        else
+            assert(s.state == 'interrupted' and s.writes == 'none' and h.service:eligibility(SID, EAST) == 'open', stage)
+        end
+    end
+end)
+
+test('a failed shutdown save leaves the durable building record reserving the exit', function()
+    local h = harness(); with_seeds(h)
+    STAGES.durability_wait(h)
+    h.storage.fail_set = true
+    assert(h.service:shutdown() == true)
+    h.storage.fail_set = nil
+    h.restart()
+    assert(h.service:eligibility(SID, EAST) == 'reserved' and h.latest().writes == 'unknown')
+end)
+
+
 test('outward service refuses incomplete dependencies', function()
     local r, e = outward.new({}); assert(not r and e.code == 'invalid_config')
     r, e = outward.new(nil); assert(not r and e.code == 'invalid_config')
