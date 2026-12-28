@@ -699,4 +699,54 @@ test('inspect_published_exit: a road exit accepts worn full blocks, a settlement
     ok,err=connectors.inspect_published_exit(desc,env(access))
     assert(not ok and err.reason=='published exit node changed',tostring(err and err.reason))
 end)
+-- Seeded exit targets under trees (#242). The target column sits at x=26 (flat
+-- exit, width 2, seam y=1) so its surface is y=1 and the tree nodes start at y=2.
+local function seeded_target(mutate)
+    return exit_resolve({x=1,z=0,p2=1},'flat',2,function(access,overrides)
+        if mutate then mutate(overrides) end
+    end)
+end
+test('seeded exit targets under leaves, a trunk and a tall canopy resolve',function()
+    local leaves={name='mcl_core:leaves',param2=0}
+    local tree={name='mcl_core:tree',param2=0}
+    local cases={
+        leaves={{'26:2:0',leaves}},
+        trunk={{'26:2:0',tree},{'26:3:0',tree}},
+        canopy={{'26:2:0',leaves},{'26:3:0',leaves},{'26:4:0',leaves},{'26:5:0',leaves},{'26:6:0',leaves}},
+    }
+    for name,nodes in pairs(cases) do
+        local p,err=seeded_target(function(o) for _,n in ipairs(nodes) do o[n[1]]=n[2] end end)
+        assert(p,name..': '..(err and err.reason or '?'))
+        assert(p.goal.ground.y==1)
+    end
+end)
+test('a seeded exit target under a trunk is cleared at the finished road end',function()
+    local p,err,terrain,_,target=seeded_target(function(o)
+        o['26:2:0']={name='mcl_core:tree',param2=0}; o['26:3:0']={name='mcl_core:tree',param2=0}
+    end)
+    assert(p,err and err.reason)
+    local search=assert(planner.new(terrain,{start=p.start.resolved,goal=p.goal.resolved,provenance=p},
+        {road_material='mcl_core:cobble'}))
+    local result=search:step({max_expansions=1000})
+    while result.status=='running' do result=search:step({max_expansions=1000}) end
+    assert(result.status=='succeeded',result.error and result.error.reason)
+    local plan,why=plans.compose(terrain,result.route,{road_material='mcl_core:cobble'})
+    assert(plan,why and why.reason)
+    local cleared={}
+    for _,w in ipairs(plan.writes) do
+        if w.x==26 and w.z==0 and w.y>=2 and w.y<=4 and w.kind=='air' then cleared[w.y]=true end
+    end
+    assert(cleared[2] and cleared[3],'trunk not cleared at the road end')
+end)
+test('seeded exit targets still reject water, structures and unknown ground',function()
+    local cases={
+        water={'26:2:0',{name='mcl_core:water_source',param2=0}},
+        structure={'26:2:0',{name='mcl_core:glass',param2=0}},
+        unknown={'26:2:0',{name='ignore',param2=0}},
+    }
+    for name,c in pairs(cases) do
+        local p=seeded_target(function(o) o[c[1]]=c[2] end)
+        assert(not p,name..' target unexpectedly accepted')
+    end
+end)
 print('ok - '..count..' connector inspection tests')

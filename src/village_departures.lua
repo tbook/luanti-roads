@@ -185,7 +185,7 @@ function departures.new_resolver(ops)
         if type(col) ~= "table" or col.status ~= "ok" then return err("invalid_endpoint", "invalid requested goal ground", {position = target}) end
         local first = {x = start.ground.x, y = start.ground.y + 0.5, z = start.ground.z}
         local second = {x = target.x, y = col.ground_y + 0.5, z = target.z}
-        return ops.surface.endpoints(terrain, first, second)
+        return ops.surface.endpoints(terrain, first, second, true)
     end
 end
 

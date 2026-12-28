@@ -467,7 +467,7 @@ function connectors.exit_endpoints(terrain,desc,target,access,load,surface,edges
     if dx*dx+dz*dz>192*192 then return fail('requested endpoints exceed 192 nodes') end
     local col=terrain.get_column(target.x,target.z)
     if type(col)~='table' or col.status~='ok' then return fail('invalid requested goal ground',target) end
-    local bg=surface.ground(terrain,{x=target.x,y=col.ground_y+0.5,z=target.z})
+    local bg=surface.ground(terrain,{x=target.x,y=col.ground_y+0.5,z=target.z},true)
     if not bg then return fail('invalid requested goal ground',target) end
     local goal_feet={x=target.x,y=bg.y+0.5,z=target.z}
     local starts={}
