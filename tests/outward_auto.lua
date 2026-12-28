@@ -1242,4 +1242,29 @@ test('exits skipped as unsupported are logged once per settlement', function()
     assert(logged(w, 'unsupported exit') == 1)
 end)
 
+test('a direction that ends without an operation starting logs its reason once', function()
+    -- A refused start: the exit stays tried, so it is logged once however long polling continues.
+    local w = new_world(ctown('auto:9:9', 300, 0, {{'+x', 'wall_gatehouse', 0}, {'+x', 'wall_gatehouse', 12}}), {busy = true})
+    w.make({log = logging(w)}); w.fail_start = 'already_reserved'; w.busy = false
+    w.run(1); w.fail_start = nil; w.busy = true
+    w.run(auto.RETRY_DELAY * 2)
+    assert(logged(w, ': refused (already_reserved: scripted)') == 1, table.concat(w.logs, '\n'))
+    assert(logged(w, 'side E exit ') == 1)
+    -- A transient failure spends nothing and logs no outcome.
+    local w2 = new_world(ctown('auto:9:9', 300, 0, {{'+x'}}), {busy = true})
+    w2.make({log = logging(w2)}); w2.fail_start = 'busy'; w2.busy = false
+    w2.run(auto.RETRY_DELAY + 3)
+    assert(logged(w2, 'outward road from') == 0)
+    -- An exit without a usable target spends its attempt and logs it once.
+    local w3 = new_world(ctown('auto:9:9', 300, 0, {{'+x', 'wall_gatehouse', 0}, {'+x', 'wall_gatehouse', 12}}), {busy = true})
+    local failing = true
+    local flaky = setmetatable({select = function(input)
+        if failing then failing = false; return nil, {code = 'no_target', reason = 'nowhere to go', exit_id = input.exit_id} end
+        return policy.select(input)
+    end}, {__index = policy})
+    w3.make({policy = flaky, log = logging(w3)}); w3.busy = false
+    w3.run(5)
+    assert(logged(w3, ': no_target (no_target: nowhere to go)') == 1 and logged(w3, 'side E exit ') == 1, table.concat(w3.logs, '\n'))
+end)
+
 print('ok - '..count..' automatic outward start tests')

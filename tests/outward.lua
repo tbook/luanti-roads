@@ -868,9 +868,8 @@ test('clean shutdown before construction ends the operation with no writes and r
     end
 end)
 
-test('shutdown once the builder runs, or with nothing active, changes nothing', function()
+test('shutdown once the builder runs changes nothing', function()
     local h = harness(); local g = with_seeds(h)
-    assert(h.service:shutdown() == false)
     to_build(h)
     assert(h.service:shutdown() == false)
     assert(h.service.active and #g.voided == 0)
@@ -907,6 +906,26 @@ test('a failed shutdown save leaves the durable building record reserving the ex
     assert(h.service:eligibility(SID, EAST) == 'reserved' and h.latest().writes == 'unknown')
 end)
 
+
+test('a done callback cannot start new work while the game is shutting down', function()
+    local h = harness()
+    STAGES.durability_wait(h)
+    local refused, started
+    h.service.active.done = function(summary)
+        started, refused = h.service:start(h.request({exit_id = NORTH}))
+    end
+    local before = h.storage.data[outward_store.PREFIX..SID]
+    assert(h.service:shutdown() == true)
+    assert(started == nil and refused.code == 'shutting_down', 'the follow-up start is refused')
+    local doc = fx.deserialize(h.storage.data[outward_store.PREFIX..SID])
+    assert(#doc.operations == 1 and doc.operations[1].exit_id == EAST and doc.operations[1].state == 'interrupted', 'no new record')
+    assert(h.service.active == nil and h.controller.active == nil)
+    -- Also with nothing active or the builder running: the service stays closed.
+    local idle = harness()
+    assert(idle.service:shutdown() == false)
+    local r, e = idle.service:start(idle.request()); assert(not r and e.code == 'shutting_down')
+    assert(idle.storage.sets == 0 and #idle.surveys == 0)
+end)
 
 test('outward service refuses incomplete dependencies', function()
     local r, e = outward.new({}); assert(not r and e.code == 'invalid_config')

@@ -412,7 +412,9 @@ save failure after writes may have happened -> the in-memory state (built/partia
   `interrupted` with writes `none` through the ordinary `finish` path. That
   saves the record, voids its growth seed (`settle_seed`, the same path as any
   zero-write failure) and frees the slot. It schedules nothing and starts no
-  follow-up work. Once the builder has started the record stays `building`,
+  follow-up work: from that moment `start` is refused with `shutting_down`
+  (even when nothing was active), so a `done` callback, such as a manual run
+  advancing to its next direction, cannot begin a new operation. Once the builder has started the record stays `building`,
   and a hard crash at any point keeps the conservative result above: the
   durability wait is the only window where a crash reserves an exit although
   nothing was written, and this is accepted rather than adding a durable

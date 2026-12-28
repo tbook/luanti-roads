@@ -657,7 +657,8 @@ world is not compared with the saved road.
 side, exit, outcome and reason, for example
 `outward road from auto:1:2 side S exit -z:10:20: failed (bounded_no_route: ...)`
 (`action` level when built, `warning` otherwise), including operations found
-interrupted after a restart. Exits skipped as unsupported are logged once per settlement
+interrupted after a restart, and a direction whose exit ended without an operation
+starting (`no_target`, or `refused` by the service), once per exit. Exits skipped as unsupported are logged once per settlement
 and session, with the reason Towns gave.
 
 **No backfill:** settlements completed

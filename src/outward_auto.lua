@@ -646,6 +646,7 @@ function auto.new(ops)
                     d.attempts = d.attempts + 1; d.last_exit = exit_id; d.outcome = "no_target"; d.code = code
                     record_last({settlement_id = entry.id, outcome = "gate", direction = L, exit_id = exit_id,
                         state = "no_target", code = code})
+                    log_outcome(entry.id, L, exit_id, "no_target", code, choice_why.reason)
                     persist()
                     return
                 end
@@ -703,6 +704,7 @@ function auto.new(ops)
                     d.outcome = "refused"; d.code = start_why.code
                     record_last({settlement_id = entry.id, outcome = "gate", direction = L, exit_id = chosen.exit_id,
                         state = "refused", code = start_why.code})
+                    log_outcome(entry.id, L, chosen.exit_id, "refused", start_why.code, start_why.reason)
                     persist()
                 end
                 return
