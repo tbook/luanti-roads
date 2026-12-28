@@ -596,3 +596,24 @@ test('the spawn lookup is ignored once an axis is saved, and a bad answer falls 
     auto_for(x, {axis_override = function() error('boom') end}).run(40)
     assert(doc_of(x).villages['v1:0,0,0'].axis == recorded)
 end)
+
+-- Village departures use the seeded target rule (#242): leaves above the target
+-- do not reject it. The start still follows the ordinary rule and is found by
+-- ops.ground.clear, which is unchanged.
+test('a village departure target under leaves resolves, and the player-style endpoint still rejects it', function()
+    local w = world(); local h = w.h
+    local adapter = departures.new_adapter({villages = w.villages})
+    local descriptor = assert(adapter:exit(assert(adapter:settlement('village:v1:0,0,0')), 'E'))
+    local terrain = {bounds = {min_x = -80, max_x = 120, min_z = -40, max_z = 40}, get_column = function(x, z)
+        if x < -80 or x > 120 or z < -40 or z > 40 then return {status = 'outside'} end
+        local above = (x == 81 and z == 0) and {kind = 'replaceable', material = 'mcl_core:leaves'}
+            or {kind = 'natural', material = 'mcl_core:stone', protected = false}
+        return {status = 'ok', ground_y = 0, material = 'mcl_core:stone', band = {[1] = above}}
+    end}
+    local resolver = departures.new_resolver({access = h.access, surface = surface, ground = ground, owner = 'country_roads:outward'})
+    local ok = assert(resolver(terrain, descriptor, {x = 81, z = 0}))
+    assert(ok.goal.resolved.x == 81 and ok.start.resolved.x == 17)
+    local first = {x = 17, y = 0.5, z = 0}
+    assert(surface.endpoints(terrain, first, {x = 81, y = 0.5, z = 0}) == nil)
+    assert(surface.endpoints(terrain, first, {x = 81, y = 0.5, z = 0}, true) ~= nil)
+end)

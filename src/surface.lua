@@ -257,19 +257,21 @@ end
 
 local function round(v) return math.floor(v + 0.5) end
 local function distance(a,b) return math.sqrt((a.x-b.x)^2 + (a.z-b.z)^2) end
-local function ground(snapshot, feet)
+-- seeded: the feet are an aim point, not a player standing spot, so leaves and
+-- trunks above it do not reject it. Water, structures and unknown ground still do.
+local function ground(snapshot, feet, seeded)
     if type(feet) ~= "table" or type(feet.x) ~= "number" or type(feet.y) ~= "number" or type(feet.z) ~= "number" then return nil end
     local x,z = round(feet.x),round(feet.z)
     local col = snapshot.get_column(x,z)
     if col.status ~= "ok" or math.abs(feet.y - (col.ground_y+0.5)) > 0.5 then return nil end
     -- VoxeLibre leaves are full walkable blocks; tallgrass and the other
     -- explicitly allowed small plants are nonwalkable and do not support feet.
-    if walkable_leaves[col.band[1].material] then return nil end
+    if not seeded and walkable_leaves[col.band[1].material] then return nil end
     return {x=x,y=col.ground_y,z=z}
 end
 surface.ground = ground
-function surface.endpoints(snapshot, first, second)
-    local a,b = ground(snapshot,first),ground(snapshot,second)
+function surface.endpoints(snapshot, first, second, seeded_goal)
+    local a,b = ground(snapshot,first),ground(snapshot,second,seeded_goal)
     if not a or not b or distance(first, second) > 192 then return error_result("invalid_endpoint", "invalid requested ground") end
     local x,z = a.x+4*round((second.x-a.x)/4), a.z+4*round((second.z-a.z)/4)
     local col = snapshot.get_column(x,z)

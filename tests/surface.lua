@@ -252,4 +252,32 @@ test("double grass and Seasons variants classify as the paired plant", function(
     set(0,2,"mcl_flowers:double_grass_top")
     assert(snap().get_column(0,0).status == "structure")
 end)
+-- Seeded targets (#242): leaves and trunks above a target do not reject it;
+-- water, structures and unknown ground still do. The player path keeps the rule.
+reset()
+set(1,1,"mcl_core:tree"); set(1,2,"mcl_core:tree")
+set(2,1,"mcl_core:tree"); set(2,2,"mcl_core:leaves"); set(2,3,"mcl_core:leaves"); set(2,4,"mcl_core:leaves")
+set(5,1,"mcl_core:leaves")
+set(6,1,"mcl_core:water_source")
+set(7,2,"mcl_core:glass")
+set(8,2,"ignore")
+test("seeded ground accepts leaves and trunks, player ground keeps the rule", function()
+    local s=snap()
+    for _,x in ipairs({1,2,5}) do
+        local feet={x=x,y=.5,z=0}
+        assert(surface.ground(s,feet)==nil and surface.ground(s,feet,true)~=nil, "column "..x)
+    end
+    -- Endpoints: the goal is seeded only when asked; the start is never seeded.
+    assert(surface.endpoints(s,{x=0,y=.5,z=0},{x=5,y=.5,z=0})==nil)
+    assert(surface.endpoints(s,{x=0,y=.5,z=0},{x=5,y=.5,z=0},true)~=nil)
+    assert(surface.endpoints(s,{x=5,y=.5,z=0},{x=0,y=.5,z=0},true)==nil)
+end)
+test("seeded ground still rejects water, structures and unknown ground", function()
+    local s=snap()
+    assert(s.get_column(6,0).status=="water" and surface.ground(s,{x=6,y=.5,z=0},true)==nil)
+    assert(s.get_column(7,0).status=="structure" and surface.ground(s,{x=7,y=.5,z=0},true)==nil)
+    assert(s.get_column(8,0).status=="unknown" and surface.ground(s,{x=8,y=.5,z=0},true)==nil)
+    assert(surface.endpoints(s,{x=0,y=.5,z=0},{x=6,y=.5,z=0},true)==nil)
+    assert(surface.endpoints(s,{x=0,y=.5,z=0},{x=8,y=.5,z=0},true)==nil)
+end)
 print("ok - " .. count .. " surface inspection tests")
