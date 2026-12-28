@@ -745,6 +745,8 @@ test('unsupported exits are not offered; an absent Towns disables the provider a
     local wide = fx.exit(fx.DIRS.west, 'flat', 2, 120, 8, -1)
     wide.columns[3] = {x = 120, z = 10}
     wide.columns[3].z = wide.columns[2].z + 1
+    wide.columns[4] = {x = 120, z = wide.columns[3].z + 1}
+    wide.columns[5] = {x = 120, z = wide.columns[4].z + 1} -- width 5 (#241: 3 is accepted)
     local good = fx.exit(fx.DIRS.west, 'flat', 2, 120, 0, -1)
     local s = fx.settlement('auto:7:7', {good, wide}, WEST_CORE)
     w.fake.records[s.id] = s; w.fake.others = {s}

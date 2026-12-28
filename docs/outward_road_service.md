@@ -64,8 +64,7 @@ read.
   - `direction` must be a cardinal unit vector, and `length` must be 1..16 with
     `#profile == length`.
   - Columns must be contiguous along `lateral = {x=-d.z, z=d.x}`, and the width
-    must be **2 or 4**. Widths 1 and 3 are rejected because the connector
-    contract supports only 2 and 4.
+    must be **2, 3 or 4**. Widths 1 and 5 or more are rejected (#241).
   - Profile vocabulary is limited to `mcl_core:cobble` with p2 0,
     `mcl_stairs:slab_cobble` with p2 0, and `mcl_stairs:stair_cobble` with p2
     either the outward facedir or its opposite. The facedirs are +Z=0, +X=1,
@@ -485,7 +484,7 @@ Cases:
   - Missing, duplicate, or width-1/3 exit; bad vocabulary or orientation.
   - Flat and graded exits in all four directions, at negative coordinates.
 - **Connectors.**
-  - Flat full-block and stair/slab exits at widths 2 and 4.
+  - Flat full-block and stair/slab exits at widths 2, 3 and 4.
   - A changed name or param2, missing support, or blocked headroom is
     rejected.
   - Lateral neighbour cobble is accepted for a published exit and still

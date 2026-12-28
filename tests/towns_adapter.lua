@@ -75,7 +75,7 @@ test('missing, duplicate, narrow, wide and misoriented exits are rejected', func
     end
     local cases = {
         function(x) x.columns = {x.columns[1]} end,                              -- width 1
-        function(x) x.columns = {{x=0, z=0}, {x=0, z=1}, {x=0, z=2}} end,         -- width 3
+        function(x) x.columns = {{x=0, z=0}, {x=0, z=1}, {x=0, z=2}, {x=0, z=3}, {x=0, z=4}} end, -- width 5
         function(x) x.columns = {{x=0, z=0}, {x=0, z=2}} end,                     -- gap
         function(x) x.columns = {{x=0, z=0}, {x=1, z=1}} end,                     -- not across
         function(x) x.direction = {x=1, z=1} end,
