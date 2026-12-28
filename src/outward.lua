@@ -78,6 +78,7 @@ function outward.new(ops)
     end
     local jobs, towns, store = ops.jobs, ops.towns, ops.store
     local self = {active = nil}
+    local stopping = false -- set by shutdown(): nothing new may start
     local next_token = 0
     -- Display-only geometry stays out of the durable operation record.
     local preview_geometry = {}
@@ -507,6 +508,7 @@ function outward.new(ops)
     end
 
     function self:start(request)
+        if stopping then return nil, error_result("shutting_down", "the game is shutting down; no new outward road can start") end
         local bad = validate(request)
         if bad then return nil, bad end
         local settlement, err = towns:settlement(request.settlement_id)
@@ -627,6 +629,23 @@ function outward.new(ops)
             end
         end
         return result
+    end
+
+    -- Clean shutdown (register_on_shutdown). Until the builder has started
+    -- nothing has been written, whatever the record says, so the operation ends
+    -- as interrupted with no writes and its exit, direction and growth seed are
+    -- released. Once the builder runs the record is left as it is. Never
+    -- schedules anything, and every later start is refused. A hard crash cannot
+    -- run this; that record stays as the store converts it.
+    function self:shutdown()
+        -- From here no request may start: a done callback (a manual run advancing
+        -- to its next direction) would otherwise begin new work while stopping.
+        stopping = true
+        local act = self.active
+        if not act or act.builder then return false end
+        finish(act, "interrupted", "none", error_result("interrupted",
+            "the game stopped before construction started; no writes were made"))
+        return true
     end
 
     -- Startup sweep (called once). Never builds anything.

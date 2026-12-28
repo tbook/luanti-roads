@@ -421,6 +421,14 @@ do
         new_planner=ops.new_planner,compose=ops.compose,start_build=ops.start_build,wrap_terrain=towns_adapter.wrap_terrain,
         save_interval=outward_ops.save_interval,growth=growth_service.hooks,log=outward_ops.log})
     if not departure_service then error("[roads] cannot initialize village departures: "..tostring(departure_error.reason)) end
+    -- Leaving the game normally: an outward operation whose builder has not started has written
+    -- nothing, so it ends as interrupted with no writes and gives its exit and growth seed back.
+    core.register_on_shutdown(function()
+        for _,s in ipairs({service,departure_service}) do
+            local ok,why=pcall(s.shutdown,s)
+            if not ok then core.log("warning","[roads] outward shutdown failed: "..tostring(why)) end
+        end
+    end)
     village_slots=village_departures.new_slots({served=function(id) return departure_service:served(id) end,
         claims=function(prefix,limit) return growth_db:claims_with_prefix(prefix,limit) end})
     local departure_auto,departure_auto_error=village_departures_auto.new({enabled=village_departures_enabled,now=now,

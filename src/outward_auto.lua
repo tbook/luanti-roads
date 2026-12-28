@@ -15,7 +15,11 @@
 -- single job slot. A direction gets at most two attempts (the best exit, then one
 -- fallback excluding tried exits); four is a cap, and extra gates stay available
 -- to the manual command. The settlement completes when every direction is
--- served, uncertain, out of attempts or unavailable. Pure: the clock, storage,
+-- served, uncertain, out of attempts or unavailable. A restart loses the running
+-- operation; the first step afterwards looks at every direction still saved as
+-- "started" (#243). One interrupted with no writes gives its attempt back (bounded by
+-- the persisted per-settlement `restarts` count); anything that may have written stays
+-- reserved. Each outward road logs one line with its outcome. Pure: the clock, storage,
 -- players, Towns, policy, cardinal planner and service are injected.
 local auto = {}
 
@@ -30,6 +34,7 @@ auto.MAX_SEEN = 4096         -- persisted seen settlement ids (then detection st
 auto.MAX_PENDING = 16        -- persisted accepted settlements
 auto.MAX_STARTS = 8          -- gate roads started per settlement
 auto.MAX_TRANSIENT = 5       -- transient start failures tolerated per settlement
+auto.MAX_RESTARTS = 3        -- attempts per settlement given back after a restart interrupted them with no writes
 auto.RETRY_DELAY = 30        -- seconds before retrying after a transient failure
 auto.HOLD_BACKOFF = {30, 60, 120, 240, 300} -- seconds a settlement waits after a possible town site blocked a road
 auto.QUIET = 300             -- seconds after ANY road job (growth, outward, departure) releases the shared slot
@@ -76,6 +81,7 @@ function auto.new(ops)
     local current = nil            -- {settlement_id, exit_id, op_id, direction}
     local plans = {}               -- settlement id -> last per-direction summary (memory only)
     local held = {}                -- settlement id -> {count, until}: waiting for a possible town site (memory only)
+    local logged_unsupported = {}  -- settlement id -> true: its unsupported exits were logged this session
     local retry_after, last_busy = 0, nil
     local next_step, next_poll = 0, 0
     local cursor = 0
@@ -98,6 +104,9 @@ function auto.new(ops)
         for _, key in ipairs(d.cells) do if type(key) ~= "string" then return false end end
         for _, e in ipairs(d.pending) do
             if type(e) ~= "table" or type(e.id) ~= "string" or type(e.tried) ~= "table" then return false end
+            -- `restarts` is absent in entries saved before restart recovery: it starts at zero.
+            if e.restarts ~= nil and (not finite(e.restarts) or e.restarts < 0 or e.restarts ~= math.floor(e.restarts)
+                or e.restarts > auto.MAX_RESTARTS) then return false end
             -- `dirs` is absent in entries saved before cardinal roads: they start empty.
             if e.dirs ~= nil then
                 if type(e.dirs) ~= "table" then return false end
@@ -317,6 +326,7 @@ function auto.new(ops)
         for i, e in ipairs(doc.pending) do if e == entry then index = i; break end end
         if not index then return true end
         plans[entry.id] = nil
+        logged_unsupported[entry.id] = nil
         local previous_last = doc.last
         table.remove(doc.pending, index)
         local last = {settlement_id = entry.id, outcome = outcome, starts = entry.starts, at = ops.time()}
@@ -341,6 +351,16 @@ function auto.new(ops)
             if (p.x - c.x) ^ 2 + (p.z - c.z) ^ 2 <= radius * radius then return true end
         end
         return false
+    end
+
+    -- One line per outward road: settlement, side, exit, outcome and reason.
+    local function log_outcome(settlement_id, direction, exit_id, outcome, code, reason)
+        local text = "[roads] outward road from " .. tostring(settlement_id) .. " side " .. tostring(direction or "?")
+            .. " exit " .. tostring(exit_id) .. ": " .. tostring(outcome)
+        if code or reason then
+            text = text .. " (" .. tostring(code or "-") .. (reason and (": " .. tostring(reason):sub(1, 300)) or "") .. ")"
+        end
+        log(outcome == "built" and "action" or "warning", text)
     end
 
     local function collect(now)
@@ -378,6 +398,9 @@ function auto.new(ops)
         elseif entry then
             held[entry.id] = nil
         end
+        if not detail.hold then
+            log_outcome(cur.settlement_id, cur.direction, cur.exit_id, state, detail.code, latest and latest.error and latest.error.reason)
+        end
         if d and d.last_exit == cur.exit_id then d.outcome = state; d.code = detail.code end
         if state == "cancelled" and entry then
             -- An administrator cancelled it: stop this settlement rather than overrule that.
@@ -387,6 +410,58 @@ function auto.new(ops)
             if not ok then log("warning", "[roads] automatic outward state not saved: " .. tostring(why.reason)) end
         end
         return true
+    end
+
+    -- After a restart `current` is gone, yet a direction still saved as "started" had an
+    -- operation in flight. Look at what the store says became of it. An operation that
+    -- was interrupted with no writes (or never recorded) gives its attempt back, up to
+    -- MAX_RESTARTS per settlement; the count is saved together with the give-back, before
+    -- the exit is started again, so a hard crash during the retry still counts. Anything
+    -- that may have written keeps its exit tried and reserved. Never builds anything.
+    local function settle_restarted(entry, L, d)
+        local exit_id = d.last_exit
+        local status = ops.service:status(entry.id)
+        local op = status and status.exit_id == exit_id and not status.active and status or nil
+        local before = {tried = copy(entry.tried), dirs = copy(entry.dirs), starts = entry.starts, restarts = entry.restarts}
+        local outcome, code, reason = "interrupted", "interrupted", nil
+        if op and op.state ~= "interrupted" then
+            -- It finished before the restart but was never collected.
+            outcome, code, reason = op.state, op.error and op.error.code, op.error and op.error.reason
+        elseif op and op.writes ~= "none" then
+            reason = "the restart interrupted it with writes " .. tostring(op.writes) .. "; the exit stays reserved"
+        elseif (entry.restarts or 0) >= auto.MAX_RESTARTS then
+            reason = "the restart interrupted it with no writes, but the retry limit of " .. auto.MAX_RESTARTS
+                .. " is reached; the exit stays tried"
+        else
+            entry.restarts = (entry.restarts or 0) + 1
+            entry.tried[exit_id] = nil
+            entry.starts = math.max(0, entry.starts - 1)
+            d.attempts = math.max(0, d.attempts - 1)
+            reason = "the restart interrupted it with no writes; the exit will be tried again (retry " .. entry.restarts
+                .. " of " .. auto.MAX_RESTARTS .. ")"
+        end
+        d.outcome = outcome; d.code = code
+        record_last({settlement_id = entry.id, outcome = "gate", direction = L, exit_id = exit_id, state = outcome, code = code})
+        local ok, why = persist()
+        if not ok then
+            entry.tried, entry.dirs, entry.starts, entry.restarts = before.tried, before.dirs, before.starts, before.restarts
+            retry_after = ops.now() + auto.RETRY_DELAY
+            last_error = why
+            log("warning", "[roads] automatic outward state not saved: " .. tostring(why.reason))
+            return
+        end
+        log_outcome(entry.id, L, exit_id, outcome, code, reason)
+    end
+    local function settle_restarts()
+        for _, entry in ipairs(doc.pending) do
+            for L, d in pairs(entry.dirs) do
+                if d.outcome == "started" and type(d.last_exit) == "string" then
+                    settle_restarted(entry, L, d)
+                    return true
+                end
+            end
+        end
+        return false
     end
 
     -- Per-direction bookkeeping of one pending entry. entry.dirs[L] (L = N, E, S, W) is
@@ -433,14 +508,16 @@ function auto.new(ops)
             return nil, {transient = true, state = "unreadable", code = "blocked",
                 reason = "the outward record of " .. settlement.id .. " cannot be read: " .. tostring(served_why and served_why.reason)}
         end
-        local exits, states, operations = {}, {}, {}
+        local exits, states, operations, unsupported = {}, {}, {}, {}
         for _, id in ipairs(ids) do
             local desc, why = ops.towns:exit(settlement, id)
             if not desc then
                 exits[#exits + 1] = {id = id, unsupported = type(why) == "table" and type(why.reason) == "string"
                     and why.reason ~= "" and why.reason or "unsupported exit"}
+                unsupported[#unsupported + 1] = id .. " (" .. exits[#exits].unsupported .. ")"
             elseif not VECTOR_LETTER(desc.direction) or type(desc.anchor) ~= "table" then
                 exits[#exits + 1] = {id = id, unsupported = "the exit has no cardinal direction or anchor"}
+                unsupported[#unsupported + 1] = id .. " (" .. exits[#exits].unsupported .. ")"
             else
                 exits[#exits + 1] = {id = id, source = desc.source, direction = desc.direction, anchor = desc.anchor}
                 local state
@@ -457,6 +534,12 @@ function auto.new(ops)
                 end
                 states[id] = state
             end
+        end
+        -- Once per settlement and session, say which exits are skipped as unsupported.
+        if #unsupported > 0 and not logged_unsupported[settlement.id] then
+            logged_unsupported[settlement.id] = true
+            log("warning", "[roads] outward roads from " .. settlement.id .. " skip " .. #unsupported
+                .. " unsupported exit(s): " .. table.concat(unsupported, "; "):sub(1, 600))
         end
         for L, v in pairs(served) do
             if type(v) == "table" and type(v.exit_id) == "string" then
@@ -493,6 +576,7 @@ function auto.new(ops)
                 return
             end
         end
+        if settle_restarts() then return end
         if ops.slot_busy() then return end
         local players = positions()
         if #players == 0 then return end
@@ -562,6 +646,7 @@ function auto.new(ops)
                     d.attempts = d.attempts + 1; d.last_exit = exit_id; d.outcome = "no_target"; d.code = code
                     record_last({settlement_id = entry.id, outcome = "gate", direction = L, exit_id = exit_id,
                         state = "no_target", code = code})
+                    log_outcome(entry.id, L, exit_id, "no_target", code, choice_why.reason)
                     persist()
                     return
                 end
@@ -619,6 +704,7 @@ function auto.new(ops)
                     d.outcome = "refused"; d.code = start_why.code
                     record_last({settlement_id = entry.id, outcome = "gate", direction = L, exit_id = chosen.exit_id,
                         state = "refused", code = start_why.code})
+                    log_outcome(entry.id, L, chosen.exit_id, "refused", start_why.code, start_why.reason)
                     persist()
                 end
                 return
