@@ -13,6 +13,3 @@ Media paths:
 Attribution for the schematics, including the MysticTempest schematics
 `small_house.mts` and `farm.mts`, is in
 [schematics/roadside/NOTICE.md](schematics/roadside/NOTICE.md).
-
-All code (`init.lua`, `src/`, `tests/`, `tools/`) is licensed under GPL-3.0-or-later;
-see [LICENSE](LICENSE).
