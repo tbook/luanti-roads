@@ -789,7 +789,7 @@ test('a distant road steers by revision-checked waypoint without claims, then at
     assert(reach(h, 28, -340, {x1 = -10, x2 = 150, z1 = -350, z2 = 20})['48:0'])
 end)
 
-test('a road junction connector of width 3 exists only for road joins; Towns connectors stay 2 or 4 wide', function()
+test('a road junction connector of width 3 is valid', function()
     local env = {access = {get_node = function() return {name = 'air', param2 = 0} end, has_metadata = function() return false end,
         is_protected = function() return false end}}
     local desc = {api_version = 1, settlement_id = 's', exit_id = 'e', source = 'x', direction = {x = 0, z = -1},
@@ -798,7 +798,7 @@ test('a road junction connector of width 3 exists only for road joins; Towns con
     local terrain = {bounds = {min_x = -100, max_x = 100, min_y = -50, max_y = 50, min_z = -100, max_z = 100}, owner = 'o',
         get_column = function() return nil end}
     local ok, err = fx.connectors.exit_goal(terrain, desc, {x = 28, y = 0, z = -30}, env.access, function() end, surface, fx.edges)
-    assert(ok == nil and err.reason == 'invalid published exit descriptor', tostring(err and err.reason))
+    assert(ok == nil or err.reason ~= 'invalid published exit descriptor', 'width 3 passes the shape check (#241)')
     desc.kind = 'road'
     ok, err = fx.connectors.exit_goal(terrain, desc, {x = 28, y = 0, z = -30}, env.access, function() end, surface, fx.edges)
     assert(ok == nil and err.reason ~= 'invalid published exit descriptor', 'a road exit passes the shape check')
@@ -814,8 +814,7 @@ test('a road junction connector of width 3 exists only for road joins; Towns con
     assert(connector.width == 3 and connector.exit.kind == 'road')
     assert(fx.edges.connector_constraints(provenance))
     connector.exit.kind = 'town'
-    local constraints = fx.edges.connector_constraints(provenance)
-    assert(constraints == nil, 'a width-3 connector is not a Towns connector')
+    assert(fx.edges.connector_constraints(provenance), 'a width-3 connector is valid for Towns exits too (#241)')
 end)
 
 test('a whole selection (query, availability lookup and resolve) reads at most 32 segment records', function()

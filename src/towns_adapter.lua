@@ -247,8 +247,8 @@ function adapter.new(get_api, now)
         for i = 2, #offsets do
             if offsets[i] ~= offsets[i - 1] + 1 then return err("unsupported_exit", "exit columns are not contiguous") end
         end
-        if #offsets ~= 2 and #offsets ~= 4 then
-            return err("unsupported_exit", "exit width " .. #offsets .. " is unsupported; only 2 or 4 nodes are connectable")
+        if #offsets < 2 or #offsets > 4 then
+            return err("unsupported_exit", "exit width " .. #offsets .. " is unsupported; only 2 to 4 nodes are connectable")
         end
         local profile = {}
         for i, p in ipairs(found.profile) do

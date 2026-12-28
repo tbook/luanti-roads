@@ -51,7 +51,7 @@ heading and rejects conflicting overlapping surface heights. The swept
 raster (three nodes wide for cardinal edges, four per row for diagonal edges)
 can overlap the preceding segment even when centerlines meet at one point. Direction matching alone does not establish a valid seam.
 
-Current Towns connector v1 accepts cardinal strips of width 2 or 4 and a flat
+Current Towns connector v1 accepts cardinal strips of width 2, 3 or 4 and a flat
 transition. It forbids operations touching its preserved nodes. It is not a
 generic continuation or junction representation. Plans v1/v2 and the current
 manual commands must retain their existing behavior.
@@ -674,7 +674,7 @@ of the design above:
   (the anchor, at the exit's first-row height), `direction` the published outward
   vector and `revision` a digest of the normalized exit plus its settlement's core
   and structures, so a change to either makes the descriptor stale. Exits the
-  connector cannot honour (width other than 2 or 4, off-vocabulary profile) are not
+  connector cannot honour (width other than 2 to 4, off-vocabulary profile) are not
   offered. The adapter honours `limit` (1..32); more settlements than the limit is
   `truncated`, exactly 32 (towns_api's own maximum) is `possible`. The provider is
   absent when `towns_api` is not installed (directional growth, `scan` reports it)
@@ -765,7 +765,7 @@ paths are unchanged. Interpretations of the design above:
   preserved patch is read from the world, so an edited or missing road node refuses the join.
 - **Geometry.** The join reuses the plan-v3 goal connector (`published_exit` origin) with a
   synthesized exit: three rows of the target road across its full width, three wide. `exit.kind =
-  "road"` is the only case where `edges.connector_constraints` accepts width 3; Towns stays 2 or 4.
+  "road"` marks it; `edges.connector_constraints` accepts widths 2 to 4 for any exit (#241).
   The flat transition and 3x3 landing cap start one row beyond that patch and bridge offset
   lattices (lateral shift up to 3, 1-8 rows). Road exits carry no `footprint` rectangle, so the
   Towns-style "landing outside the destination footprint" check does not apply to them; what keeps

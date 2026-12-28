@@ -426,8 +426,7 @@ local function valid_descriptor(desc)
     local o=desc.offsets
     if not integral(o.min) or not integral(o.max) or o.min>0 or o.max<0 then return false end
     local width=o.max-o.min+1
-    -- A road junction (kind 'road') is as wide as the roads themselves.
-    if width~=2 and width~=4 and not (width==3 and desc.kind=='road') then return false end
+    if width<2 or width>4 then return false end
     if not integral(desc.length) or desc.length<1 or desc.length>16 or #desc.profile~=desc.length then return false end
     for _,entry in ipairs(desc.profile) do
         if type(entry)~='table' or not integral(entry.y) or type(entry.name)~='string'
