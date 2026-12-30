@@ -50,7 +50,7 @@ def main():
                     else USER_DATA / 'mods/towns', help='Towns mod source directory (read only)')
     ap.add_argument('--settings-from', type=Path, default=USER_DATA / 'worlds/TownsWorkshop',
                     help='world whose world.mt names the mods to copy (only world.mt is read)')
-    ap.add_argument('--mode', choices=('auto', 'manual'), default='auto')
+    ap.add_argument('--mode', choices=('auto', 'manual', 'paths'), default='auto')
     ap.add_argument('--map-seed', default='2014')
     ap.add_argument('--port', type=int, default=30126)
     ap.add_argument('--max-cells', type=int, default=12)

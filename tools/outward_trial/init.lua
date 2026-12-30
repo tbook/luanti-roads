@@ -6,6 +6,9 @@
 -- scripted player stands near it (no client is involved), then either the automatic path
 -- (setting roads_outward_automatic, mode "auto") or the manual command (mode "manual":
 -- /roads_outward list, then /roads_outward all) builds the roads through the real service.
+-- Mode "paths" runs the manual command first, then /roads_outward paths (local paths, #249) and
+-- inspects each path against the real nodes: length, whether the walk reaches a main road,
+-- node types, headroom and width.
 -- Afterwards each served direction is inspected against the real nodes. The Towns footprint
 -- (outline or core, and structures rectangles) is hashed node by node before and after, so any change to
 -- town nodes is reported. Result: <world>/outward-trial.json. Exit status through the file only.
@@ -14,6 +17,8 @@ local MAX_CELLS = tonumber(core.settings:get("roads_trial_max_cells")) or 12
 local CELL_WAIT = tonumber(core.settings:get("roads_trial_cell_wait")) or 240
 local ROAD_WAIT = tonumber(core.settings:get("roads_trial_road_wait")) or 900
 local MIN_EXITS = tonumber(core.settings:get("roads_trial_min_exits")) or 3
+-- Re-run only /roads_outward paths in a world that already has its main roads (kept from an earlier run).
+local PATHS_ONLY = core.settings:get_bool("roads_trial_paths_only", false)
 local OUT = core.get_worldpath() .. "/outward-trial.json"
 local NAME = "trialplayer"
 local report = {mode = MODE, cells = {}, errors = {}, log = {}}
@@ -37,8 +42,8 @@ local function finish(status)
 	core.request_shutdown("trial finished", false, 0)
 end
 
-if type(towns_api) ~= "table" or type(roads) ~= "table" then
-	fail("towns_api or roads is not defined")
+if type(towns_api) ~= "table" or type(country_roads) ~= "table" then
+	fail("towns_api or country_roads is not defined")
 	return finish("fail")
 end
 
@@ -55,7 +60,8 @@ local real_connected, real_by_name = core.get_connected_players, core.get_player
 local function from_roads()
 	local info = debug.getinfo(3, "S")
 	local source = info and info.source or ""
-	return source:find("/country_roads/", 1, true) ~= nil
+	local base = core.get_modpath("country_roads")
+	return base ~= nil and source:find(base, 1, true) ~= nil
 end
 core.get_connected_players = function()
 	if fake.present and from_roads() then return {player} end
@@ -231,6 +237,111 @@ local function walk(desc, centerline)
 	return {reached = false, visited = visited}
 end
 
+-- Local paths (#249): grass path blocks plus cobble stairs and slabs, walked in both directions
+-- like tests/track_walk.lua (heights in half nodes; a stair's param2 points at its high half).
+local PATHY = {["mcl_core:grass_path"] = "full", ["mcl_stairs:stair_cobble"] = "stair", ["mcl_stairs:slab_cobble"] = "slab",
+	["mcl_core:cobble"] = "full"}
+local FACING = {[1] = {1, 0}, [0] = {0, 1}, [3] = {-1, 0}, [2] = {0, -1}}
+local function surface_at(x, z, y0, y1)
+	for y = y1, y0, -1 do
+		local node = core.get_node({x = x, y = y, z = z})
+		local kind = PATHY[node.name]
+		if kind then return {x = x, y = y, z = z, kind = kind, param2 = node.param2, name = node.name} end
+	end
+end
+local function half_height(c, sx, sz)
+	if c.kind == "full" then return 2 * c.y + 1 end
+	if c.kind == "slab" then return 2 * c.y end
+	local f = FACING[c.param2 % 4]
+	return 2 * c.y + ((sx * f[1] + sz * f[2]) > 0 and 1 or 0)
+end
+local function can_step(a, b)
+	local dx, dz = b.x - a.x, b.z - a.z
+	for _, s in ipairs({-1, 1}) do
+		local ax, az, bx, bz
+		if dx ~= 0 then ax, az, bx, bz = dx, s, -dx, s else ax, az, bx, bz = s, dz, s, -dz end
+		if math.abs(half_height(a, ax, az) - half_height(b, bx, bz)) > 1 then return false end
+	end
+	return true
+end
+
+local function inspect_path(op, settlement)
+	local item = {op_id = op.op_id, exit_id = op.exit_id, state = op.state, writes = op.writes,
+		error = op.error and (tostring(op.error.code) .. ": " .. tostring(op.error.reason)) or nil}
+	local road = op.road
+	if not road then return item end
+	local desc = towns_adapt:exit(settlement, op.exit_id)
+	if not desc then item.problem = "exit descriptor missing"; return item end
+	local d, line = desc.direction, road.centerline
+	item.length, item.metrics, item.write_count = #line, road.metrics, road.write_count
+	item.exit = {source = desc.source, width = #(desc.columns or {}), length = desc.length, anchor = desc.anchor}
+	item.start, item.finish = line[1], line[#line]
+	local x1, x2, z1, z2 = 1e9, -1e9, 1e9, -1e9
+	for _, p in ipairs(line) do x1, x2, z1, z2 = math.min(x1, p.x), math.max(x2, p.x), math.min(z1, p.z), math.max(z2, p.z) end
+	x1, x2, z1, z2 = x1 - 12, x2 + 12, z1 - 12, z2 + 12
+	core.load_area({x = x1, y = desc.anchor.y - 30, z = z1}, {x = x2, y = desc.anchor.y + 30, z = z2})
+	-- Row L - 1 of the ramp is where a player stands before the path.
+	local ramp = {}
+	for n = 0, desc.length - 1 do
+		for _, c in ipairs(desc.columns) do ramp[(c.x + d.x * n) .. "," .. (c.z + d.z * n)] = n end
+	end
+	local queue, seen, head = {}, {}, 1
+	for _, c in ipairs(desc.columns) do
+		local x, z = c.x + d.x * (desc.length - 1), c.z + d.z * (desc.length - 1)
+		local ry = desc.profile[desc.length].y
+		local s = surface_at(x, z, ry - 2, ry + 2)
+		if s then queue[#queue + 1] = s; seen[x .. "," .. z] = true end
+	end
+	-- Only cells within one node of the centreline count for the node tally and the step check.
+	local near = {}
+	for _, p in ipairs(line) do
+		for dx = -1, 1 do for dz = -1, 1 do near[(p.x + dx) .. "," .. (p.z + dz)] = true end end
+	end
+	local names, visited, reached, worst = {}, 0, nil, nil
+	while queue[head] do
+		local c = queue[head]; head = head + 1; visited = visited + 1
+		if c.name ~= "mcl_core:cobble" and near[c.x .. "," .. c.z] then names[c.name] = (names[c.name] or 0) + 1 end
+		if c.name == "mcl_core:cobble" and not ramp[c.x .. "," .. c.z] and not reached then reached = {x = c.x, y = c.y, z = c.z} end
+		for _, n in ipairs({{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) do
+			local nx, nz = c.x + n[1], c.z + n[2]
+			local k = nx .. "," .. nz
+			if not seen[k] and nx >= x1 and nx <= x2 and nz >= z1 and nz <= z2 and visited < 6000 then
+				local s = surface_at(nx, nz, c.y - 2, c.y + 2)
+				if s and math.abs(s.y - c.y) <= 1 then
+					if can_step(c, s) and can_step(s, c) then
+						seen[k] = true; queue[#queue + 1] = s
+					elseif near[c.x .. "," .. c.z] and near[s.x .. "," .. s.z] then
+						worst = worst or {from = {x = c.x, y = c.y, z = c.z, name = c.name}, to = {x = s.x, y = s.y, z = s.z, name = s.name}}
+					end
+				end
+			end
+		end
+	end
+	item.walk_visited, item.walk_reached_road, item.node_types, item.first_unwalkable_step = visited, reached, names, worst
+	-- Every centreline cell is a path node with three clear nodes above and a second path node beside it.
+	local missing, blocked, narrow = 0, 0, 0
+	local on_line = {}
+	for _, p in ipairs(line) do on_line[p.x .. "," .. p.z] = true end
+	for _, p in ipairs(line) do
+		local s = surface_at(p.x, p.z, p.y - 2, p.y + 2)
+		if not s or s.y ~= p.y then missing = missing + 1 end
+		for dy = 1, 3 do
+			if core.get_node({x = p.x, y = p.y + dy, z = p.z}).name ~= "air" then blocked = blocked + 1; break end
+		end
+		local wide = false
+		for _, n in ipairs({{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) do
+			local nx, nz = p.x + n[1], p.z + n[2]
+			if not on_line[nx .. "," .. nz] then
+				local b = surface_at(nx, nz, p.y - 1, p.y + 1)
+				if b and b.y == p.y and b.name ~= "mcl_core:cobble" then wide = true end
+			end
+		end
+		if not wide then narrow = narrow + 1 end
+	end
+	item.cells_without_path_node, item.cells_without_headroom, item.cells_without_second_lane = missing, blocked, narrow
+	return item
+end
+
 local function inspect_op(op, settlement, rects)
 	local item = {op_id = op.op_id, exit_id = op.exit_id, state = op.state, writes = op.writes,
 		assigned = op.policy and op.policy.assigned and letter(op.policy.assigned) or nil,
@@ -354,6 +465,15 @@ local function collect(settlement, rects, snap)
 			end
 		end
 	end
+	if MODE == "paths" then
+		report.final.paths = {}
+		for _, e in ipairs(settlement.exits) do
+			for n = 1, 12 do
+				local op = country_roads.outward:operation(settlement.id .. "/" .. e.id .. "#" .. n)
+				if op and op.kind == "local_path" then report.final.paths[#report.final.paths + 1] = inspect_path(op, settlement) end
+			end
+		end
+	end
 	report.final.damage = compare(snap, rects)
 	local _, text = command("roads_outward_auto", "status")
 	report.final.auto_status = text
@@ -385,7 +505,10 @@ local function after_town(settlement)
 	local started = core.get_us_time()
 	local idle_polls = 0
 	local began = false
-	if MODE == "manual" then
+	if PATHS_ONLY then
+		fake.present = true
+		began = true
+	elseif MODE == "manual" or MODE == "paths" then
 		fake.present = true
 		local ok, text = command("roads_outward", "all")
 		report.manual_start = tostring(text)
@@ -397,7 +520,7 @@ local function after_town(settlement)
 	end
 	local function poll()
 		local elapsed = (core.get_us_time() - started) / 1e6
-		local active = country_roads.outward:status()
+		local active = country_roads.outward:status() or (country_roads.paths and country_roads.paths:status())
 		local _, auto_text = command("roads_outward_auto", "status")
 		local pending = MODE == "auto" and auto_text and tonumber(auto_text:match("(%d+)/%d+ pending")) or 0
 		local served = country_roads.outward:served(settlement.id) or {}
@@ -407,6 +530,16 @@ local function after_town(settlement)
 		local done
 		if MODE == "auto" then done = (not active) and pending == 0 and idle_polls >= 5 and elapsed > 30
 		else done = (not active) and idle_polls >= 5 end
+		if began and done and MODE == "paths" and not report.paths_started then
+			report.paths_started = true
+			report.main_seconds = elapsed
+			local ok, text = command("roads_outward", "paths")
+			report.paths_start = tostring(text)
+			say("roads_outward paths: " .. tostring(ok) .. " " .. tostring(text))
+			idle_polls = 0
+			if not ok then report.paths_done = true end
+			return core.after(2, poll)
+		end
 		if began and done and MODE == "manual" and not report.extra_done then
 			-- Extra major gates through "gate <id>", one at a time, after the four-direction run.
 			report.extra_gates = report.extra_gates or {}

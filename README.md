@@ -68,8 +68,11 @@ Commands that change the world require the server privilege.
   village near the end of a growth road.
 - `/roads_outward_auto [status|on|off]` shows or pauses automatic outward roads
   for new Towns settlements.
-- `/roads_outward [all|list|gate <exit-id>]` plans outward roads by hand for the
-  four directions, or builds one road from a single gate.
+- `/roads_outward [all|list|gate <exit-id>|paths]` plans outward roads by hand for the
+  four directions, or builds one road from a single gate. `paths` gives each other
+  open exit of the nearest town one try at a short two-block-wide local path (path
+  blocks on level ground, cobble stairs and slabs where it climbs) that joins one of
+  the town's built main roads. A path never grows and never counts as a main road.
 - `/roads_grow` manages growth from a built outward road: `adopt <outward-op-id>`
   registers it for growth; `extend`, `status`, `cancel`, `retry`, `retire` and
   `inspect <road-id>` act on a growth road. `extend` and `retry` may generate

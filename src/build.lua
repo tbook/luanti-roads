@@ -135,7 +135,10 @@ function build.new(plan,ops,done)
         return nil,fail('write_budget','construction exceeds the 10,000-write or 50,000-node inspection limit')
     end
     for _,p in ipairs(plan.writes) do
-        if type(p)~='table' or not write_shape_ok(p) then
+        -- A local path (#249) is a version 1 plan laid in path blocks on level ground (src/local_path.lua).
+        local path_block=plan.version==1 and type(plan.local_path)=='table' and type(p)=='table'
+            and p.kind=='road' and p.name=='mcl_core:grass_path' and p.param2==0
+        if type(p)~='table' or not (path_block or write_shape_ok(p)) then
             return nil,fail('build_failed','invalid road shape or write')
         end
     end

@@ -103,6 +103,19 @@ test('the growth seed prefers the operation assigned direction; without one it k
     assert(record.preferred.x == 1 and record.preferred.z == 0, 'exit facing preferred')
 end)
 
+test('a local path is never adopted for growth', function()
+    local h = harness()
+    local status = h.seeded_road()
+    local operation = h.outward.operation
+    h.outward.operation = function(self, id)
+        local op = operation(self, id)
+        if op then op.kind = 'local_path' end
+        return op
+    end
+    local id, err = h.growth:adopt(status.op_id, 'admin')
+    assert(not id and err.code == 'not_adoptable' and err.reason:find('never grows', 1, true), err and err.code)
+end)
+
 test('legacy operations and failed or unverified seeds are explicitly unadoptable', function()
     local legacy = harness({legacy = true})
     local status = legacy:seeded_road()

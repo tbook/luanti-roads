@@ -59,7 +59,7 @@ end
 -- Presentation of an outward-road service summary (see src/outward.lua status).
 function commands.outward_summary(s)
     if type(s)~="table" then return "No outward road is active or recorded for this settlement." end
-    local head="Outward road "..tostring(s.op_id)..": "..tostring(s.state)
+    local head=(s.kind=="local_path" and "Local path " or "Outward road ")..tostring(s.op_id)..": "..tostring(s.state)
     if s.active then head=head..", stage "..tostring(s.stage) end
     local lines={head.."."}
     lines[#lines+1]=string.format("Settlement %s, exit %s, requested by %s.",
@@ -458,7 +458,8 @@ function commands.auto_summary(s)
     return table.concat(lines," ")
 end
 
--- outward (optional) = {service, towns, policy, seed=function() -> string, auto=automatic starts (optional)};
+-- outward (optional) = {service, towns, policy, seed=function() -> string, auto=automatic starts (optional),
+-- paths={service=local path service, target=function(settlement_id, descriptor) -> {x,z} | nil, why} (optional)};
 -- without it /roads_outward is not registered and status/cancel report only the shared slot.
 -- growth (optional) = {service}; without it /roads_grow is not registered.
 function commands.register(engine,controller,surface,preview_renderer,outward,growth,village)
@@ -469,7 +470,9 @@ function commands.register(engine,controller,surface,preview_renderer,outward,gr
     end
     if outward~=nil and (type(outward)~="table" or type(outward.service)~="table"
         or type(outward.towns)~="table" or type(outward.policy)~="table" or type(outward.seed)~="function"
-        or (outward.cardinal~=nil and type(outward.cardinal)~="table")) then
+        or (outward.cardinal~=nil and type(outward.cardinal)~="table")
+        or (outward.paths~=nil and (type(outward.paths)~="table" or type(outward.paths.service)~="table"
+            or type(outward.paths.target)~="function"))) then
         return nil,"outward command dependencies are incomplete"
     end
     if growth~=nil and (type(growth)~="table" or type(growth.service)~="table") then
@@ -499,14 +502,15 @@ function commands.register(engine,controller,surface,preview_renderer,outward,gr
         return L..": unavailable ("..tostring(r.code)..") - "..tostring(r.reason).."."
     end
     local function run_summary(run)
-        local head=run.mode=="gate" and ("; "..(#run.gates-run.index).." gate(s) remaining.") or "."
-        local lines={"Outward run for settlement "..run.settlement_id..": "..run.state..head}
+        local paths=run.mode=="paths"
+        local head=(run.mode=="gate" or paths) and ("; "..(#run.gates-run.index).." "..(paths and "exit(s)" or "gate(s)").." remaining.") or "."
+        local lines={(paths and "Local path run" or "Outward run").." for settlement "..run.settlement_id..": "..run.state..head}
         if run.error then lines[#lines+1]="Planning stopped: "..(error_text(run.error) or "unknown").."." end
         for _,result in ipairs(run.results) do
-            lines[#lines+1]="Gate "..result.exit_id..": "..result.state..(result.op_id and (" ("..result.op_id..")") or "")..(result.reason and (" - "..result.reason) or "")
+            lines[#lines+1]=(paths and "Exit " or "Gate ")..result.exit_id..": "..result.state..(result.op_id and (" ("..result.op_id..")") or "")..(result.reason and (" - "..result.reason) or "")
                 ..(result.direction and (" (direction "..result.direction..")") or "").."."
         end
-        if run.current then lines[#lines+1]="Current gate "..run.current.exit_id.." ("..run.current.op_id..")." end
+        if run.current then lines[#lines+1]="Current "..(paths and "exit " or "gate ")..run.current.exit_id.." ("..run.current.op_id..")." end
         if run.mode~="gate" and run.directions then
             for _,L in ipairs(CARDINAL_ORDER) do lines[#lines+1]=direction_text(L,run.directions[L]) end
         end
@@ -524,7 +528,7 @@ function commands.register(engine,controller,surface,preview_renderer,outward,gr
     end
     local function outward_status(s)
                 local result=commands.outward_summary(s)
-                if outward.registration and not s.active then
+                if outward.registration and not s.active and s.kind~="local_path" then
                     local reg=outward.registration:status(s.op_id,s)
                     result=result.." Automatic growth registration: "..reg.state
                         ..(reg.road_id and (" ("..reg.road_id..")") or "")
@@ -532,13 +536,19 @@ function commands.register(engine,controller,surface,preview_renderer,outward,gr
                 end
                 return result
     end
+    -- The outward service with a job in flight: the main roads' or the local paths'.
+    local function active_service()
+        if outward.service:status() then return outward.service end
+        if outward.paths and outward.paths.service:status() then return outward.paths.service end
+    end
     register("roads_status","Show the outward, growth or village road status",function(name)
         if outward then
             if outward_run then
-                local active=outward.service:status()
-                return true,run_summary(outward_run)..(active and (" "..outward_status(active)) or "")
+                local active=active_service()
+                return true,run_summary(outward_run)..(active and (" "..outward_status(active:status())) or "")
             end
-            local active=outward.service:status()
+            local active=active_service()
+            active=active and active:status()
             if active then return true,outward_status(active) end
             local last_run=last_runs[name]
             if last_run then
@@ -559,15 +569,15 @@ function commands.register(engine,controller,surface,preview_renderer,outward,gr
         if outward and outward_run then
             local run=outward_run
             outward_run=nil; run.state="cancelled"; last_runs[run.requester]=run
-            local ok,err=outward.service:cancel(name)
+            local ok,err=(run.service or outward.service):cancel(name)
             if not ok then return false,failure(err) end
             local op=run.current and outward.service:operation(run.current.op_id)
             if op then run.results[#run.results+1]={exit_id=run.current.exit_id,direction=run.current.direction,op_id=op.op_id,state=op.state,reason=op.error and op.error.reason}; run.last_op=op.op_id end
             run.current=nil
             return true,"Outward road cancelled and its server slot released. "..run_summary(run)
         end
-        if outward and outward.service:status() then
-            local ok,err=outward.service:cancel(name)
+        if outward and active_service() then
+            local ok,err=active_service():cancel(name)
             if not ok then return false,failure(err) end
             return true,"Outward road cancelled and its server slot released."
         end
@@ -592,19 +602,116 @@ function commands.register(engine,controller,surface,preview_renderer,outward,gr
                 return true,commands.auto_summary(outward.auto:status())
             end})
     end
+    -- /roads_outward paths: one try per open exit of the nearest settlement at a local path to one of its
+    -- built main roads (src/local_path.lua). The attempts run one after another through the paths service.
+    local function run_paths(name)
+        local paths=outward.paths
+        if not paths then return false,"unavailable: local paths are not loaded." end
+        local feet,err=player(name); if not feet then return false,err end
+        if outward_run then return false,"busy: an outward run is active. Use /roads_status or /roads_cancel." end
+        local active=active_service()
+        active=active and active:status()
+        if active then return false,"busy: outward road "..tostring(active.op_id).." is "..tostring(active.stage or active.state)..". Use /roads_status or /roads_cancel." end
+        local settlements,why=outward.towns:nearby({x=feet.x,z=feet.z},outward.policy.RADIUS)
+        if not settlements then return false,failure(why) end
+        local record,nearest
+        for _,r in ipairs(settlements) do
+            if type(r)=="table" and type(r.id)=="string" and type(r.center)=="table" then
+                local dx,dz=r.center.x-feet.x,r.center.z-feet.z
+                local d2=dx*dx+dz*dz
+                if d2<=outward.policy.RADIUS*outward.policy.RADIUS and (not nearest or d2<nearest or (d2==nearest and r.id<record.id)) then record,nearest=r,d2 end
+            end
+        end
+        if not record then return false,"no_usable_exit: no completed settlement is within "..outward.policy.RADIUS.." nodes." end
+        local sid=record.id
+        if outward.auto and outward.auto.is_pending and outward.auto:is_pending(sid) then
+            return false,"not_ready: the main roads of settlement "..sid.." are not finished yet. A local path reserves its exit, so try /roads_outward paths after they are done."
+        end
+        local ids,seen={},{}
+        for _,e in ipairs(record.exits or {}) do
+            if type(e)=="table" and type(e.id)=="string" and not seen[e.id] then seen[e.id]=true; ids[#ids+1]=e.id end
+        end
+        table.sort(ids)
+        local run={requester=name,settlement_id=sid,mode="paths",gates={},index=0,results={},state="running",service=paths.service}
+        local function skip(exit_id,state,reason)
+            run.results[#run.results+1]={exit_id=exit_id,state=state,reason=reason}
+            if engine.log then engine.log("action","[roads] local path "..sid.."/"..exit_id..": "..state.." - "..tostring(reason)) end
+        end
+        for _,exit_id in ipairs(ids) do
+            local desc,problem=outward.towns:exit(record,exit_id)
+            if not desc then skip(exit_id,"unsupported",type(problem)=="table" and problem.reason or "unsupported exit")
+            else
+                local state=paths.service:eligibility(sid,exit_id)
+                if state~="open" then skip(exit_id,"skipped","exit is "..tostring(state))
+                else
+                    local target,reason=paths.target(sid,desc)
+                    if target then run.gates[#run.gates+1]={exit_id=exit_id,target=target}
+                    else skip(exit_id,"skipped",reason or "no main road to join") end
+                end
+            end
+        end
+        last_runs[name]=run; last_outward[name]=sid
+        if #run.gates==0 then
+            run.state="complete"
+            return false,run_summary(run)
+        end
+        outward_run=run
+        local advance
+        local function completed(result)
+            if outward_run~=run or not run.current or result.op_id~=run.current.op_id then return end
+            local item=run.current
+            run.results[#run.results+1]={exit_id=item.exit_id,op_id=result.op_id,state=result.state,reason=error_text(result.error)}
+            run.last_op=result.op_id; run.current=nil
+            if result.state=="cancelled" then
+                run.state="cancelled"; outward_run=nil
+                if engine.chat_send_player then engine.chat_send_player(name,"[roads] "..run_summary(run)) end
+                return
+            end
+            advance()
+        end
+        advance=function()
+            while outward_run==run do
+                run.index=run.index+1
+                local item=run.gates[run.index]
+                if not item then
+                    run.state="complete"; outward_run=nil
+                    if engine.chat_send_player then engine.chat_send_player(name,"[roads] "..run_summary(run)) end
+                    return
+                end
+                local starting,pending=true,nil
+                local started,start_error=paths.service:start({settlement_id=sid,exit_id=item.exit_id,requester=name,kind="local_path",
+                    candidates={item.target},on_done=function(result)
+                        if starting then pending=result else completed(result) end
+                    end})
+                starting=false
+                if pending then
+                    run.current={exit_id=item.exit_id,op_id=pending.op_id}
+                    completed(pending)
+                    return
+                end
+                if started then run.current={exit_id=item.exit_id,op_id=started.op_id}; return end
+                skip(item.exit_id,"unavailable",error_text(start_error) or "unknown")
+            end
+        end
+        advance()
+        if not run.current then return run.last_op~=nil,run_summary(run) end
+        return true,"Local path "..run.current.op_id.." started: settlement "..sid..", exit "..run.current.exit_id
+            ..". It may generate terrain and automatically builds paths; use /roads_status to follow the run. "..run_summary(run)
+    end
     if outward then
-        engine.register_chatcommand("roads_outward",{params="[all|list|gate <exit-id>|status <operation-or-settlement-id>]", privs={server=true},
-            description="Build outward roads for the nearest settlement's major gates, planned for north, east, south and west (a gate may turn toward its direction). This may generate terrain and automatically builds roads; no endpoint selection or build step is needed. 'list' shows the plan; 'gate <exit-id>' attempts that gate facing its own direction.",
+        engine.register_chatcommand("roads_outward",{params="[all|list|gate <exit-id>|paths|status <operation-or-settlement-id>]", privs={server=true},
+            description="Build outward roads for the nearest settlement's major gates, planned for north, east, south and west (a gate may turn toward its direction). This may generate terrain and automatically builds roads; no endpoint selection or build step is needed. 'list' shows the plan; 'gate <exit-id>' attempts that gate facing its own direction; 'paths' gives each other open exit of the nearest settlement one try at a two-block-wide local path to one of its built main roads.",
             func=function(name,param)
             param=tostring(param or ""):match("^%s*(.-)%s*$")
             local mode,id=param:match("^(%S+)%s+(%S+)$")
-            if param=="" or param=="all" then mode="all"
+            if param=="paths" then return run_paths(name)
+            elseif param=="" or param=="all" then mode="all"
             elseif param=="list" then mode="list"
             elseif mode=="status" and id then
                 local op=id:find('/',1,true) and outward.service:operation(id) or outward.service:status(id)
                 if not op then return false,"unavailable: no readable outward operation for "..id.."." end
                 return true,outward_status(op)
-            elseif mode~="gate" or not id then return false,"invalid_request: usage /roads_outward [all|list|gate <exit-id>|status <operation-or-settlement-id>]." end
+            elseif mode~="gate" or not id then return false,"invalid_request: usage /roads_outward [all|list|gate <exit-id>|paths|status <operation-or-settlement-id>]." end
             if not outward.cardinal then return false,"unavailable: the four-direction road planner is not loaded." end
             local feet,err=player(name); if not feet then return false,err end
             local service=outward.service

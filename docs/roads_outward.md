@@ -11,7 +11,7 @@ in `../towns/docs/roads_integration.md` (`towns_api` version 1).
 ## 1. Command
 
 ```
-/roads_outward [all|list|gate <exit-id>]
+/roads_outward [all|list|gate <exit-id>|paths]
 ```
 
 - Requires the `server` privilege, like every Roads command.
@@ -40,6 +40,8 @@ in `../towns/docs/roads_integration.md` (`towns_api` version 1).
   serving the direction the gate faces, so a later `all` will not plan that direction
   again. If no settlement has a usable gate, `list` shows the nearest open
   settlement's exits.
+- `paths` gives each leftover exit of the nearest settlement one try at a local path
+  (section 9). It needs at least one built main road in that settlement.
 - The command may generate terrain and automatically builds roads; no endpoint
   selection or build step is needed. The summary gives each direction's final status
   and reason (served, uncertain, unavailable with the plan code) and each attempted
@@ -691,3 +693,62 @@ unsaved cancel is lost.
 **Admin.** `/roads_outward_auto [status|on|off]` (server privilege) shows enabled
 state, seen/pending counts, completion floor and head, current gate, last result and
 last problem, and pauses or resumes persistently. `off` clears the floor.
+
+## 9. Local paths (#249, `src/local_path.lua`)
+
+A built local path reserves its exit, so the main roads should be tried first: `/roads_outward paths`
+is refused while the settlement is still in the automatic outward queue (when automatic roads are on and
+not paused). Once the main roads are finished, exits whose main road failed are offered a path too.
+
+`/roads_outward paths` takes the nearest completed settlement and gives each of its open,
+supported exits one try at a **local path**: a short footpath from the exit to one of the same
+town's built main roads (built, non-path operations with a stored centreline). It is meant for
+the posterns and other exits the four main roads leave bare.
+
+- **One try per exit per run**, one exit at a time through the shared slot, in exit-id order.
+  Exits that are reserved, claimed or unsupported are skipped, as is any exit when the town has
+  no built main road or the nearest main road is more than 96 nodes (Manhattan) away. Every skip
+  and every outcome is one `[roads] local path ...` line in the log, and failure leaves the exit
+  bare (open), so a later run tries it again.
+- **Route.** A node-by-node bounded search (at most 20,000 expansions) from the first natural row
+  beyond the exit's ramp, in the four cardinal directions, height changing by at most one node a
+  step, at most 96 cells, no bridges and no water. It may wander. It ends when a cell is level
+  with, and beside, a full road block of one of the town's main roads. It never enters the exit's
+  own ramp, never writes over road blocks, and a cell beside a main road at another height is not
+  used. The usual surface checks (water, protection, support, headroom, at most one node of cut or
+  fill) apply, and Towns exclusions mask the survey as for main roads.
+- **Two blocks wide.** Every cell of the path has a buddy on its left, so the path starts as wide
+  as the exit's centre pair and stays two wide. A right turn leaves one corner cell out (a clipped
+  corner). A height change must sit in a straight run (two straight moves before and after), so
+  turns and side-by-side cells are always on level ground.
+- **Surface.** `mcl_core:grass_path` on level ground; cobble stairs and slabs (`track.layout`)
+  where the height changes, so every step is half a node or less (a path block is 15/16 high, so
+  the first step up from one is 9/16, still below a player's step height). Path cells are not
+  skinned or worn. A cell whose clearance holds a tree trunk costs six extra, so the path goes
+  round trunks where it can and clears them (the builder's usual trunk clearing) where it must.
+- **Lifecycle.** A third outward service (init.lua) shares the store and job slot but uses
+  `local_path` for endpoint resolution, search and composition. The operation is a normal
+  durable record with `kind = "local_path"`: a built path reserves its exit, is never one of the
+  four directions (`served` ignores it and the cardinal plan treats the exit as reserved without a
+  direction), records no growth seed, and can never be adopted for growth. Incoming growth claims
+  on the exit are still honoured. The plan is an ordinary version 1 plan checked and built by
+  `src/build.lua`, which accepts path blocks only in such a plan.
+
+Limits: only the initial legs of main roads are joined (not growth extensions); a later local path
+can cross an earlier one on level ground; the destination is always a road, never a building.
+
+Engine trial (2026-12-30, Luanti 5.18, disposable worlds from `tools/outward_trial/run.py --mode paths`,
+four medieval towns from map seeds 2014, 7777, 31337 and 99; `/roads_outward all`, then `paths`):
+7 exits tried, 4 paths built, 3 failed, and 3 more exits skipped for distance (nearest main road 109,
+110 and 120 nodes away). The built paths were 36, 28, 31 and 39 cells long (two blocks wide, so
+about 56 to 78 cells of surface). One was all grass path on level ground; the others climbed or
+dropped 2 to 9 nodes with cobble stairs. In the real world each built path was walked node by node
+with the half-node step rule (stairs by facing): the walk from the exit's last ramp row reached a main
+road block every time, no step needed a jump, every path cell had three clear nodes above it, and all
+but one cell had a second lane beside it (a clipped corner). The three failures ("gave up after
+20000 steps (closest approach 57 to 60 nodes)") were posterns on the far side of the wall from every main
+road, where the way round is longer than 96 cells; the same exits had also failed as main roads
+("frontier exhausted"). No Towns outline or structure node was changed by a path (one trial reported
+25 flowing-water nodes in the town rectangle, 200 nodes from any path; Roads did not write them).
+Not observed: a path through a forest, along a river bank, in a desert or snow biome, or from the
+3-wide exits of older towns.

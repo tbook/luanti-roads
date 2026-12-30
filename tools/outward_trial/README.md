@@ -17,6 +17,15 @@ a real medieval settlement; a scripted player (visible to Roads only) stands at 
 - `--mode manual`: the real `/roads_outward list`, `all`, then `gate <id>` for each remaining
   open major gate.
 
+- `--mode paths`: as `manual` (`/roads_outward list`, `all`), then the real `/roads_outward paths`
+  (local paths, #249). The report adds `final.paths`: for each path operation its state and error,
+  length, start and finish, metrics, the node types within one node of its centreline, whether a
+  node-by-node walk (half-node step rule, stairs by facing) from the exit's last ramp row reaches a
+  main road block, the first step that would need a jump, cells without three clear nodes above or
+  without a second lane, and (as always) the Towns footprint comparison. Set
+  `roads_trial_paths_only = true` in `trial.conf` of a kept world to skip `all` and only re-run the
+  paths there.
+
 Then the helper reports, per built road, the real operation record, whether every centreline
 column carries a road node, a breadth-first walk over road columns from the exit to the road's
 end, the first-edge and net bearing against the gate heading and the assigned direction, every

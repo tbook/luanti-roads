@@ -1342,4 +1342,17 @@ test('a direction that ends without an operation starting logs its reason once',
     assert(logged(w3, ': no_target (no_target: nowhere to go)') == 1 and logged(w3, 'side E exit ') == 1, table.concat(w3.logs, '\n'))
 end)
 
+test('is_pending follows the queue and ignores a leftover entry while automatic roads are off or paused', function()
+    local w = world()
+    w.towns = {town('auto:0:0', 0, 0, {'+x'})}
+    at(w, 'p', 0, 0)
+    w.make(); w.run(15)
+    assert(not w.auto:is_pending('auto:0:0'), 'a baseline town is not pending')
+    w.towns[2] = town('auto:3:0', 200, 0, {'+x'})
+    w.run(15)
+    assert(w.auto:is_pending('auto:3:0'))
+    assert(w.auto:set_paused(true))
+    assert(w.auto:status().pending == 1 and not w.auto:is_pending('auto:3:0'))
+end)
+
 print('ok - '..count..' automatic outward start tests')
