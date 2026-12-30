@@ -12,4 +12,4 @@ roads_growth_automatic (Automatic road growth) bool true
 # Completed Living Villages villages send out two roads when a player first comes near.
 roads_village_departures (Village departures) bool true
 # Newly completed Towns settlements build up to four outward roads (needs Towns).
-roads_outward_automatic (Automatic outward roads for new towns) bool false
+roads_outward_automatic (Automatic outward roads for new towns) bool true

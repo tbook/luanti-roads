@@ -32,7 +32,7 @@ Roads changes terrain and has no rollback. Try it in a disposable world first.
 | --- | --- | --- |
 | `roads_growth_automatic` | `true` | Roads extend by themselves when a player approaches an open road end. |
 | `roads_village_departures` | `true` | Completed Living Villages villages send out two roads when a player first comes near. |
-| `roads_outward_automatic` | `false` | Newly completed Towns settlements build up to four outward roads. |
+| `roads_outward_automatic` | `true` | Newly completed Towns settlements build up to four outward roads. |
 | `roads_village_spawn` | `true` | Tries once to build a village near a road end that stopped or ended at a dock. |
 | `roads_roadside_buildings` | `true` | Occasional buildings beside newly built plain road legs. |
 | `roads_roadside_spacing_min` | `200` | Minimum spacing in nodes between roadside buildings and settlements. |

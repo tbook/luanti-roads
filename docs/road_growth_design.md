@@ -862,7 +862,7 @@ not add a worker: starts go through `service:start` and the shared job slot, and
 wait when growth, a manual plan or another outward road holds it. The bounded keyed
 `scheduler.queue` was not reused because accepted work must survive a restart and
 the pending list is persisted instead. Setting `roads_outward_automatic` defaults to
-`false` pending the #38 engine trials.
+`true`.
 
 ## #113 village departures
 

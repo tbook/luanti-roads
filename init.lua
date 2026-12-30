@@ -456,8 +456,8 @@ do
     end
     -- Automatic initial outward roads for newly completed towns (#42). Polls Towns near
     -- online players on a timer (never from on_generated) and never backfills existing
-    -- towns. Default OFF until the #38 engine trials have run: set roads_outward_automatic=true.
-    local auto_enabled=core.settings:get_bool("roads_outward_automatic",false)==true
+    -- towns. On by default; set roads_outward_automatic=false to turn it off.
+    local auto_enabled=core.settings:get_bool("roads_outward_automatic",true)==true
     local outward_seed=function() return core.get_mapgen_setting("seed") end
     local auto_service,auto_error=outward_auto.new({enabled=auto_enabled,now=now,time=os.time,
         storage={get=function(key) local v=mod_storage:get_string(key); if v=="" then return nil end return v end,

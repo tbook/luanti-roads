@@ -559,11 +559,8 @@ Not validated by these trials:
 
 Each newly completed town gets up to four roads (north, east, south, west), planned as
 in section 2a. Module `src/outward_auto.lua`, wired in `init.lua`. Setting
-`roads_outward_automatic` (boolean) is **default `false`**: the pure tests are
-complete, but the #38 engine trials (required before automatic construction) have
-not run. Flip the default in `init.lua` once they have. The 2026-12-04 trials (section 7b) ran
-with the setting on in disposable worlds and observed the four-direction path end to end,
-but not restart, cancellation or the chain guard, so the default is unchanged. With the setting off there
+`roads_outward_automatic` (boolean) is **default `true`**. Existing towns get nothing when it
+first takes effect: the completion floor starts at the current head. With the setting off there
 is no globalstep and no polling; `/roads_outward` is unchanged.
 
 **Detection.** Roads requires the additive `towns_api.completion_head()` and
