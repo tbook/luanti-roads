@@ -293,4 +293,25 @@ test("mangrove roots: plain roots are trunk-like replaceable nodes, muddy roots 
         assert(not surface.trunk_nodes[name], name)
     end
 end)
+test("bamboo stalks are trunk-like replaceable nodes, crafted bamboo stays an obstacle", function()
+    for _, name in ipairs({"mcl_bamboo:bamboo", "mcl_bamboo:bamboo_1", "mcl_bamboo:bamboo_2",
+        "mcl_bamboo:bamboo_3", "mcl_bamboo:bamboo_endcap"}) do
+        local stalk = surface.classify({name=name, param2=0}, false)
+        assert(stalk.kind == "replaceable" and stalk.material == name and stalk.node_param2 == 0, name)
+        assert(surface.trunk_nodes[name], name)
+        assert(surface.classify({name=name}, true).kind == "obstacle", name)
+    end
+    for _, name in ipairs({"mcl_bamboo:bamboo_block", "mcl_bamboo:bamboo_plank", "mcl_bamboo:bamboo_mosaic",
+        "mcl_bamboo:bamboo_block_stripped", "mcl_bamboo:scaffolding"}) do
+        assert(surface.classify({name=name, param2=0}, false).kind == "obstacle", name)
+        assert(not surface.trunk_nodes[name], name)
+    end
+end)
+test("hanging mangrove propagules are plain replaceable plants, not trunks", function()
+    local propagule = surface.classify({name="mcl_mangrove:hanging_propagule_1", param2=0}, false)
+    assert(propagule.kind == "replaceable" and propagule.material == "mcl_mangrove:hanging_propagule_1")
+    assert(propagule.node_param2 == nil)
+    assert(not surface.trunk_nodes["mcl_mangrove:hanging_propagule_1"])
+    assert(surface.classify({name="mcl_mangrove:hanging_propagule_1"}, true).kind == "obstacle")
+end)
 print("ok - " .. count .. " surface inspection tests")
