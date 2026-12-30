@@ -44,6 +44,13 @@ end
 -- Open mangrove root tangle: cleared like trunks. Trunks stand on it, so it is
 -- a trunk node too. Waterlogged roots are not listed: they stay obstacles.
 trees[#trees+1] = "mcl_mangrove:mangrove_roots"
+-- Growing bamboo stalks: cleared like trunks, and the stalk above a cut goes
+-- with them (build.clear_trunks). Stalk nodes use paramtype "light", so their
+-- param2 stays 0. Crafted bamboo blocks, planks and the like are not listed.
+for _, name in ipairs({"mcl_bamboo:bamboo", "mcl_bamboo:bamboo_1", "mcl_bamboo:bamboo_2",
+    "mcl_bamboo:bamboo_3", "mcl_bamboo:bamboo_endcap"}) do
+    trees[#trees+1] = name
+end
 for _, name in ipairs(leaves) do
     trees[#trees+1] = name
     trees[#trees+1] = name .. "_orphan"
@@ -126,6 +133,8 @@ end
 local berry = "mcl_farming:sweet_berry_bush_"
 allow("replaceable", {berry .. "0", berry .. "1", berry .. "2", berry .. "3"})
 for stage = 1, 3 do same_as[berry .. stage] = berry .. "0" end
+-- Hanging mangrove propagules: small non-walkable plants under mangrove leaves.
+allow("replaceable", {"mcl_mangrove:hanging_propagule_1"})
 allow("water", {"mcl_core:water_source", "mcl_core:water_flowing"})
 classes.air = "air"
 

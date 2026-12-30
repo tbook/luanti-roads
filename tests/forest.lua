@@ -137,3 +137,96 @@ for _,above in ipairs({'mcl_mangrove:water_logged_roots','mcl_mangrove:river_wat
     assert(root_route('mcl_core:dirt_with_grass',above)=='failed',above)
 end
 print('ok - mangrove roots route as trunks and mud, waterlogged roots and obstacles still block')
+
+-- Bamboo stalks and hanging propagules (issue 256). Column x=2 holds the given
+-- nodes over dirt-with-grass at y=0; the route runs x=0..4 along z=0. The build
+-- runs with trunks=surface.trunk_nodes against an access that reflects its writes.
+local function column_route(column,protected)
+    -- The window tops out above the stalks: a column whose top node is not air is unknown.
+    local window={min_x=-4,max_x=12,min_y=-4,max_y=14,min_z=-4,max_z=4}
+    local world={}
+    local function key(p) return p.x..':'..p.y..':'..p.z end
+    for y,name in pairs(column) do world['2:'..y..':0']=name end
+    local function node(p)
+        local name=world[key(p)]
+        if name then return {name=name,param2=0} end
+        if p.y==0 then return {name='mcl_core:dirt_with_grass',param2=0} end
+        if p.y<0 then return {name='mcl_core:dirt',param2=0} end
+        return {name='air',param2=0}
+    end
+    local access={
+        get_node=node,
+        has_metadata=function() return false end,
+        is_protected=function(p) return (protected or {})[key(p)] or false end,
+        get_natural_light=function() return 15 end,
+    }
+    local rterrain=assert(surface.inspect(window,'alice',access))
+    local ra,rbp={x=0,y=0,z=0},{x=4,y=0,z=0}
+    local rrequest={start=ra,goal=rbp,provenance={start=ep(ra),goal=ep(rbp)}}
+    local rsearch=assert(planner.new(rterrain,rrequest))
+    local rres repeat rres=rsearch:step({max_expansions=1000}) until rres.status~='running'
+    if rres.status~='succeeded' then return 'failed' end
+    local rplan=assert(plans.compose(rterrain,rres.route,{road_material='mcl_core:cobble'}))
+    local queue,writes={},{}
+    local status=nil
+    assert(build.new(rplan,{access=access,classify=surface.classify,trunks=surface.trunk_nodes,
+        has_timer=function() return false end,now=function() return 0 end,
+        after=function(_,fn) queue[#queue+1]=fn end,load=function() end,
+        write=function(p,n) world[key(p)]=n.name; writes[#writes+1]={x=p.x,y=p.y,z=p.z,name=n.name} end},
+        function(e) status=e or 'success' end))
+    while #queue>0 do table.remove(queue,1)() end
+    return status,rplan,world,writes
+end
+-- An 11-tall stalk (bamboo_1..3 and an endcap among the names) across the road
+-- column: the planned headroom is cleared, and the rest of the stalk above it
+-- goes too, leaving no bamboo in the column.
+do
+    local column={[1]='mcl_bamboo:bamboo',[2]='mcl_bamboo:bamboo_1',[3]='mcl_bamboo:bamboo_2',
+        [4]='mcl_bamboo:bamboo_3',[11]='mcl_bamboo:bamboo_endcap'}
+    for y=5,10 do column[y]='mcl_bamboo:bamboo' end
+    local status,plan,world,writes=column_route(column)
+    assert(status=='success','stalk: '..tostring(status))
+    local found={}
+    for _,p in ipairs(plan.expectations) do
+        if p.x==2 and p.z==0 and p.y>=1 then found[p.y]=p end
+    end
+    assert(found[1].kind=='replaceable' and found[1].material=='mcl_bamboo:bamboo' and found[1].node_param2==0)
+    assert(found[3].material=='mcl_bamboo:bamboo_2')
+    for y=1,11 do assert(world['2:'..y..':0']=='air','stalk left at y='..y) end
+    local cleared=0
+    for _,p in ipairs(writes) do
+        if p.x==2 and p.z==0 and p.y>0 then assert(p.name=='air'); cleared=cleared+1 end
+    end
+    assert(cleared==11,'stalk cleared: '..cleared)
+end
+-- A stalk above the road and its headroom is cleared only up to a protected
+-- node, which stays; the cut below it is not forced.
+do
+    local column={}
+    for y=1,11 do column[y]='mcl_bamboo:bamboo' end
+    local status,_,world=column_route(column,{['2:6:0']=true})
+    assert(status=='success','protected stalk: '..tostring(status))
+    for y=1,5 do assert(world['2:'..y..':0']=='air','cleared to 5 at y='..y) end
+    for y=6,11 do assert(world['2:'..y..':0']=='mcl_bamboo:bamboo','protected stalk kept at y='..y) end
+end
+-- Protected bamboo in the headroom blocks the route.
+assert(column_route({[2]='mcl_bamboo:bamboo'},{['2:2:0']=true})=='failed')
+-- Crafted bamboo blocks in the headroom still block the route.
+for _,name in ipairs({'mcl_bamboo:bamboo_block','mcl_bamboo:bamboo_plank'}) do
+    assert(column_route({[1]=name,[2]=name,[3]=name})=='failed',name)
+end
+-- Hanging propagules are cleared from the headroom like other small plants.
+do
+    local status,plan,world,writes=column_route({[1]='mcl_mangrove:hanging_propagule_1',
+        [2]='mcl_mangrove:hanging_propagule_1',[3]='mcl_mangrove:hanging_propagule_1'})
+    assert(status=='success','propagules: '..tostring(status))
+    local found=0
+    for _,p in ipairs(plan.expectations) do
+        if p.x==2 and p.z==0 and p.y>=1 and p.y<=3 then
+            assert(p.kind=='replaceable' and p.material=='mcl_mangrove:hanging_propagule_1'); found=found+1
+        end
+    end
+    assert(found==3)
+    for y=1,3 do assert(world['2:'..y..':0']=='air') end
+end
+print('ok - bamboo stalks clear with their cut, protected and crafted bamboo block, propagules clear')
