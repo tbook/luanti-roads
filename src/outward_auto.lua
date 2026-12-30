@@ -12,10 +12,10 @@
 -- states, the store's operations and the attempts so far, then starts the next
 -- direction's exit through `policy.select` (with the assigned direction, so a
 -- differently facing exit turns outside the town) and `service:start`, sharing the
--- single job slot. A direction gets at most two attempts (the best exit, then one
--- fallback excluding tried exits); four is a cap, and extra gates stay available
--- to the manual command. The settlement completes when every direction is
--- served, uncertain, out of attempts or unavailable. A restart loses the running
+-- single job slot. A direction gets at most four attempts (its best exit, then up
+-- to three fallbacks each excluding tried exits); extra gates stay available to the
+-- manual command. The settlement completes when every direction is served,
+-- uncertain, out of attempts or unavailable. A restart loses the running
 -- operation; the first step afterwards looks at every direction still saved as
 -- "started" (#243). One interrupted with no writes gives its attempt back (bounded by
 -- the persisted per-settlement `restarts` count); anything that may have written stays
@@ -32,7 +32,7 @@ auto.STEP_INTERVAL = 1       -- seconds between processing steps
 auto.MAX_PLAYERS = 32        -- player positions read per step
 auto.MAX_SEEN = 4096         -- persisted seen settlement ids (then detection stops)
 auto.MAX_PENDING = 16        -- persisted accepted settlements
-auto.MAX_STARTS = 8          -- gate roads started per settlement
+auto.MAX_STARTS = 16         -- gate roads started per settlement (four directions x four attempts)
 auto.MAX_TRANSIENT = 5       -- transient start failures tolerated per settlement
 auto.MAX_RESTARTS = 3        -- attempts per settlement given back after a restart interrupted them with no writes
 auto.RETRY_DELAY = 30        -- seconds before retrying after a transient failure
@@ -596,9 +596,6 @@ function auto.new(ops)
             last_error = why
             return
         end
-        if entry.starts >= auto.MAX_STARTS then
-            return finish_entry(entry, "limit", {directions = plans[entry.id] or dirs_report(entry)})
-        end
         local seed = ops.seed()
         -- An exit that policy refuses for the assigned direction is skipped for this
         -- step only, and the assignment is recomputed (bounded).
@@ -626,6 +623,11 @@ function auto.new(ops)
                 local exit_id = blocked.exit_ids and blocked.exit_ids[1]
                 return wait_for(entry, now, exit_id, ev.states[exit_id], ev.summary,
                     "gate " .. tostring(exit_id or "(settlement)") .. " is " .. tostring(ev.states[exit_id]))
+            end
+            -- Checked only when a direction still wants a start, so exactly MAX_STARTS starts
+            -- with every direction settled reports "complete", not "limit".
+            if entry.starts >= auto.MAX_STARTS then
+                return finish_entry(entry, "limit", {directions = ev.summary})
             end
             local exit_id = plan.order[1].exit_id
             local chosen, choice_why = ops.policy.select({requester = {x = settlement.center.x, z = settlement.center.z},

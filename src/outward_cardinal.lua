@@ -14,7 +14,7 @@ local cardinal = {}
 
 cardinal.VERSION = 1
 cardinal.ORDER = {"N", "E", "S", "W"}
-cardinal.MAX_ATTEMPTS = 2       -- attempts per direction before it is unavailable
+cardinal.MAX_ATTEMPTS = 4       -- attempts per direction before it is unavailable
 cardinal.MAX_CANDIDATES = 4     -- candidates kept per direction
 
 local VECTOR = {N = {x = 0, z = 1}, E = {x = 1, z = 0}, S = {x = 0, z = -1}, W = {x = -1, z = 0}}
