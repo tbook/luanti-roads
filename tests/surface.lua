@@ -280,4 +280,17 @@ test("seeded ground still rejects water, structures and unknown ground", functio
     assert(surface.endpoints(s,{x=0,y=.5,z=0},{x=6,y=.5,z=0},true)==nil)
     assert(surface.endpoints(s,{x=0,y=.5,z=0},{x=8,y=.5,z=0},true)==nil)
 end)
+test("mangrove roots: plain roots are trunk-like replaceable nodes, muddy roots natural, waterlogged roots obstacles", function()
+    local roots = surface.classify({name="mcl_mangrove:mangrove_roots", param2=1}, false)
+    assert(roots.kind == "replaceable" and roots.material == "mcl_mangrove:mangrove_roots" and roots.node_param2 == 1)
+    assert(surface.classify({name="mcl_mangrove:mangrove_roots"}, true).kind == "obstacle")
+    assert(surface.trunk_nodes["mcl_mangrove:mangrove_roots"])
+    local muddy = surface.classify({name="mcl_mangrove:mangrove_mud_roots"}, false)
+    assert(muddy.kind == "natural" and muddy.material == "mcl_mangrove:mangrove_mud_roots")
+    assert(not surface.trunk_nodes["mcl_mangrove:mangrove_mud_roots"])
+    for _, name in ipairs({"mcl_mangrove:water_logged_roots", "mcl_mangrove:river_water_logged_roots"}) do
+        assert(surface.classify({name=name, param2=0}, false).kind == "obstacle", name)
+        assert(not surface.trunk_nodes[name], name)
+    end
+end)
 print("ok - " .. count .. " surface inspection tests")
