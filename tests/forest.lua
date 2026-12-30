@@ -73,3 +73,67 @@ for _,name in ipairs({'mcl_core:tree','mcl_core:tree_bark','mcl_core:stripped_oa
 end
 assert(surface.classify({name='mcl_core:wood'},false).kind=='obstacle')
 print('ok - bounded forest road and stale tree checks')
+
+-- Mangrove roots (issue 247). Column x=2 carries headroom blocks at y=1..3 over
+-- ground at y=0; the route runs x=0..4 along z=0.
+local function root_route(ground_name,above_name)
+    local rb={min_x=-4,max_x=12,min_y=-4,max_y=8,min_z=-4,max_z=4}
+    local rAccess={
+        get_node=function(p)
+            if p.y==0 then return {name=ground_name,param2=0} end
+            if p.y<0 then return {name='mcl_core:dirt',param2=0} end
+            if p.x==2 and p.y>=1 and p.y<=3 and above_name then return {name=above_name,param2=0} end
+            return {name='air',param2=0}
+        end,
+        has_metadata=function() return false end,
+        is_protected=function() return false end,
+        get_natural_light=function() return 15 end,
+    }
+    local rterrain=assert(surface.inspect(rb,'alice',rAccess))
+    local ra,rbp={x=0,y=0,z=0},{x=4,y=0,z=0}
+    local rrequest={start=ra,goal=rbp,provenance={start=ep(ra),goal=ep(rbp)}}
+    local rsearch=assert(planner.new(rterrain,rrequest))
+    local rres repeat rres=rsearch:step({max_expansions=1000}) until rres.status~='running'
+    if rres.status~='succeeded' then return 'failed' end
+    local rplan=assert(plans.compose(rterrain,rres.route,{road_material='mcl_core:cobble'}))
+    local queue,writes={},{}
+    local status=nil
+    assert(build.new(rplan,{access=rAccess,classify=surface.classify,has_timer=function() return false end,
+        now=function() return 0 end,after=function(_,fn) queue[#queue+1]=fn end,load=function() end,
+        write=function(p,n) writes[#writes+1]={x=p.x,y=p.y,z=p.z,name=n.name} end},
+        function(e) status=e or 'success' end))
+    while #queue>0 do table.remove(queue,1)() end
+    return status,rplan,writes
+end
+-- Plain roots over dirt: the route succeeds, and the roots are cleared from the
+-- road column's headroom.
+do
+    local status,plan,writes=root_route('mcl_core:dirt_with_grass','mcl_mangrove:mangrove_roots')
+    assert(status=='success','plain roots: '..tostring(status))
+    local found={}
+    for _,p in ipairs(plan.expectations) do
+        if p.x==2 and p.z==0 and p.y>=1 then found[p.y]=p end
+    end
+    assert(found[1].material=='mcl_mangrove:mangrove_roots' and found[3].material=='mcl_mangrove:mangrove_roots')
+    local cleared=0
+    for _,p in ipairs(writes) do
+        if p.x==2 and p.z==0 and p.y>0 then assert(p.y<=3 and p.name=='air'); cleared=cleared+1 end
+    end
+    assert(cleared==3,'plain roots cleared: '..cleared)
+end
+-- Muddy roots as ground: the route builds exactly as it does over mud.
+do
+    local mud_status,mud_plan,mud_writes=root_route('mcl_mud:mud',nil)
+    local root_status,root_plan,root_writes=root_route('mcl_mangrove:mangrove_mud_roots',nil)
+    assert(mud_status=='success' and root_status=='success',tostring(mud_status)..' '..tostring(root_status))
+    assert(#mud_writes==#root_writes and #mud_plan.expectations==#root_plan.expectations)
+    for i,w in ipairs(root_writes) do
+        local m=mud_writes[i]
+        assert(m.x==w.x and m.y==w.y and m.z==w.z and m.name==w.name:gsub('mcl_mangrove:mangrove_mud_roots','mcl_mud:mud'),'write '..i)
+    end
+end
+-- Waterlogged roots and existing obstacles in headroom still block the route.
+for _,above in ipairs({'mcl_mangrove:water_logged_roots','mcl_mangrove:river_water_logged_roots','mcl_core:wood'}) do
+    assert(root_route('mcl_core:dirt_with_grass',above)=='failed',above)
+end
+print('ok - mangrove roots route as trunks and mud, waterlogged roots and obstacles still block')

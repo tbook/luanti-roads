@@ -13,7 +13,7 @@ local function allow(kind, names)
 end
 allow("natural", {"mcl_core:stone", "mcl_core:dirt", "mcl_core:dirt_with_grass",
     "mcl_core:dirt_with_grass_snow", "mcl_core:coarse_dirt", "mcl_core:grass_path", "mcl_core:mycelium",
-    "mcl_core:podzol", "mcl_core:redsand", "mcl_mud:mud",
+    "mcl_core:podzol", "mcl_core:redsand", "mcl_mud:mud", "mcl_mangrove:mangrove_mud_roots",
     "mcl_colorblocks:hardened_clay", "mcl_colorblocks:hardened_clay_red",
     "mcl_colorblocks:hardened_clay_orange", "mcl_colorblocks:hardened_clay_yellow",
     "mcl_colorblocks:hardened_clay_brown", "mcl_colorblocks:hardened_clay_white",
@@ -41,6 +41,9 @@ for _, base in ipairs({"mangrove_tree", "mangrove_stripped"}) do
     trees[#trees+1] = "mcl_mangrove:" .. base
     trees[#trees+1] = "mcl_mangrove:" .. base .. "_bark"
 end
+-- Open mangrove root tangle: cleared like trunks. Trunks stand on it, so it is
+-- a trunk node too. Waterlogged roots are not listed: they stay obstacles.
+trees[#trees+1] = "mcl_mangrove:mangrove_roots"
 for _, name in ipairs(leaves) do
     trees[#trees+1] = name
     trees[#trees+1] = name .. "_orphan"

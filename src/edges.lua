@@ -83,6 +83,7 @@ for _,name in ipairs({'stone','dirt','dirt_with_grass','dirt_with_grass_snow','c
 end
 natural_support['mcl_copper:stone_with_copper']=true
 for _,name in ipairs({'mud'}) do natural_support['mcl_mud:'..name]=true end
+natural_support['mcl_mangrove:mangrove_mud_roots']=true
 for _,name in ipairs({'hardened_clay','hardened_clay_red','hardened_clay_orange',
     'hardened_clay_yellow','hardened_clay_brown','hardened_clay_white','hardened_clay_silver'}) do
     natural_support['mcl_colorblocks:'..name]=true
