@@ -42,6 +42,7 @@ local dock_candidates=load("src/dock_candidates.lua")
 local bridge_geometry=load("src/bridge_geometry.lua")
 local bridge_candidates=load("src/bridge_candidates.lua")
 local track=load("src/track.lua")
+local local_path=load("src/local_path.lua")
 local mason=load("src/mason.lua")
 local mason_entity=load("src/mason_entity.lua")
 
@@ -49,6 +50,7 @@ assert(edges.set_raster(raster))
 assert(planner.set_edges(edges))
 assert(plans.set_dependencies(raster,edges))
 assert(track.set_dependencies(raster,edges))
+assert(local_path.set_dependencies(raster,edges))
 seam.set_canonical_name(surface.canonical)
 planner.set_seam_dependencies(seam,raster)
 plans.set_seam_dependency(seam)
@@ -421,10 +423,30 @@ do
         new_planner=ops.new_planner,compose=ops.compose,start_build=ops.start_build,wrap_terrain=towns_adapter.wrap_terrain,
         save_interval=outward_ops.save_interval,growth=growth_service.hooks,log=outward_ops.log})
     if not departure_service then error("[roads] cannot initialize village departures: "..tostring(departure_error.reason)) end
+    -- Local paths (#249): a third outward service, for /roads_outward paths. It shares the store and the job
+    -- slot, but searches and composes a two-block-wide path to one of the town's built main roads. It
+    -- records no growth seed (a path never grows) and only consults incoming growth claims.
+    local path_ops=local_path.service_ops({
+        roads=function(settlement_id)
+            local doc,why=store:doc(settlement_id)
+            if not doc then return nil,why and why.reason end
+            return local_path.road_columns(doc.operations)
+        end,
+        inspect=function(desc)
+            return connectors.inspect_published_exit(desc,{access=access,classify=surface.classify,owner=outward.OWNER,
+                load=function(minp,maxp) return core.load_area(minp,maxp) end})
+        end})
+    local path_service,path_error=outward.new({jobs=controller,towns=towns,store=store,now=now,after=ops.after,
+        world_config=world_config,survey=survey,start_survey=ops.start_survey,
+        exit_endpoints=path_ops.exit_endpoints,new_planner=path_ops.new_planner,compose=path_ops.compose,
+        start_build=ops.start_build,wrap_terrain=towns_adapter.wrap_terrain,save_interval=outward_ops.save_interval,
+        growth={claim=growth_service.hooks.claim},log=outward_ops.log,notify=outward_ops.notify})
+    if not path_service then error("[roads] cannot initialize local paths: "..tostring(path_error.reason)) end
+    rawget(_G,"country_roads").paths=path_service
     -- Leaving the game normally: an outward operation whose builder has not started has written
     -- nothing, so it ends as interrupted with no writes and gives its exit and growth seed back.
     core.register_on_shutdown(function()
-        for _,s in ipairs({service,departure_service}) do
+        for _,s in ipairs({service,departure_service,path_service}) do
             local ok,why=pcall(s.shutdown,s)
             if not ok then core.log("warning","[roads] outward shutdown failed: "..tostring(why)) end
         end
@@ -481,7 +503,11 @@ do
         core.register_globalstep(function(dtime) auto_service:step() end)
         core.log("action","[roads] automatic outward roads for new towns are enabled (roads_outward_automatic)")
     end
-    outward_deps={service=service,towns=towns,policy=outward_policy,cardinal=outward_cardinal,seed=outward_seed,auto=auto_service,registration=registration}
+    outward_deps={service=service,towns=towns,policy=outward_policy,cardinal=outward_cardinal,seed=outward_seed,auto=auto_service,registration=registration,
+        paths={service=path_service,target=function(settlement_id,desc)
+            local doc=store:doc(settlement_id)
+            return local_path.target(doc and local_path.road_columns(doc.operations) or {},desc)
+        end}}
     growth_deps={service=growth_service,scheduler=proximity}
     village_deps={auto=departure_auto}
 end

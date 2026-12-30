@@ -759,6 +759,12 @@ function auto.new(ops)
         return true
     end
 
+    -- True while automatic main roads for this settlement are still queued and the automation is running
+    -- (a leftover entry while automatic roads are off or paused does not count). Used by /roads_outward paths.
+    function self:is_pending(settlement_id)
+        return active() and pending_entry(settlement_id) ~= nil
+    end
+
     function self:status()
         local pending = {}
         for i, e in ipairs(doc.pending) do

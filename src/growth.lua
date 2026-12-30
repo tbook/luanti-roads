@@ -670,6 +670,7 @@ function growth.new(ops)
         local op = ops.find_operation(op_id)
         if not op then return nil, error_result("unknown_operation", "no outward operation " .. op_id) end
         local function refuse(code, reason) return nil, error_result(code, reason, {op_id = op_id}) end
+        if op.kind == "local_path" then return refuse("not_adoptable", "a local path never grows") end
         if op.state ~= "built" or op.writes ~= "all" then
             return refuse("not_adoptable", "only a built outward road (state " .. tostring(op.state) .. ", writes "
                 .. tostring(op.writes) .. ") can be adopted")

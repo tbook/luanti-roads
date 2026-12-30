@@ -58,6 +58,8 @@ end
 -- cardinal, otherwise the cardinal of its exit's outward direction (legacy
 -- operations, and malformed assignments, as growth's seed fallback does).
 local function served_direction(op)
+    -- A local path (#249) reserves its exit but is never one of the four main roads.
+    if op.kind == "local_path" then return nil end
     local assigned = type(op.policy) == "table" and letter_of(op.policy.assigned) or nil
     if assigned then return assigned end
     return letter_of(type(op.source) == "table" and op.source.direction or nil)
@@ -96,7 +98,7 @@ function outward.new(ops)
     ---------------------------------------------------------------- summaries
     local function summarize(op, act)
         local road = op.road
-        return {op_id = op.op_id, settlement_id = op.settlement_id, exit_id = op.exit_id, state = op.state,
+        return {op_id = op.op_id, settlement_id = op.settlement_id, exit_id = op.exit_id, state = op.state, kind = op.kind,
             writes = op.writes, stage = act and act.stage or nil, active = act ~= nil,
             requester = op.requester, cancelled_by = op.cancelled_by,
             candidates = copy(op.candidates), attempts = copy(op.attempts),
@@ -181,6 +183,12 @@ function outward.new(ops)
         op.aggregate = copy(act.agg)
         settle_seed(op, state, writes)
         save(op)
+        if op.kind == "local_path" then
+            local m = op.road and op.road.metrics or {}
+            log("action", "local path " .. op.op_id .. ": " .. state
+                .. (op.error and (" - " .. tostring(op.error.code) .. ": " .. tostring(op.error.reason))
+                    or (" (" .. tostring(m.length) .. " cells, " .. tostring(op.road and op.road.write_count) .. " writes)")))
+        end
         self.active = nil
         jobs:release(act.slot)
         notify(op)
@@ -298,7 +306,7 @@ function outward.new(ops)
         end
         -- Record the intended growth seed (and the operation's reference to it)
         -- before the durability wait. Failure only means "not growth-ready".
-        if ops.growth then
+        if ops.growth and ops.growth.prepare then
             local made, seed, seed_err = pcall(ops.growth.prepare, op, plan, act.descriptor)
             if made and seed then op.growth = {seed_id = seed.seed_id, state = "intended"}
             else
@@ -492,6 +500,9 @@ function outward.new(ops)
         if request.policy ~= nil and type(request.policy) ~= "table" then
             return error_result("invalid_request", "policy must be a table")
         end
+        if request.kind ~= nil and request.kind ~= "local_path" then
+            return error_result("invalid_request", "kind must be local_path")
+        end
         local c = request.candidates
         if type(c) ~= "table" or #c < 1 or #c > MAX_CANDIDATES then
             return error_result("invalid_request", "between 1 and " .. MAX_CANDIDATES .. " target candidates are required")
@@ -545,7 +556,7 @@ function outward.new(ops)
                 exit_id = descriptor.exit_id, exit_source = descriptor.source, direction = copy(descriptor.direction),
                 columns = copy(descriptor.columns), length = descriptor.length, profile = copy(descriptor.profile),
                 center = copy(descriptor.center), town_type = descriptor.town_type},
-            policy = policy, candidates = copy(request.candidates), attempts = {}, aggregate = {}})
+            policy = policy, kind = request.kind, candidates = copy(request.candidates), attempts = {}, aggregate = {}})
         if not op then jobs:release(slot); return nil, error_result("storage_failed", op_err.reason) end
         act.op = op
         local saved, save_err = store:save(request.settlement_id, op)
