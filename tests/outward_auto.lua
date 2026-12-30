@@ -910,14 +910,31 @@ test('another operation holding the shared slot delays work without spending an 
     assert(#w.started == 1)
 end)
 
-test('each direction gets one fallback after a no-write failure, and no more', function()
-    local w = new_world(ctown('auto:9:9', 300, 0, {{'+x', 'wall_gatehouse', 0}, {'+x', 'wall_gatehouse', 12}, {'+x', 'wall_gatehouse', -12}}))
-    local by = drain(w, 'failed')
-    -- E: best exit, then one fallback; the third gate is never tried for E. The others turn from the rest.
-    local e = {}
-    for _, r in ipairs(w.started) do if letter(r) == 'E' then e[#e+1] = r.exit_id end end
-    assert(#e == 2 and e[1] ~= e[2], #e)
-    assert(#w.started <= auto.MAX_STARTS)
+-- Finish each started operation in turn with states[i] (then `default`) until the settlement is done.
+local function finish_in_order(w, states, default, limit)
+    local i = 0
+    for _ = 1, limit or 40 do
+        w.run(3)
+        if w.active then i = i + 1; w.finish(states[i] or default)
+        elseif w.auto:status().pending == 0 then break end
+    end
+end
+local function starts_for(w, L)
+    local ids, n = {}, 0
+    for _, r in ipairs(w.started) do
+        if letter(r) == L then n = n + 1; ids[r.exit_id] = true end
+    end
+    return n, ids
+end
+local FIVE_EAST = {{'+x', 'wall_gatehouse', 0}, {'+x', 'wall_gatehouse', 12}, {'+x', 'wall_gatehouse', -12},
+    {'+x', 'wall_gatehouse', 24}, {'+x', 'wall_gatehouse', -24}}
+
+test('a direction stops after four no-write failures; the fifth exit is not used for it', function()
+    local w = new_world(ctown('auto:9:9', 300, 0, FIVE_EAST))
+    finish_in_order(w, {}, 'failed', 40)
+    -- Every attempt fails, so E uses its four best exits (nearest the centre line) and no more.
+    local n, ids = starts_for(w, 'E')
+    assert(n == 4 and next(ids) ~= nil, n)
     local st = w.auto:status()
     assert(st.pending == 0 and st.last.outcome == 'complete')
     assert(st.last.directions.E.code == 'attempts_exhausted' and st.last.directions.E.status == 'unavailable',
@@ -925,6 +942,64 @@ test('each direction gets one fallback after a no-write failure, and no more', f
     -- No exit is ever started twice.
     local seen = {}
     for _, r in ipairs(w.started) do assert(not seen[r.exit_id]); seen[r.exit_id] = true end
+end)
+
+test('a direction succeeds on its third exit after two no-write failures', function()
+    local w = new_world(ctown('auto:9:9', 300, 0, FIVE_EAST), {busy = true})
+    w.busy = false
+    finish_in_order(w, {'failed', 'failed', 'built'}, 'built')
+    local n = starts_for(w, 'E')
+    assert(n == 3, n)
+    local st = w.auto:status()
+    assert(st.pending == 0 and st.last.outcome == 'complete' and st.last.directions.E.status == 'served',
+        tostring(st.last.directions.E and st.last.directions.E.code))
+end)
+
+test('a direction succeeds on its fourth exit after three no-write failures', function()
+    local w = new_world(ctown('auto:9:9', 300, 0, FIVE_EAST), {busy = true})
+    w.busy = false
+    finish_in_order(w, {'failed', 'failed', 'failed', 'built'}, 'built')
+    local n = starts_for(w, 'E')
+    assert(n == 4, n)
+    local st = w.auto:status()
+    assert(st.pending == 0 and st.last.outcome == 'complete' and st.last.directions.E.status == 'served',
+        tostring(st.last.directions.E and st.last.directions.E.code))
+end)
+
+test('four directions each use all four attempts and the 16-start cap does not cut them short', function()
+    local specs = {}
+    for _, face in ipairs({'+x', '-x', '+z', '-z'}) do
+        for _, lat in ipairs({0, 12, -12, 24}) do specs[#specs+1] = {face, 'wall_gatehouse', lat} end
+    end
+    local w = new_world(ctown('auto:9:9', 300, 0, specs))
+    finish_in_order(w, {}, 'failed', 80)
+    assert(#w.started == 16, #w.started)
+    for _, L in ipairs({'N', 'E', 'S', 'W'}) do
+        assert(starts_for(w, L) == 4, L)
+    end
+    local st = w.auto:status()
+    assert(st.pending == 0 and st.last.outcome == 'complete', tostring(st.last.outcome))
+    for _, L in ipairs({'N', 'E', 'S', 'W'}) do
+        assert(st.last.directions[L].code == 'attempts_exhausted', L)
+    end
+end)
+
+test('state saved with two attempts under the old cap still loads and takes its third attempt', function()
+    local w = new_world(ctown('auto:9:9', 300, 0, FIVE_EAST), {busy = true})
+    local doc = deserialize(w.store.data[auto.KEY])
+    assert(#doc.pending == 1)
+    -- As the previous version saved it: two east attempts used, two exits tried, two starts.
+    doc.pending[1].starts = 2
+    doc.pending[1].tried = {['+x:350:0'] = true, ['+x:350:12'] = true}
+    doc.pending[1].dirs = {E = {attempts = 2, last_exit = '+x:350:12', outcome = 'failed', code = 'bounded_no_route'}}
+    w.store.data[auto.KEY] = serialize(doc)
+    w.busy = false
+    w.make(); w.run(3)
+    assert(not w.auto:status().unreadable, 'old state is not rejected')
+    assert(#w.started == 1 and letter(w.started[1]) == 'E' and not doc.pending[1].tried[w.started[1].exit_id],
+        'the third east attempt uses an untried exit')
+    local saved = deserialize(w.store.data[auto.KEY]).pending[1]
+    assert(saved.dirs.E.attempts == 3 and saved.starts == 3)
 end)
 
 test('the attempt and the exit are saved before the road starts', function()

@@ -219,8 +219,8 @@ test('an interrupted operation with unknown writes is uncertain and final', func
     assert(known.directions.S.status == 'assigned' and known.directions.S.exit_id == 'g_s')
 end)
 
-test('two attempts exhaust a direction and it takes no exit', function()
-    local result = plan(input(four_gates(), {attempts={N=2, E=1}}))
+test('four attempts exhaust a direction and it takes no exit', function()
+    local result = plan(input(four_gates(), {attempts={N=4, E=1}}))
     local N = result.directions.N
     assert(N.status == 'unavailable' and N.code == 'attempts_exhausted')
     assert(result.directions.E.status == 'assigned')
@@ -228,9 +228,14 @@ test('two attempts exhaust a direction and it takes no exit', function()
     assert(result.next_direction == 'E')
 end)
 
+test('a direction with three attempts used may still take a fourth exit', function()
+    local result = plan(input(four_gates(), {attempts={N=3}}))
+    assert(result.directions.N.status == 'assigned' and result.directions.N.exit_id == 'g_n')
+end)
+
 test('a served direction does not count against attempts', function()
     local result = plan(input(four_gates(), {
-        operations={{exit_id='g_n', status='built', assigned='N'}}, attempts={N=2}}))
+        operations={{exit_id='g_n', status='built', assigned='N'}}, attempts={N=4}}))
     assert(result.directions.N.status == 'served')
 end)
 

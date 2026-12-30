@@ -22,8 +22,8 @@ in `../towns/docs/roads_integration.md` (`towns_api` version 1).
   planned from one exit: an exit facing it, or a turn from a perpendicular exit.
   Minor exits (postern, opening) can be used. Four is a cap: other open exits get no
   road from `all`.
-- A direction gets at most **two attempts** per run: its best exit, then at most one
-  fallback planned without any exit that failed. An exit whose attempt failed is not
+- A direction gets at most **four attempts** per run: its best exit, then up to three
+  fallbacks, each planned without any exit that failed. An exit whose attempt failed is not
   offered again in the same run, to any direction. A failed direction does not stop
   the run. Directions already served by an earlier road (built, partial, building, or
   interrupted with possible writes) are not planned again, and an interrupted road
@@ -80,7 +80,7 @@ direction. Output: per direction an `assigned`, `built`/`partial`/`building`
    is "uncertain" for its direction. Its exit is reserved either way. If several exits
    claim one direction, served beats uncertain, then the smaller exit id: the loser
    stays reserved and serves nothing. A fixed direction is never re-planned.
-2. **Attempts.** A direction with two attempts already used is
+2. **Attempts.** A direction with four attempts already used is
    `unavailable (attempts_exhausted)`.
 3. **Candidates per remaining direction.** Open, supported, unreserved exits that are
    not opposite the direction (an exit facing away is never used: `opposite` exits are
@@ -209,7 +209,7 @@ Every failure is a single clear line with a code. Examples:
 | Blocked terrain (every target) | the last attempt's code, e.g. `bounded_no_route` | Each attempt is listed in `/roads_status`. |
 | Exit has no seeded target for its assigned direction | `no_target` | The exit is tried, the direction's attempt is spent, and a fallback exit may be planned. |
 | Assigned direction opposite the exit | `opposite_direction` | The planner never assigns this; policy refuses it if forced. |
-| Direction already has two attempts | `attempts_exhausted` | Per direction, plan status `unavailable`. |
+| Direction already has four attempts | `attempts_exhausted` | Per direction, plan status `unavailable`. |
 | Direction's candidate exits went to other directions | `exits_used` | Plan status `unavailable`. |
 | Usable exits are claimed, active or unreadable | `blocked` | Temporary; automatic roads wait and retry (section 8). |
 | No open supported exit faces or turns toward the direction | `no_exit_for_direction` | Lists opposite-facing, in-use and unsupported exits. |
@@ -329,7 +329,7 @@ interaction) and real VoxeLibre geometry.
   The road's net bearing is toward the assigned direction only approximately.
 - **Towns exclusions are not known to target drawing.** A turn target may fall in
   another settlement's reservation; the service rejects it later.
-- **Attempt budget.** Two attempts per direction, eight starts per settlement.
+- **Attempt budget.** Four attempts per direction, sixteen starts per settlement.
   Manual attempt counts are memory-only; automatic ones persist.
 - **No backfill.** Settlements completed before four-direction roads existed are never
   planned automatically (completion tracking, section 8). The manual command can still
@@ -608,15 +608,15 @@ three steps, all recomputed from persisted facts (no per-run memory):
    step only and the plan is recomputed (at most 64 times).
 3. The exit is recorded as tried and the direction's attempt count is incremented and
    saved **before** `start`, so no exit is attempted twice from one accepted
-   settlement and no direction exceeds **two attempts**, even across a restart.
+   settlement and no direction exceeds **four attempts**, even across a restart.
    `no_target` spends an attempt and the exit. An operation's result (built, partial,
    failed) is saved in the entry's per-direction record (`dirs[L]`: attempts, last
    exit, outcome, code).
 
-Roads are built one at a time. Each direction gets its best exit, then one
-fallback planned without the failed exit; a direction that still fails is reported
-unavailable and the next direction continues. At most 8 starts per settlement
-(`auto.MAX_STARTS`). The settlement is complete when every direction is served,
+Roads are built one at a time. Each direction gets its best exit, then up to three
+fallbacks planned without the failed exits; a direction that still fails after four
+attempts is reported unavailable and the next direction continues. At most 16 starts
+per settlement (`auto.MAX_STARTS`). The settlement is complete when every direction is served,
 uncertain, out of attempts or unavailable; its report lists every direction with its
 status, exit, relation (aligned or turn), attempts and code. Partial or failed
 directions are never retried automatically; use `/roads_outward`. Exits beyond the four

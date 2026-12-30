@@ -660,12 +660,14 @@ test('a direction turns from a differently facing exit when its own gate is take
         and started.policy.relation == 'turn', started.exit_id)
 end)
 
-test('two attempts per direction is the cap; the direction is then attempts_exhausted', function()
+test('four attempts per direction is the cap; the direction is then attempts_exhausted', function()
     local h = harness()
-    local second = towns_fixture.exit({x = 0, z = 1}, 'flat', 2)
-    for _, c in ipairs(second.columns) do c.x = c.x - 30; c.z = c.z + 10 end
-    second.id = '+z:'..second.columns[1].x..':'..second.columns[1].z
-    table.insert(h.settlement.exits, second)
+    for i = 1, 3 do
+        local extra = towns_fixture.exit({x = 0, z = 1}, 'flat', 2)
+        for _, c in ipairs(extra.columns) do c.x = c.x - 30 * i; c.z = c.z + 10 end
+        extra.id = '+z:'..extra.columns[1].x..':'..extra.columns[1].z
+        table.insert(h.settlement.exits, extra)
+    end
     local tried = {}
     local start = h.service.start
     function h.service:start(request)
@@ -676,11 +678,14 @@ test('two attempts per direction is the cap; the direction is then attempts_exha
         return start(self, request)
     end
     local ok, msg = h.run_cmd('roads_outward')
-    assert(ok and #tried == 2 and tried[1] ~= tried[2], msg)
+    assert(ok and #tried == 4, msg)
+    local distinct, n = {}, 0
+    for _, id in ipairs(tried) do if not distinct[id] then distinct[id] = true; n = n + 1 end end
+    assert(n == 4, msg)
     assert(msg:find('N: unavailable (attempts_exhausted)', 1, true) and msg:find('direction E', 1, true), msg)
     h.run_until(function() return h.build ~= nil end)
     local ok2, status = h.run_cmd('roads_status')
-    assert(ok2 and #tried == 2 and status:find('N: unavailable (attempts_exhausted)', 1, true), status)
+    assert(ok2 and #tried == 4 and status:find('N: unavailable (attempts_exhausted)', 1, true), status)
 end)
 
 test('cancel during the second direction keeps the first and records the direction', function()
