@@ -56,8 +56,19 @@ def main():
     ap.add_argument('--max-cells', type=int, default=12)
     ap.add_argument('--timeout', type=int, default=3600)
     ap.add_argument('--road-wait', type=int, default=900)
+    ap.add_argument('--stop-in-paths', action='store_true',
+                    help='auto mode: stop the server as soon as the first local path is being planned (restart trial)')
+    ap.add_argument('--resume', type=Path, help='world directory kept by a --stop-in-paths run: start the server again on it')
     args = ap.parse_args()
 
+    if args.resume:
+        work = args.resume
+        conf = (work / 'trial.conf').read_text().replace('roads_trial_stop_in_paths = 1', 'roads_trial_stop_in_paths = 0')
+        (work / 'trial.conf').write_text(conf + 'roads_trial_resume = true\n')
+        first = work / 'outward-trial.json'
+        if first.exists():
+            first.rename(work / 'outward-part1.json')
+        return run_server(args, work, 'resumed')
     work = Path(tempfile.mkdtemp(prefix='roads-outward-trial-'))
     worldmods = work / 'worldmods'
     worldmods.mkdir()
@@ -78,7 +89,9 @@ def main():
         'max_forceloaded_blocks = 4096\ntowns_auto_mode = on\n'
         'roads_growth_automatic = false\nroads_outward_automatic = %s\n'
         'roads_trial_mode = %s\nroads_trial_max_cells = %d\nroads_trial_road_wait = %d\n'
-        % ('true' if args.mode == 'auto' else 'false', args.mode, args.max_cells, args.road_wait))
+        'roads_trial_stop_in_paths = %d\n'
+        % ('true' if args.mode == 'auto' else 'false', args.mode, args.max_cells, args.road_wait,
+           1 if args.stop_in_paths else 0))
     # A private user directory, so mods installed in the real one (including another checkout of
     # Roads or Towns) cannot override the copies under test. Only the games directory is linked.
     user = work / 'user'
@@ -86,6 +99,14 @@ def main():
     (user / 'games').symlink_to(USER_DATA / 'games', target_is_directory=True)
     env = dict(os.environ, MINETEST_USER_PATH=str(user), LUANTI_USER_PATH=str(user))
     print('Scratch world (%s mode, map seed %s): %s' % (args.mode, args.map_seed, work), flush=True)
+    return run_server(args, work, args.mode, env)
+
+
+def run_server(args, work, label, env=None):
+    if env is None:
+        user = work / 'user'
+        env = dict(os.environ, MINETEST_USER_PATH=str(user), LUANTI_USER_PATH=str(user))
+    print('Starting the server (%s) on %s' % (label, work), flush=True)
     try:
         result = subprocess.run(
             [args.luanti, '--server', '--world', str(work), '--gameid', 'mineclone2',
@@ -113,7 +134,7 @@ def main():
     for e in report.get('errors') or []:
         print('  ERROR:', e)
     print('status=%s; report: %s' % (report.get('status'), path))
-    raise SystemExit(0 if report.get('status') == 'done' else 1)
+    raise SystemExit(0 if report.get('status') in ('done', 'restart') else 1)
 
 
 if __name__ == '__main__':

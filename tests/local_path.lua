@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Local paths (#249): the two-block-wide search, shapes and walkability, the length limit, joining a
--- road, composition and construction over synthetic terrain.
+-- road (or the edge of an outlying building), composition and construction over synthetic terrain.
 local raster = dofile('src/raster.lua')
 local edges = dofile('src/edges.lua')
 local local_path = dofile('src/local_path.lua')
@@ -8,6 +8,8 @@ local materials = dofile('src/road_materials.lua')
 local surface = dofile('src/surface.lua')
 local build = dofile('src/build.lua')
 local walk = dofile('tests/track_walk.lua')
+local adapter = dofile('src/towns_adapter.lua')
+local survey = dofile('src/survey.lua')
 assert(edges.set_raster(raster)); assert(local_path.set_dependencies(raster, edges))
 local COBBLE, NODE = materials.default.full, local_path.NODE
 local GRASS = 'mcl_core:dirt_with_grass'
@@ -357,6 +359,181 @@ test('protected ground is never used: a protected line across the survey leaves 
     end
     local route, err = search(t, exit_desc(2, 1), road(1))
     assert(not route and err.code == 'bounded_no_route', tostring(err and err.code))
+end)
+
+---------------------------------------------------------------------------- buildings (#250)
+
+-- A town whose core spans x -50..-12, z -50..50; the rectangles are named by their gap to the core.
+local function town(structures)
+    return {id = 'auto:1:1', core = {x1 = -50, z1 = -50, x2 = -12, z2 = 50}, structures = structures}
+end
+local function rect(x1, z1, x2, z2) return {x1 = x1, z1 = z1, x2 = x2, z2 = z2} end
+
+test('wall features and in-town rectangles are not buildings; outlying rectangles are', function()
+    local list = local_path.buildings(town({
+        rect(-55, -5, -50, 5),    -- straddles the core edge (gap 0)
+        rect(-40, -10, -30, 0),   -- inside the core
+        rect(-11, 0, -7, 5),      -- gap 2
+        rect(-6, 0, 0, 5),        -- gap 6 - 1: x1 = -6 is 6 beyond x2 = -12, so gap 6 > 5 -> building
+        rect(-8, 10, -3, 15),     -- gap 4 (x1 = -8 is 4 beyond): wall feature
+        rect(-7, 20, -1, 25),     -- gap 5: still a wall feature
+        rect(40, -4, 48, 6),      -- far east
+        rect(-30, 80, -22, 88)})) -- gap 30 to the north
+    assert(#list == 3, #list)
+    local want = {['-6:0'] = true, ['40:-4'] = true, ['-30:80'] = true}
+    for _, r in ipairs(list) do assert(want[r.x1..':'..r.z1], r.x1..':'..r.z1) end
+    assert(#local_path.buildings({id = 'x'}) == 0 and #local_path.buildings(town({})) == 0)
+end)
+
+test('the building target is the column beside the nearest edge, never inside, never behind or out of reach', function()
+    local desc = exit_desc(2, 1) -- east exit; the first natural node is (6, 0)
+    local t = assert(local_path.building_target({rect(40, -4, 48, 6)}, desc))
+    assert(t.dest == 'building' and t.x == 39 and t.z == 0 and t.rect.x1 == 40, t.x..','..t.z)
+    -- The nearer of two; one to the side is approached from its facing edge.
+    t = assert(local_path.building_target({rect(40, -4, 48, 6), rect(0, 20, 10, 28)}, desc))
+    assert(t.x == 6 and t.z == 19, t.x..','..t.z)
+    for _, r in ipairs({rect(40, -4, 48, 6), rect(0, 20, 10, 28), rect(-20, -3, -10, 3), rect(-9, -40, 20, -30)}) do
+        local c = local_path.building_target({r}, desc)
+        if c then assert(not (c.x >= r.x1 and c.x <= r.x2 and c.z >= r.z1 and c.z <= r.z2), 'target inside') end
+    end
+    -- Behind the exit and beyond 96 nodes: no target, with a reason.
+    local none, why = local_path.building_target({rect(-60, -5, -50, 5), rect(120, 0, 130, 5)}, desc)
+    assert(none == nil and why:find('no outlying building', 1, true), tostring(why))
+    -- The very first node inside a rectangle is no target either.
+    assert(local_path.building_target({rect(0, -3, 12, 3)}, desc) == nil)
+end)
+
+test('the destination choice: a repeatable seeded coin flip, with the other as the fallback', function()
+    local s = town({rect(60, -4, 68, 6)})
+    local roads = road(1)
+    local seen = {}
+    for i = 1, 40 do
+        local desc = exit_desc(2, 1); desc.exit_id = '+x:0:'..i
+        local a = assert(local_path.destinations(s, desc, roads, '777'))
+        local b = assert(local_path.destinations(s, desc, roads, '777'))
+        assert(#a == 2 and a[1].dest ~= a[2].dest and a[1].dest == b[1].dest and a[1].x == b[1].x, 'repeatable, two kinds')
+        assert(a[1].dest == 'road' and a[1].x == 39 or a[1].dest == 'building' and a[1].x == 59, a[1].dest)
+        seen[a[1].dest] = (seen[a[1].dest] or 0) + 1
+    end
+    assert(seen.road and seen.building, 'both outcomes occur')
+    -- Another world seed or settlement can flip the same exit.
+    local flipped = false
+    for i = 1, 20 do
+        local desc = exit_desc(2, 1); desc.exit_id = '+x:0:'..i
+        local a = local_path.destinations(s, desc, roads, '777')
+        local b = local_path.destinations(s, desc, roads, '778')
+        if a[1].dest ~= b[1].dest then flipped = true end
+    end
+    assert(flipped)
+end)
+
+test('destinations: no main roads means buildings only, no building means the road only, neither says why', function()
+    local desc = exit_desc(2, 1)
+    local got = assert(local_path.destinations(town({rect(40, -4, 48, 6)}), desc, {}, '1'))
+    assert(#got == 1 and got[1].dest == 'building')
+    got = assert(local_path.destinations(town({rect(-55, -5, -50, 5)}), desc, road(1), '1'))
+    assert(#got == 1 and got[1].dest == 'road' and got[1].x == 39)
+    local none, why = local_path.destinations(town({}), desc, {}, '1')
+    assert(none == nil and why:find('no built main road', 1, true) and why:find('no outlying building', 1, true), tostring(why))
+    -- A building out of reach leaves the road alone.
+    got = assert(local_path.destinations(town({rect(150, 0, 160, 5)}), desc, road(1), '1'))
+    assert(#got == 1 and got[1].dest == 'road')
+end)
+
+-- The terrain as the service sees it: Towns rectangles reported as structures.
+local function masked(t, r) return adapter.wrap_terrain(t, {r}) end
+-- Cells (as "x:z") of the writes of a plan that are path or stair blocks.
+local function written(plan)
+    local set = {}
+    for _, w in ipairs(plan.writes) do if w.kind == 'road' then set[w.x..':'..w.z] = w end end
+    return set
+end
+local function beside(set, r)
+    for k in pairs(set) do
+        local x, z = k:match('^(-?%d+):(-?%d+)$'); x, z = tonumber(x), tonumber(z)
+        assert(not (x >= r.x1 and x <= r.x2 and z >= r.z1 and z <= r.z2), 'path inside the building at '..k)
+        for _, o in ipairs({{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) do
+            if x + o[1] >= r.x1 and x + o[1] <= r.x2 and z + o[2] >= r.z1 and z + o[2] <= r.z2 then return true, x, z end
+        end
+    end
+    return false
+end
+
+test('a path to a building ends beside its edge, never inside it, and is walkable', function()
+    local r = rect(40, -6, 49, 7)
+    local t, desc = masked(terrain(flat(1)), r), exit_desc(2, 1)
+    local target = assert(local_path.building_target({r}, desc))
+    local route, err, ops = search(t, desc, {}, target)
+    assert(route, err and err.reason)
+    local plan = compose(t, route, ops)
+    local set = written(plan)
+    assert(beside(set, r), 'ends beside the building')
+    for k in pairs(set) do local x = tonumber(k:match('^(-?%d+)')); assert(x <= 39, k) end
+    assert(plan.local_path.width == 2 and route.metrics.length >= 30)
+    assert(walk.all(cells_of(plan, desc, {}, t)))
+    -- The request goal is the target beside the rectangle, at the ground height there.
+    assert(route.request.goal.x <= 39)
+end)
+
+test('a path to a building on a slope climbs by stairs and ends level with the ground beside it', function()
+    local function ground(x) return x < 14 and 1 or x < 30 and 2 or 3 end
+    local r = rect(44, -3, 52, 4)
+    local t, desc = masked(terrain(ground), r), exit_desc(2, 1)
+    local target = assert(local_path.building_target({r}, desc))
+    local route, err, ops = search(t, desc, {}, target)
+    assert(route, err and err.reason)
+    local plan = compose(t, route, ops)
+    local set = written(plan)
+    local ok, x, z = beside(set, r)
+    assert(ok)
+    assert(math.abs(set[x..':'..z].y - ground(x)) <= 1, 'ground height beside the building')
+    assert(route.metrics.ascent == 2 and walk.all(cells_of(plan, desc, {}, t)))
+end)
+
+test('a path to a building goes round main roads and fails when the building is walled in', function()
+    local r = rect(60, -4, 69, 5)
+    local roads = {}
+    for x = 30, 32 do for z = -8, 8 do roads[x..':'..z] = 1 end end
+    local t, desc = masked(terrain(flat(1), with(road_columns(roads))), r), exit_desc(2, 1)
+    local target = assert(local_path.building_target({r}, desc))
+    local route, err, ops = search(t, desc, roads, target)
+    assert(route, err and err.reason)
+    roads_touched(compose(t, route, ops), roads)
+    -- The ring around the building is water on all sides.
+    local lake = function(x, z)
+        if x >= 58 and x <= 70 and z >= -6 and z <= 7 and not (x >= 60 and x <= 69 and z >= -4 and z <= 5) then return {water = true} end
+    end
+    t = masked(terrain(flat(1), lake), r)
+    route, err = search(t, desc, {}, target)
+    assert(not route and err.code == 'bounded_no_route', tostring(err and err.reason))
+end)
+
+test('a large building (26 x 46) is approached from the facing edge and the survey covers its target', function()
+    local r = rect(60, -20, 85, 25)
+    local t, desc = masked(terrain(flat(1), nil, {min_x = -10, max_x = 160, min_y = -50, max_y = 50, min_z = -90, max_z = 90}), r), exit_desc(2, 1)
+    local target = assert(local_path.building_target({r}, desc))
+    assert(target.x == 59 and target.z == 0)
+    local route, err, ops = search(t, desc, {}, target)
+    assert(route, err and err.reason)
+    assert(beside(written(compose(t, route, ops)), r))
+    -- The service surveys from the exit anchor to the target column: the planned mapchunks contain it
+    -- and the whole ring cell the search aims at.
+    local cfg = {mapgen = 'v7', chunksize = 5, chunk_origin = {x = -32, y = -32, z = -32},
+        map_limits = {min_x = -31000, max_x = 31000, min_y = -31000, max_y = 31000, min_z = -31000, max_z = 31000},
+        dimension_bounds = {min_x = -31000, max_x = 31000, min_y = -31000, max_y = 31000, min_z = -31000, max_z = 31000},
+        safe_generation_bounds = {min_y = -31000, max_y = 31000}}
+    local plan = assert(survey.plan({x = 0, y = 1, z = 0}, {x = target.x, y = 1, z = target.z}, cfg))
+    local b = plan.chunk_bounds
+    assert(target.x >= b.min_x and target.x <= b.max_x and target.z >= b.min_z and target.z <= b.max_z)
+end)
+
+test('a malformed building target is refused when the endpoints are resolved', function()
+    local ops = plug({})
+    local t = terrain(flat(1))
+    local prov, err = ops.exit_endpoints(t, exit_desc(2, 1), {x = 39, z = 0, dest = 'building', rect = {x1 = 5}})
+    assert(not prov and err.code == 'invalid_endpoint', tostring(err and err.code))
+    prov, err = ops.exit_endpoints(t, exit_desc(2, 1), {x = 39, z = 0})
+    assert(not prov and err.code == 'invalid_endpoint', 'a plain target must still be a road column')
 end)
 
 print('local path tests passed: '..count)

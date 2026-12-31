@@ -185,7 +185,13 @@ function outward.new(ops)
         save(op)
         if op.kind == "local_path" then
             local m = op.road and op.road.metrics or {}
-            log("action", "local path " .. op.op_id .. ": " .. state
+            -- The destination kind: the one built to, or every kind the searches tried.
+            local kinds = {}
+            for i = 1, math.min(#op.candidates, op.road and op.road.chosen_index or act.index) do
+                kinds[#kinds + 1] = op.candidates[i].dest or "road"
+            end
+            if op.road then kinds = {kinds[#kinds]} end
+            log("action", "local path " .. op.op_id .. " to " .. (#kinds > 0 and table.concat(kinds, "+") or "-") .. ": " .. state
                 .. (op.error and (" - " .. tostring(op.error.code) .. ": " .. tostring(op.error.reason))
                     or (" (" .. tostring(m.length) .. " cells, " .. tostring(op.road and op.road.write_count) .. " writes)")))
         end

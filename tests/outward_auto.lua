@@ -7,6 +7,10 @@ local policy = dofile('src/outward_policy.lua')
 local cardinal = dofile('src/outward_cardinal.lua')
 local adapter = dofile('src/towns_adapter.lua')
 local fixture = dofile('tests/towns_fixture.lua')
+local raster = dofile('src/raster.lua')
+local edges = dofile('src/edges.lua')
+local local_path = dofile('src/local_path.lua')
+assert(edges.set_raster(raster)); assert(local_path.set_dependencies(raster, edges))
 local count = 0
 local function test(name, fn)
     local ok, err = pcall(fn)
@@ -35,6 +39,8 @@ local function town(id, cx, cz, gates)
     for _, g in ipairs(gates or {'+x', '-x'}) do
         if g == '+x' then exits[#exits+1] = exit_at({x=1, z=0}, cx + half + 10, cz)
         elseif g == '-x' then exits[#exits+1] = exit_at({x=-1, z=0}, cx - half - 10, cz)
+        elseif g == '+x2' then exits[#exits+1] = exit_at({x=1, z=0}, cx + half + 10, cz + 20)
+        elseif g == '-x2' then exits[#exits+1] = exit_at({x=-1, z=0}, cx - half - 10, cz + 20)
         elseif g == '+z' then exits[#exits+1] = exit_at({x=0, z=1}, cx, cz + half + 10)
         elseif g == 'minor' then exits[#exits+1] = exit_at({x=0, z=-1}, cx, cz - half - 10, 'wall_postern') end
     end
@@ -111,7 +117,8 @@ local function world(options)
     function w.towns_api:exit(s, id) return normalizer:exit(s, id) end
     local service = {}
     function service:status(sid)
-        if sid == nil then return w.active and copy(w.active) or nil end
+        -- The main service reports only its own operation; a local path belongs to the paths service.
+        if sid == nil then return w.active and not w.active.path and copy(w.active) or nil end
         local op = w.state[sid]
         return op and copy(op) or nil
     end
@@ -158,6 +165,40 @@ local function world(options)
         return {op_id = op.op_id, state = 'planning'}
     end
     w.service = service
+    -- The local path service (#250): the same slot and store, its own operations (never serving a direction).
+    w.path_started, w.path_state = {}, {}
+    local paths = {eligibility = service.eligibility}
+    function paths:status(sid)
+        if sid == nil then return w.active and w.active.path and copy(w.active) or nil end
+        local op = w.path_state[sid]
+        return op and copy(op) or nil
+    end
+    function paths:operation(id) return service:operation(id) end
+    function paths:start(request)
+        if w.fail_path_start then return nil, {code = w.fail_path_start, reason = 'scripted'} end
+        if w.busy or w.active then return nil, {code = 'busy', reason = 'slot'} end
+        assert(request.kind == 'local_path' and request.requester == 'country_roads:auto' and #request.candidates >= 1)
+        w.path_started[#w.path_started+1] = request
+        local op = {op_id = request.settlement_id..'/path'..#w.path_started, settlement_id = request.settlement_id,
+            exit_id = request.exit_id, state = 'planning', active = true, writes = 'none', path = true}
+        w.active = op; w.path_state[request.settlement_id] = op
+        return {op_id = op.op_id, state = 'planning'}
+    end
+    w.paths_service = paths
+    -- Where the town's main road runs (east-west, 60 north of the centre) unless w.no_roads.
+    function w.road_map(s)
+        local map = {}
+        if w.no_roads then return map end
+        for x = s.center.x - 70, s.center.x + 70 do map[x..':'..(s.center.z + 60)] = 1 end
+        return map
+    end
+    function w.make_paths(extra)
+        local e = {paths = {service = paths, destinations = function(s, desc)
+            return local_path.destinations(s, desc, w.road_map(s), '4242')
+        end}}
+        for k, v in pairs(extra or {}) do e[k] = v end
+        return w.make(e)
+    end
     -- Finish the active operation with a terminal state.
     function w.finish(state, code, writes, hold)
         local op = w.active
@@ -1353,6 +1394,262 @@ test('is_pending follows the queue and ignores a leftover entry while automatic 
     assert(w.auto:is_pending('auto:3:0'))
     assert(w.auto:set_paused(true))
     assert(w.auto:status().pending == 1 and not w.auto:is_pending('auto:3:0'))
+end)
+
+---------------------------------------------------------------------------- local paths (#250)
+
+-- Four directions served by four gates and two leftover east and west gates.
+local GATES = {'+x', '-x', '+z', 'minor', '+x2', '-x2'}
+-- Finish the main phase of a town: every direction with an exit is built.
+local function finish_main(w, outcomes)
+    for i = 1, 8 do
+        w.run(3)
+        if not w.active then return end
+        if w.active.path then return end
+        local o = outcomes and outcomes[i] or 'built'
+        if o == 'failed' then w.finish('failed', 'bounded_no_route') else w.finish(o) end
+    end
+end
+-- The four main roads built, the last one just finished (not yet collected).
+local function main_done(w)
+    for _ = 1, 4 do w.run(3); assert(w.active and not w.active.path); w.finish('built') end
+end
+local function path_town(id, gates, building)
+    local s = town(id, 200, 0, gates)
+    if building then s.structures = {{x1 = 280, z1 = 10, x2 = 288, z2 = 18}} end -- gap 40 from the core; east of '+x2'
+    return s
+end
+-- A world with one new town in its main phase (the first poll sees nothing; the town then completes).
+local function path_world(gates, building, make)
+    local w = world()
+    at(w, 'p', 0, 0)
+    ;(make or w.make_paths)(); w.run(15)
+    w.towns[#w.towns+1] = path_town('auto:3:0', gates, building)
+    w.run(25)
+    assert(w.auto:status().pending == 1 and w.auto:is_pending('auto:3:0'))
+    return w
+end
+local function path_exit_ids(w)
+    local ids = {}
+    for _, r in ipairs(w.path_started) do ids[#ids+1] = r.exit_id end
+    return ids
+end
+
+test('paths start only after the main directions are finished, one at a time, and the town then completes', function()
+    local w = path_world(GATES, true)
+    for i = 1, 4 do
+        w.run(3)
+        assert(#w.started == i and #w.path_started == 0, 'main road '..i..' before any path')
+        w.finish('built')
+    end
+    w.run(2)
+    -- Every direction is settled: the entry moves to its path phase (still pending, so the command waits).
+    local st = w.auto:status()
+    assert(st.pending == 1 and st.pending_list[1].paths and st.pending_list[1].paths.tried == 0)
+    assert(w.auto:is_pending('auto:3:0'))
+    w.run(2)
+    assert(#w.path_started == 1 and #w.started == 4)
+    local req = w.path_started[1]
+    local used = {}
+    for _, r in ipairs(w.started) do used[r.exit_id] = true end
+    assert(not used[req.exit_id], 'the leftover exit, not one a main road used')
+    -- Both destinations are offered (a building and the road), the coin deciding the order.
+    assert(#req.candidates == 2 and req.candidates[1].dest ~= req.candidates[2].dest, #req.candidates)
+    local building = req.candidates[1].dest == 'building' and req.candidates[1] or req.candidates[2]
+    assert(building.rect.x1 == 280 and building.x == 279)
+    -- Nothing else starts while it runs; its finish completes the town.
+    w.run(10)
+    assert(#w.path_started == 1 and #w.started == 4)
+    st = w.auto:status()
+    assert(st.current and st.current.exit_id == req.exit_id)
+    -- The other leftover exit follows once the first path is done; each exit is tried once.
+    w.finish('built'); w.run(3)
+    assert(#w.path_started == 2 and w.path_started[2].exit_id ~= req.exit_id and w.auto:is_pending('auto:3:0'))
+    w.finish('built'); w.run(3)
+    st = w.auto:status()
+    assert(st.pending == 0 and st.last.settlement_id == 'auto:3:0' and not w.auto:is_pending('auto:3:0'))
+    assert(#w.path_started == 2)
+    -- The main phase's directions are still reported as served by the main roads only.
+    assert(st.last.outcome == 'complete' and st.last.directions.E and st.last.directions.W)
+end)
+
+test('paths start when some directions failed: every direction is settled, four successes are not needed', function()
+    local w = path_world(GATES, false)
+    -- The first direction's road fails with no writes; its fallback gate then builds; the other direction builds.
+    finish_main(w, {'failed', 'built', 'built'})
+    w.run(40)
+    -- Leftovers: the exit that failed (still open, nothing written) is tried as a path as well.
+    local ids = path_exit_ids(w)
+    assert(#ids >= 1, 'a path started')
+    while w.active do w.finish('built'); w.run(3) end
+    w.run(10)
+    ids = path_exit_ids(w)
+    local seen = {}
+    for _, id in ipairs(ids) do assert(not seen[id], 'one try per exit'); seen[id] = true end
+    assert(w.auto:status().pending == 0, 'the town completes after its leftover exits')
+end)
+
+test('paths wait while another road job holds the slot, then continue', function()
+    local w = path_world(GATES, false)
+    main_done(w)
+    w.busy = true
+    w.run(20)
+    assert(#w.path_started == 0 and w.auto:status().pending == 1)
+    w.busy = false; w.run(3)
+    assert(#w.path_started == 1)
+end)
+
+test('without main roads the path leads to a building only; with neither the exit is skipped and logged', function()
+    local w = world(); w.no_roads = true
+    at(w, 'p', 0, 0)
+    w.make_paths({log = logging(w)}); w.run(15)
+    w.towns[#w.towns+1] = path_town('auto:3:0', GATES, true)
+    w.run(25)
+    finish_main(w)
+    w.run(5)
+    assert(#w.path_started == 1 and #w.path_started[1].candidates == 1 and w.path_started[1].candidates[1].dest == 'building')
+    w.finish('built'); w.run(3)
+    assert(w.auto:status().pending == 0)
+    -- A town with no road and no building: the exit is skipped with a reason, nothing starts, the town completes.
+    local w2 = world(); w2.no_roads = true
+    at(w2, 'p', 0, 0)
+    w2.make_paths({log = logging(w2)}); w2.run(15)
+    w2.towns[#w2.towns+1] = path_town('auto:3:0', GATES, false)
+    w2.run(25)
+    finish_main(w2); w2.run(10)
+    assert(#w2.path_started == 0 and w2.auto:status().pending == 0)
+    assert(logged(w2, ': skipped - this town has no built main road') == 2, table.concat(w2.logs, '\n'))
+end)
+
+test('the seeded choice puts both kinds first across exits and fallbacks are kept', function()
+    local first = {}
+    for i = 1, 30 do
+        local s = path_town('auto:'..i..':0', {'+x2'}, true)
+        local desc = assert(normalizer:exit(s, s.exits[1].id))
+        local list = assert(local_path.destinations(s, desc, (function()
+            local m = {}; for x = s.center.x - 70, s.center.x + 70 do m[x..':'..(s.center.z + 60)] = 1 end; return m end)(), '4242'))
+        assert(#list == 2)
+        first[list[1].dest] = true
+    end
+    assert(first.road and first.building)
+end)
+
+test('setting off: a town finishes after its main phase as before, also one saved in the path phase', function()
+    local plain = world()
+    at(plain, 'p', 0, 0); plain.make(); plain.run(15)
+    plain.towns[#plain.towns+1] = path_town('auto:3:0', GATES, true)
+    plain.run(25)
+    finish_main(plain); plain.run(10)
+    assert(#plain.path_started == 0 and plain.auto:status().pending == 0 and plain.auto:status().last.outcome == 'complete')
+    -- Saved in the path phase, then restarted with the setting off.
+    local w2 = path_world(GATES, true)
+    finish_main(w2); w2.run(2)
+    assert(w2.auto:status().pending_list[1].paths)
+    w2.finish('interrupted', 'interrupted', 'unknown')
+    w2.make(); w2.run(10)
+    assert(#w2.path_started == 1 and w2.auto:status().pending == 0 and w2.auto:status().last.outcome == 'complete')
+end)
+
+test('pause stops the path phase and resuming continues it', function()
+    local w = path_world(GATES, false)
+    main_done(w)
+    assert(w.auto:set_paused(true))
+    w.run(30)
+    assert(#w.path_started == 0 and w.auto:status().pending == 1 and not w.auto:is_pending('auto:3:0'))
+    assert(w.auto:set_paused(false))
+    w.run(6)
+    assert(#w.path_started == 1)
+end)
+
+test('restart in the path phase: no writes is tried again, maybe written is never tried again', function()
+    local gates = GATES
+    -- Nothing written: the restart gives the exit back and the same exit starts again.
+    local w = path_world(gates, false)
+    finish_main(w); w.run(5)
+    assert(#w.path_started == 1)
+    local first = w.path_started[1].exit_id
+    w.finish('interrupted', 'interrupted', 'none')
+    w.make_paths(); w.run(5)
+    local ids = path_exit_ids(w)
+    assert(#ids == 2 and ids[2] == first, table.concat(ids, ','))
+    w.finish('built'); w.run(5)
+    ids = path_exit_ids(w)
+    assert(#ids == 3 and ids[3] ~= first, 'then the other leftover exit')
+    w.finish('built'); w.run(5)
+    assert(w.auto:status().pending == 0)
+    -- Maybe written: the exit stays reserved and is not tried again; the other exit goes on.
+    local w2 = path_world(gates, false)
+    finish_main(w2); w2.run(5)
+    local first2 = w2.path_started[1].exit_id
+    w2.finish('interrupted', 'interrupted', 'unknown')
+    w2.make_paths(); w2.run(5)
+    ids = path_exit_ids(w2)
+    assert(#ids == 2 and ids[2] ~= first2, table.concat(ids, ','))
+    w2.finish('built'); w2.run(10)
+    assert(#path_exit_ids(w2) == 2 and w2.auto:status().pending == 0)
+    -- A restart that found the operation finished but never collected counts it as done.
+    local w3 = path_world(gates, false)
+    finish_main(w3); w3.run(5)
+    local first3 = w3.path_started[1].exit_id
+    w3.finish('built')
+    w3.make_paths(); w3.run(5)
+    ids = path_exit_ids(w3)
+    assert(#ids == 2 and ids[2] ~= first3)
+end)
+
+test('a document saved before local paths loads; its pending towns finish the main phase then try paths', function()
+    local w = world()
+    at(w, 'p', 150, 0)
+    w.towns = {path_town('auto:3:0', GATES, true)}
+    w.towns[1].completion_seq = 1
+    w.store.data[auto.KEY] = serialize({schema = 1, paused = false, seen = {'auto:3:0'}, cells = {}, floor = 0, head = 1,
+        pending = {{id = 'auto:3:0', center = {x = 200, z = 0}, tried = {}, dirs = {}, starts = 0, transient = 0, since = 0}}})
+    w.make_paths(); w.run(5)
+    local st = w.auto:status()
+    assert(st.enabled and st.pending == 1 and st.pending_list[1].paths == nil, 'loaded in the main phase')
+    finish_main(w); w.run(5)
+    assert(#w.path_started == 1 and w.auto:status().pending_list[1].paths.tried == 1)
+    -- A malformed path record is refused like any other malformed state.
+    local bad = world()
+    bad.store.data[auto.KEY] = serialize({schema = 1, paused = false, seen = {}, cells = {},
+        pending = {{id = 'a', tried = {}, phase = 'paths', paths = {tried = {}, starts = -1}}}})
+    bad.make_paths()
+    assert(bad.auto:status().unreadable)
+end)
+
+test('a refused path start keeps the exit tried; a transient one gives it back', function()
+    local w = path_world(GATES, false)
+    main_done(w)
+    w.fail_path_start = 'already_reserved'
+    w.run(8)
+    local st = w.auto:status()
+    assert(#w.path_started == 0 and st.pending == 0, 'refused: every leftover exit is tried once and the town completes')
+    local w2 = path_world(GATES, false)
+    main_done(w2)
+    w2.fail_path_start = 'busy'
+    w2.run(5)
+    assert(w2.auto:status().pending_list[1].paths.tried == 0, 'a transient failure gives the exit back')
+    w2.fail_path_start = nil
+    w2.run(40)
+    assert(#w2.path_started == 1)
+end)
+
+test('status and the admin summary show path progress', function()
+    local commands = dofile('src/commands.lua')
+    local w = path_world(GATES, false)
+    finish_main(w); w.run(5)
+    local text = commands.auto_summary(w.auto:status())
+    assert(text:find('main roads done, 1 local path exit(s) tried', 1, true), text)
+    assert(w.auto:status().current.exit_id == w.path_started[1].exit_id)
+end)
+
+test('each path result is recorded as a path, not a gate', function()
+    local w = path_world(GATES, false)
+    finish_main(w); w.run(5)
+    local exit_id = w.active.exit_id
+    w.finish('failed', 'bounded_no_route'); w.run(1)
+    local last = w.auto:status().last
+    assert(last.outcome == 'path' and last.exit_id == exit_id and last.state == 'failed' and last.code == 'bounded_no_route')
 end)
 
 print('ok - '..count..' automatic outward start tests')

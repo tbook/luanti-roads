@@ -13,3 +13,5 @@ roads_growth_automatic (Automatic road growth) bool true
 roads_village_departures (Village departures) bool true
 # Newly completed Towns settlements build up to four outward roads (needs Towns).
 roads_outward_automatic (Automatic outward roads for new towns) bool true
+# After their main roads, new towns also get short local paths from leftover exits to a main road or a nearby building (needs the setting above).
+roads_local_paths (Automatic local paths for new towns) bool true

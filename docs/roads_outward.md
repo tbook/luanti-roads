@@ -694,26 +694,30 @@ unsaved cancel is lost.
 state, seen/pending counts, completion floor and head, current gate, last result and
 last problem, and pauses or resumes persistently. `off` clears the floor.
 
-## 9. Local paths (#249, `src/local_path.lua`)
+## 9. Local paths (#249, #250, `src/local_path.lua`)
 
 A built local path reserves its exit, so the main roads should be tried first: `/roads_outward paths`
-is refused while the settlement is still in the automatic outward queue (when automatic roads are on and
-not paused). Once the main roads are finished, exits whose main road failed are offered a path too.
+is refused while the settlement is still in the automatic outward queue, in its main phase or in its
+automatic path phase (when automatic roads are on and not paused). Once both are finished, exits whose
+main road failed are offered a path too.
 
 `/roads_outward paths` takes the nearest completed settlement and gives each of its open,
 supported exits one try at a **local path**: a short footpath from the exit to one of the same
-town's built main roads (built, non-path operations with a stored centreline). It is meant for
-the posterns and other exits the four main roads leave bare.
+town's built main roads (built, non-path operations with a stored centreline) or to the edge of
+one of its outlying buildings (below). It is meant for the posterns and other exits the four main
+roads leave bare.
 
 - **One try per exit per run**, one exit at a time through the shared slot, in exit-id order.
   Exits that are reserved, claimed or unsupported are skipped, as is any exit when the town has
-  no built main road or the nearest main road is more than 96 nodes (Manhattan) away. Every skip
+  no built main road and no outlying building in reach (96 nodes, Manhattan). Every skip
   and every outcome is one `[roads] local path ...` line in the log, and failure leaves the exit
   bare (open), so a later run tries it again.
 - **Route.** A node-by-node bounded search (at most 20,000 expansions) from the first natural row
   beyond the exit's ramp, in the four cardinal directions, height changing by at most one node a
   step, at most 96 cells, no bridges and no water. It may wander. It ends when a cell is level
-  with, and beside, a full road block of one of the town's main roads. It never enters the exit's
+  with, and beside, a full road block of one of the town's main roads, or (building goal) when a
+  cell is beside the building's rectangle; the distance field and `joins` take either goal set, so
+  there is one search. It never enters the exit's
   own ramp, never writes over road blocks, and a cell beside a main road at another height is not
   used. The usual surface checks (water, protection, support, headroom, at most one node of cut or
   fill) apply, and Towns exclusions mask the survey as for main roads.
@@ -735,7 +739,37 @@ the posterns and other exits the four main roads leave bare.
   `src/build.lua`, which accepts path blocks only in such a plan.
 
 Limits: only the initial legs of main roads are joined (not growth extensions); a later local path
-can cross an earlier one on level ground; the destination is always a road, never a building.
+can cross an earlier one on level ground.
+
+### Buildings and the choice (#250)
+
+- **Buildings.** Towns publishes the farms, huts, chapels and villas around a town as plain
+  rectangles in `structures` (no type, no door). Rectangles within 5 nodes (Chebyshev gap) of the
+  town `core` are wall features or in-town buildings and are skipped; measured on three real towns
+  those are all within 2, and every outlying building is 10 to 49 away. A building goal is the
+  column just outside the rectangle on the side facing the exit's first natural node (buildings
+  behind the exit are ignored, as are those more than 96 nodes away); the path ends beside the
+  rectangle on ground at a sensible height. The rectangle is masked as a structure in the terrain
+  wrapper, so the path never enters it. The nearest building is used.
+- **Choice** (`local_path.destinations`, shared by the command and the automatic phase). A seeded
+  coin flip over world seed, settlement id and exit id puts the main road or the building first;
+  the other is the fallback. They are two candidates of one operation: the service searches the
+  second only when the first search failed, which is before anything is written, so there are at
+  most two searches per exit and one record. A town without built main roads gets buildings only; a
+  town with no building in reach gets the road only. The candidates are stored in the operation with
+  `dest = "road"|"building"` (and `rect`); the finish line reads
+  `local path <op> to building|road|building+road: <outcome>`.
+- **Automatic phase** (`src/outward_auto.lua`, setting `roads_local_paths`, default on; only where
+  automatic main roads run). When the main phase ends (every direction served, uncertain, out of
+  attempts or unavailable; four successes are not needed) the pending entry becomes
+  `phase = "paths"` with `paths = {tried, starts, last}`, then each leftover open exit gets one
+  path, one at a time through the shared slot and yielding to other road jobs. An exit is saved as
+  tried before it starts; after a restart one that may have written is never tried again, one that
+  wrote nothing is given back (bounded by the entry's `restarts`). Entries saved before this have
+  no `phase` and are in the main phase; towns already completed are not backfilled. With the
+  setting off an entry finishes after its main phase (or at once if saved in the path phase).
+  `/roads_outward_auto off` pauses both phases. `is_pending` holds in both, so the command
+  refuses both. `/roads_outward_auto status` shows "main roads done, N local path exit(s) tried".
 
 Engine trial (2026-12-30, Luanti 5.18, disposable worlds from `tools/outward_trial/run.py --mode paths`,
 four medieval towns from map seeds 2014, 7777, 31337 and 99; `/roads_outward all`, then `paths`):
@@ -752,3 +786,15 @@ road, where the way round is longer than 96 cells; the same exits had also faile
 25 flowing-water nodes in the town rectangle, 200 nodes from any path; Roads did not write them).
 Not observed: a path through a forest, along a river bank, in a desert or snow biome, or from the
 3-wide exits of older towns.
+
+Engine trial of the automatic path phase (#250, 2026-12-30, `tools/outward_trial/run.py --mode auto`,
+disposable worlds, map seeds 2014, 7777 and 31337, one medieval town each): after the main phase each
+town's leftover open exits got one path. Seed 2014: one exit, destination building, failed (the exit
+itself has "approach support is missing", as it had as a main road). Seed 7777: two paths built, 65 and 80
+cells, both ending beside a building; the first tried the road, found no route and fell back to the
+building in the same operation. A clean server stop while the first path was being planned (no
+writes) was followed by a restart: the exit was given back and built. Seed 31337: three paths built (21, 28
+and 30 cells), two to buildings and one to a main road. Every built path was walked node by node
+without a jump from the exit ramp to a road block or to a column beside the building's rectangle,
+had three clear nodes above every cell, and no path node was inside a building. No Towns footprint
+node changed in any trial.
