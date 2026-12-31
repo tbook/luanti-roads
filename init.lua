@@ -481,6 +481,12 @@ do
     -- towns. On by default; set roads_outward_automatic=false to turn it off.
     local auto_enabled=core.settings:get_bool("roads_outward_automatic",true)==true
     local outward_seed=function() return core.get_mapgen_setting("seed") end
+    -- Where a leftover exit's local path may lead (#250): the main road or an outlying building, in the order
+    -- a seeded coin flip gives. Shared by /roads_outward paths and the automatic path phase.
+    local path_destinations={service=path_service,destinations=function(settlement,desc)
+        local doc=store:doc(settlement.id)
+        return local_path.destinations(settlement,desc,doc and local_path.road_columns(doc.operations) or {},outward_seed())
+    end}
     local auto_service,auto_error=outward_auto.new({enabled=auto_enabled,now=now,time=os.time,
         storage={get=function(key) local v=mod_storage:get_string(key); if v=="" then return nil end return v end,
             set=function(key,value) mod_storage:set_string(key,value) end},
@@ -497,6 +503,7 @@ do
         end,
         towns=towns,policy=outward_policy,cardinal=outward_cardinal,service=service,
         slot_busy=function() return controller.active~=nil end,
+        paths=core.settings:get_bool("roads_local_paths",true)==true and path_destinations or nil,
         seed=outward_seed,log=function(level,message) core.log(level,message) end})
     if not auto_service then error("[roads] cannot initialize automatic outward roads: "..tostring(auto_error.reason)) end
     if auto_enabled then
@@ -504,10 +511,7 @@ do
         core.log("action","[roads] automatic outward roads for new towns are enabled (roads_outward_automatic)")
     end
     outward_deps={service=service,towns=towns,policy=outward_policy,cardinal=outward_cardinal,seed=outward_seed,auto=auto_service,registration=registration,
-        paths={service=path_service,target=function(settlement_id,desc)
-            local doc=store:doc(settlement_id)
-            return local_path.target(doc and local_path.road_columns(doc.operations) or {},desc)
-        end}}
+        paths=path_destinations}
     growth_deps={service=growth_service,scheduler=proximity}
     village_deps={auto=departure_auto}
 end

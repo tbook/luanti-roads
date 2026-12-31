@@ -26,6 +26,15 @@ a real medieval settlement; a scripted player (visible to Roads only) stands at 
   `roads_trial_paths_only = true` in `trial.conf` of a kept world to skip `all` and only re-run the
   paths there.
 
+- `--mode auto` also reports `final.paths` (#250): with `roads_local_paths` on (the default) the automatic
+  path phase follows the main roads, so the same per-path report appears, now with each path's
+  destination (`candidates` in the order tried, `destination` built to, `attempts` per search) and, for a
+  building, whether the walk ends beside its rectangle and whether any path node is inside it.
+- `--stop-in-paths` (auto mode): stops the server (as a clean shutdown) as soon as the first local path is
+  being planned and writes the part-1 report; run `python3 tools/outward_trial/run.py --resume <kept world>`
+  to start the server again on the same world, which finishes the settlement from the saved state
+  (part 1 is kept as `outward-part1.json`).
+
 Then the helper reports, per built road, the real operation record, whether every centreline
 column carries a road node, a breadth-first walk over road columns from the exit to the road's
 end, the first-edge and net bearing against the gate heading and the assigned direction, every

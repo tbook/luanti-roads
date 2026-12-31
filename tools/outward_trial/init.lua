@@ -19,6 +19,10 @@ local ROAD_WAIT = tonumber(core.settings:get("roads_trial_road_wait")) or 900
 local MIN_EXITS = tonumber(core.settings:get("roads_trial_min_exits")) or 3
 -- Re-run only /roads_outward paths in a world that already has its main roads (kept from an earlier run).
 local PATHS_ONLY = core.settings:get_bool("roads_trial_paths_only", false)
+-- Restart trial: stop the server once the first local path is being planned (part 1), start it again on the
+-- same world with roads_trial_resume (part 2), which carries on with the settlement part 1 reported.
+local STOP_IN_PATHS = tonumber(core.settings:get("roads_trial_stop_in_paths")) or 0
+local RESUME = core.settings:get_bool("roads_trial_resume", false)
 local OUT = core.get_worldpath() .. "/outward-trial.json"
 local NAME = "trialplayer"
 local report = {mode = MODE, cells = {}, errors = {}, log = {}}
@@ -268,7 +272,17 @@ end
 local function inspect_path(op, settlement)
 	local item = {op_id = op.op_id, exit_id = op.exit_id, state = op.state, writes = op.writes,
 		error = op.error and (tostring(op.error.code) .. ": " .. tostring(op.error.reason)) or nil}
+	-- Destination kinds (#250): in the order tried, the one built to, and the outcome of each search.
+	item.candidates = {}
+	for i, c in ipairs(op.candidates or {}) do item.candidates[i] = {dest = c.dest or "road", x = c.x, z = c.z, rect = c.rect} end
+	item.attempts = {}
+	for i, a in ipairs(op.attempts or {}) do
+		item.attempts[i] = {dest = a.target and a.target.dest or "road", outcome = a.outcome, reason = a.reason}
+	end
 	local road = op.road
+	local rect = road and road.requested_target and road.requested_target.dest == "building" and road.requested_target.rect or nil
+	item.destination = road and road.requested_target and (road.requested_target.dest or "road") or nil
+	local function in_rect(x, z) return rect and x >= rect.x1 and x <= rect.x2 and z >= rect.z1 and z <= rect.z2 end
 	if not road then return item end
 	local desc = towns_adapt:exit(settlement, op.exit_id)
 	if not desc then item.problem = "exit descriptor missing"; return item end
@@ -301,7 +315,13 @@ local function inspect_path(op, settlement)
 	while queue[head] do
 		local c = queue[head]; head = head + 1; visited = visited + 1
 		if c.name ~= "mcl_core:cobble" and near[c.x .. "," .. c.z] then names[c.name] = (names[c.name] or 0) + 1 end
-		if c.name == "mcl_core:cobble" and not ramp[c.x .. "," .. c.z] and not reached then reached = {x = c.x, y = c.y, z = c.z} end
+		if c.name == "mcl_core:cobble" and not ramp[c.x .. "," .. c.z] and not reached and not rect then reached = {x = c.x, y = c.y, z = c.z} end
+		if rect and not ramp[c.x .. "," .. c.z] and not reached then
+			for _, n in ipairs({{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) do
+				if in_rect(c.x + n[1], c.z + n[2]) then reached = {x = c.x, y = c.y, z = c.z}; break end
+			end
+		end
+		if rect and in_rect(c.x, c.z) then item.path_node_inside_building = (item.path_node_inside_building or 0) + 1 end
 		for _, n in ipairs({{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) do
 			local nx, nz = c.x + n[1], c.z + n[2]
 			local k = nx .. "," .. nz
@@ -318,6 +338,13 @@ local function inspect_path(op, settlement)
 		end
 	end
 	item.walk_visited, item.walk_reached_road, item.node_types, item.first_unwalkable_step = visited, reached, names, worst
+	if rect then
+		-- For a building the walk ends beside its rectangle, on ground within one node of the path's height.
+		item.walk_reached_building, item.walk_reached_road = reached, nil
+		item.path_node_inside_building = item.path_node_inside_building or 0
+		local g = reached and core.get_node({x = reached.x, y = reached.y, z = reached.z}).name
+		item.end_node = g
+	end
 	-- Every centreline cell is a path node with three clear nodes above and a second path node beside it.
 	local missing, blocked, narrow = 0, 0, 0
 	local on_line = {}
@@ -465,7 +492,7 @@ local function collect(settlement, rects, snap)
 			end
 		end
 	end
-	if MODE == "paths" then
+	if MODE == "paths" or MODE == "auto" then
 		report.final.paths = {}
 		for _, e in ipairs(settlement.exits) do
 			for n = 1, 12 do
@@ -526,6 +553,15 @@ local function after_town(settlement)
 		local served = country_roads.outward:served(settlement.id) or {}
 		local count = 0
 		for _ in pairs(served) do count = count + 1 end
+		if STOP_IN_PATHS > 0 and not RESUME then
+			local ps = country_roads.paths and country_roads.paths:status()
+			if ps and ps.active then
+				report.stopped_in = {op_id = ps.op_id, stage = ps.stage, exit_id = ps.exit_id, auto_status = auto_text}
+				say("stopping the server while path " .. tostring(ps.op_id) .. " is " .. tostring(ps.stage))
+				collect(settlement, rects, snap)
+				return finish("restart")
+			end
+		end
 		if active then idle_polls = 0 else idle_polls = idle_polls + 1 end
 		local done
 		if MODE == "auto" then done = (not active) and pending == 0 and idle_polls >= 5 and elapsed > 30
@@ -589,6 +625,14 @@ local function all_cells()
 end
 
 core.after(2, function()
+	if RESUME then
+		local f = assert(io.open(core.get_worldpath() .. "/outward-part1.json", "r"))
+		local first = core.parse_json(f:read("*a")); f:close()
+		local s = towns_api.settlement(first.settlement.id)
+		if not s then fail("the settlement of part 1 is gone"); return finish("fail") end
+		report.resumed_from = first.stopped_in
+		return after_town(s)
+	end
 	local ok, cells = pcall(all_cells)
 	if not ok then fail("cell lookup failed: " .. tostring(cells)); return finish("fail") end
 	local index = 0

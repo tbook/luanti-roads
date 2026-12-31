@@ -43,6 +43,10 @@ local function harness(options)
         exits[#exits + 1] = e
     end
     h.settlement = towns_fixture.settlement(SID, exits)
+    -- Outlying buildings (#250): published structures, masked as Towns exclusions like the real overlay.
+    for _, r in ipairs(options.buildings or {}) do h.settlement.structures[#h.settlement.structures + 1] = r end
+    if options.buildings then h.fake.exclude_settlement(h.settlement) end
+    h.seed = options.seed or '4242'
     h.fake.records[SID] = h.settlement
     h.fake.others = {h.settlement}
     h.storage = fx.storage()
@@ -121,8 +125,8 @@ local function harness(options)
     assert(commands.register(engine, h.controller, surface, nil,
         {service = h.main, towns = h.adapter,
             auto = options.pending ~= nil and {is_pending = function(_, sid) return h.pending == sid end} or nil, policy = policy, cardinal = cardinal, seed = function() return '4242' end,
-            paths = {service = h.paths, target = function(sid, desc)
-                return local_path.target(local_path.road_columns(h.store:doc(sid).operations), desc)
+            paths = {service = h.paths, destinations = function(settlement, desc)
+                return local_path.destinations(settlement, desc, local_path.road_columns(h.store:doc(settlement.id).operations), h.seed)
             end}}))
     function h.cmd(name, param) return registered[name].func('alice', param) end
     function h.step()
@@ -176,7 +180,7 @@ test('paths: a leftover exit gets a built local path that reserves it and serves
         candidates = {{x = 39, z = 0}}})
     assert(not started and err.code == 'already_reserved')
     local logged
-    for _, l in ipairs(h.logs) do if l:find('local path '..op.op_id..': built', 1, true) then logged = l end end
+    for _, l in ipairs(h.logs) do if l:find('local path '..op.op_id..' to road: built', 1, true) then logged = l end end
     assert(logged, table.concat(h.logs, '\n'))
     -- A second run finds nothing left to try; the plan still shows east unserved by that exit.
     ok, msg = h.cmd('roads_outward', 'paths')
@@ -188,10 +192,10 @@ test('paths: a leftover exit gets a built local path that reserves it and serves
     assert(ok and msg:find('Local path '..op.op_id, 1, true) and not msg:find('growth registration', 1, true), msg)
 end)
 
-test('paths are refused while the settlement still has automatic main roads pending', function()
+test('paths are refused while the settlement still has automatic roads pending (main phase or path phase)', function()
     local h = harness({pending = SID})
     local ok, msg = h.cmd('roads_outward', 'paths')
-    assert(not ok and msg:find('not finished yet', 1, true), msg)
+    assert(not ok and msg:find('not finished yet', 1, true) and msg:find('main roads, then local paths', 1, true), msg)
     assert(h.paths.active == nil and h.store:doc(SID).operations[2] == nil)
     -- Once the queue entry is gone (done, or automatic roads off or paused), the command runs.
     h.pending = nil
@@ -301,6 +305,143 @@ test('/roads_cancel stops a local path run through its own service', function()
     assert(ok and h.paths.active == nil and h.controller.active == nil)
     assert(h.paths:eligibility(SID, EAST) == 'open')
     assert(h.cmd('roads_outward', 'paths'), 'a new run can start after a cancel')
+end)
+
+---------------------------------------------------------------------------- buildings (#250)
+
+local BUILDING = {x1 = 20, z1 = 30, x2 = 28, z2 = 38} -- gap 32 from the core, north-east of the exit; ring cell (20, 29)
+-- A world seed that puts the given kind first for the east exit.
+local function seed_for(kind)
+    local settlement = {id = SID, core = {x1 = -50, z1 = -50, x2 = -12, z2 = 50}, structures = {BUILDING}}
+    local desc = {exit_id = EAST, direction = {x = 1, z = 0}, anchor = {x = 0, y = 1, z = 0}, length = 6}
+    local roads = {['39:0'] = 1}
+    for n = 1, 200 do
+        local list = assert(local_path.destinations(settlement, desc, roads, tostring(n)))
+        if list[1].dest == kind then return tostring(n) end
+    end
+    error('no seed gives '..kind..' first')
+end
+local function logged(h, text)
+    for _, l in ipairs(h.logs) do if l:find(text, 1, true) then return l end end
+end
+local function inside(rect, x, z) return x >= rect.x1 and x <= rect.x2 and z >= rect.z1 and z <= rect.z2 end
+
+test('paths: a building first leads to its edge, is reserved like any path and survives a restart', function()
+    local h = harness({buildings = {BUILDING}, seed = seed_for('building')})
+    local ok, msg = h.cmd('roads_outward', 'paths')
+    assert(ok and msg:find('Local path', 1, true), msg)
+    h.run_until(function() return h.build ~= nil end)
+    local plan = h.build.plan
+    -- The survey aims at the column beside the building and every write stays outside it.
+    assert(h.survey_span.second.x == 20 and h.survey_span.second.z == 29, h.survey_span.second.x..','..h.survey_span.second.z)
+    local touching = false
+    for _, w in ipairs(plan.writes) do
+        assert(not inside(BUILDING, w.x, w.z), 'write inside the building')
+        if w.kind == 'road' and (inside(BUILDING, w.x, w.z + 1) or inside(BUILDING, w.x - 1, w.z) or inside(BUILDING, w.x, w.z - 1)) then touching = true end
+    end
+    assert(touching, 'the path ends beside the building')
+    h.build.done(nil, {writes = #plan.writes})
+    h.run_until(function() return h.controller.active == nil and h.paths.active == nil end)
+    local op = h.latest_path()
+    assert(op.state == 'built' and op.writes == 'all' and op.growth == nil)
+    assert(op.candidates[1].dest == 'building' and op.road.requested_target.dest == 'building'
+        and op.road.requested_target.rect.x1 == 20)
+    assert(h.paths:eligibility(SID, EAST) == 'reserved')
+    local served = h.main:served(SID)
+    assert(served.E == nil and served.N and served.S == nil and served.W == nil, 'a path serves no direction')
+    assert(logged(h, 'local path '..op.op_id..' to building: built'), table.concat(h.logs, '\n'))
+    -- A restart: the stored record (with the building target) still loads and still reserves the exit.
+    local again = outward_store.new({storage = h.storage, serialize = fx.serialize, deserialize = fx.deserialize,
+        now = function() return 2000 end})
+    local doc = assert(again:doc(SID))
+    local reloaded
+    for _, o in ipairs(doc.operations) do if o.kind == 'local_path' then reloaded = o end end
+    assert(reloaded and reloaded.candidates[1].rect.z2 == 38 and reloaded.state == 'built')
+    assert(again:eligibility(SID, EAST) == 'reserved')
+    assert(not local_path.road_columns(doc.operations)[reloaded.road.terminal.x..':'..reloaded.road.terminal.z],
+        'a path is never a main road column')
+end)
+
+test('paths: an operation planned with a building target and interrupted by a restart loads as no writes', function()
+    local h = harness({buildings = {BUILDING}, seed = seed_for('building')})
+    h.hold_survey = true
+    assert(h.cmd('roads_outward', 'paths'))
+    h.run_until(function() return h.paths.active and h.paths.active.stage == 'surveying' end)
+    local again = outward_store.new({storage = h.storage, serialize = fx.serialize, deserialize = fx.deserialize,
+        now = function() return 2000 end})
+    local doc = assert(again:doc(SID), 'the record with a building target is valid')
+    local op = doc.operations[#doc.operations]
+    assert(op.kind == 'local_path' and op.state == 'interrupted' and op.writes == 'none', op.state)
+    assert(op.candidates[1].dest == 'building' and op.candidates[1].rect.x1 == 20)
+    assert(again:eligibility(SID, EAST) == 'open')
+end)
+
+test('paths: the building is the fallback when the road search fails, in the same operation, with no writes between', function()
+    -- A lake across x = 30..32 cuts the road (x = 39) off from the exit but not the building.
+    local h = harness({buildings = {BUILDING}, seed = seed_for('road'),
+        lake = function(x) return x >= 30 and x <= 32 end})
+    assert(h.cmd('roads_outward', 'paths'))
+    h.run_until(function() return h.build ~= nil end)
+    h.build.done(nil, {writes = #h.build.plan.writes})
+    h.run_until(function() return h.controller.active == nil and h.paths.active == nil end)
+    local op = h.latest_path()
+    assert(op.state == 'built' and op.candidates[1].dest == 'road' and op.candidates[2].dest == 'building')
+    assert(op.road.chosen_index == 2 and op.road.requested_target.dest == 'building')
+    assert(#op.attempts == 2 and op.attempts[1].target.dest == 'road' and op.attempts[1].outcome == 'bounded_no_route' and op.attempts[2].outcome == 'composed')
+    assert(#h.builds == 1, 'one build only')
+    assert(logged(h, 'to building: built'))
+end)
+
+test('paths: the road is the fallback when the building search fails', function()
+    -- Water all round the building's edge leaves it unreachable; the road is still open.
+    local ring = function(x, z)
+        return x >= BUILDING.x1 - 1 and x <= BUILDING.x2 + 1 and z >= BUILDING.z1 - 1 and z <= BUILDING.z2 + 1
+            and not inside(BUILDING, x, z)
+    end
+    local h = harness({buildings = {BUILDING}, seed = seed_for('building'), lake = ring})
+    assert(h.cmd('roads_outward', 'paths'))
+    h.run_until(function() return h.build ~= nil end)
+    h.build.done(nil, {writes = #h.build.plan.writes})
+    h.run_until(function() return h.controller.active == nil and h.paths.active == nil end)
+    local op = h.latest_path()
+    assert(op.state == 'built' and op.candidates[1].dest == 'building' and op.road.chosen_index == 2)
+    assert(op.road.requested_target.dest == 'road' and op.attempts[1].outcome ~= nil)
+    assert(logged(h, 'to road: built'))
+end)
+
+test('paths: both destinations failing leaves the exit open and logs both kinds in one line', function()
+    local h = harness({buildings = {BUILDING}, seed = seed_for('building'), lake = function(x) return x >= 16 and x <= 18 end})
+    h.cmd('roads_outward', 'paths')
+    h.run_until(function() return h.controller.active == nil and h.paths.active == nil end)
+    local op = h.latest_path()
+    assert(op.state == 'failed' and op.writes == 'none' and #op.attempts == 2 and #h.builds == 0)
+    assert(h.paths:eligibility(SID, EAST) == 'open')
+    local lines = 0
+    for _, l in ipairs(h.logs) do
+        if l:find('local path '..op.op_id, 1, true) then lines = lines + 1; assert(l:find('to building+road: failed', 1, true), l) end
+    end
+    assert(lines == 1, lines)
+end)
+
+test('paths: a town without built main roads leads to its buildings only', function()
+    local h = harness({buildings = {BUILDING}})
+    h.store:doc(SID).operations[1].state = 'failed'
+    local ok, msg = h.cmd('roads_outward', 'paths')
+    assert(ok and msg:find('Local path', 1, true), msg)
+    -- Both open exits (east and the former road's north exit) get a path to the building, nothing else.
+    for n = 1, 2 do
+        h.run_until(function() return #h.builds == n end)
+        h.build.done(nil, {writes = 1})
+    end
+    h.run_until(function() return h.controller.active == nil and h.paths.active == nil end)
+    local count_paths = 0
+    for _, op in ipairs(h.store:doc(SID).operations) do
+        if op.kind == 'local_path' then
+            count_paths = count_paths + 1
+            assert(#op.candidates == 1 and op.candidates[1].dest == 'building' and op.state == 'built', op.state)
+        end
+    end
+    assert(count_paths == 2)
 end)
 
 print('local path service tests passed: '..count)

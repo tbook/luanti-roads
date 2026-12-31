@@ -430,7 +430,9 @@ function commands.auto_summary(s)
         lines[#lines+1]="Towns completion floor "..s.completion_floor..", last head "..tostring(s.completion_head).."."
     end
     for _,e in ipairs(s.pending_list or {}) do
-        lines[#lines+1]=string.format("Pending %s: %d gate(s) started%s.",tostring(e.settlement_id),e.starts or 0,
+        local progress=e.paths and string.format("main roads done, %d local path exit(s) tried",e.paths.tried or 0)
+            or string.format("%d gate(s) started",e.starts or 0)
+        lines[#lines+1]=string.format("Pending %s: %s%s.",tostring(e.settlement_id),progress,
             e.chained and ", waits for a player within 128 nodes" or "")
     end
     if s.current then
@@ -459,7 +461,7 @@ function commands.auto_summary(s)
 end
 
 -- outward (optional) = {service, towns, policy, seed=function() -> string, auto=automatic starts (optional),
--- paths={service=local path service, target=function(settlement_id, descriptor) -> {x,z} | nil, why} (optional)};
+-- paths={service=local path service, destinations=function(settlement, descriptor) -> candidates | nil, why} (optional)};
 -- without it /roads_outward is not registered and status/cancel report only the shared slot.
 -- growth (optional) = {service}; without it /roads_grow is not registered.
 function commands.register(engine,controller,surface,preview_renderer,outward,growth,village)
@@ -472,7 +474,7 @@ function commands.register(engine,controller,surface,preview_renderer,outward,gr
         or type(outward.towns)~="table" or type(outward.policy)~="table" or type(outward.seed)~="function"
         or (outward.cardinal~=nil and type(outward.cardinal)~="table")
         or (outward.paths~=nil and (type(outward.paths)~="table" or type(outward.paths.service)~="table"
-            or type(outward.paths.target)~="function"))) then
+            or type(outward.paths.destinations)~="function"))) then
         return nil,"outward command dependencies are incomplete"
     end
     if growth~=nil and (type(growth)~="table" or type(growth.service)~="table") then
@@ -603,7 +605,7 @@ function commands.register(engine,controller,surface,preview_renderer,outward,gr
             end})
     end
     -- /roads_outward paths: one try per open exit of the nearest settlement at a local path to one of its
-    -- built main roads (src/local_path.lua). The attempts run one after another through the paths service.
+    -- built main roads or an outlying building, chosen by a seeded coin flip (src/local_path.lua). The attempts run one after another through the paths service.
     local function run_paths(name)
         local paths=outward.paths
         if not paths then return false,"unavailable: local paths are not loaded." end
@@ -625,7 +627,7 @@ function commands.register(engine,controller,surface,preview_renderer,outward,gr
         if not record then return false,"no_usable_exit: no completed settlement is within "..outward.policy.RADIUS.." nodes." end
         local sid=record.id
         if outward.auto and outward.auto.is_pending and outward.auto:is_pending(sid) then
-            return false,"not_ready: the main roads of settlement "..sid.." are not finished yet. A local path reserves its exit, so try /roads_outward paths after they are done."
+            return false,"not_ready: automatic roads for settlement "..sid.." (main roads, then local paths) are not finished yet. Both use the same exits, so try /roads_outward paths after they are done."
         end
         local ids,seen={},{}
         for _,e in ipairs(record.exits or {}) do
@@ -644,9 +646,9 @@ function commands.register(engine,controller,surface,preview_renderer,outward,gr
                 local state=paths.service:eligibility(sid,exit_id)
                 if state~="open" then skip(exit_id,"skipped","exit is "..tostring(state))
                 else
-                    local target,reason=paths.target(sid,desc)
-                    if target then run.gates[#run.gates+1]={exit_id=exit_id,target=target}
-                    else skip(exit_id,"skipped",reason or "no main road to join") end
+                    local candidates,reason=paths.destinations(record,desc)
+                    if candidates then run.gates[#run.gates+1]={exit_id=exit_id,candidates=candidates}
+                    else skip(exit_id,"skipped",reason or "no main road or building to lead to") end
                 end
             end
         end
@@ -680,7 +682,7 @@ function commands.register(engine,controller,surface,preview_renderer,outward,gr
                 end
                 local starting,pending=true,nil
                 local started,start_error=paths.service:start({settlement_id=sid,exit_id=item.exit_id,requester=name,kind="local_path",
-                    candidates={item.target},on_done=function(result)
+                    candidates=item.candidates,on_done=function(result)
                         if starting then pending=result else completed(result) end
                     end})
                 starting=false
@@ -700,7 +702,7 @@ function commands.register(engine,controller,surface,preview_renderer,outward,gr
     end
     if outward then
         engine.register_chatcommand("roads_outward",{params="[all|list|gate <exit-id>|paths|status <operation-or-settlement-id>]", privs={server=true},
-            description="Build outward roads for the nearest settlement's major gates, planned for north, east, south and west (a gate may turn toward its direction). This may generate terrain and automatically builds roads; no endpoint selection or build step is needed. 'list' shows the plan; 'gate <exit-id>' attempts that gate facing its own direction; 'paths' gives each other open exit of the nearest settlement one try at a two-block-wide local path to one of its built main roads.",
+            description="Build outward roads for the nearest settlement's major gates, planned for north, east, south and west (a gate may turn toward its direction). This may generate terrain and automatically builds roads; no endpoint selection or build step is needed. 'list' shows the plan; 'gate <exit-id>' attempts that gate facing its own direction; 'paths' gives each other open exit of the nearest settlement one try at a two-block-wide local path to one of its built main roads or to an outlying building.",
             func=function(name,param)
             param=tostring(param or ""):match("^%s*(.-)%s*$")
             local mode,id=param:match("^(%S+)%s+(%S+)$")

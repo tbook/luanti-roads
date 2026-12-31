@@ -19,8 +19,16 @@
 -- operation; the first step afterwards looks at every direction still saved as
 -- "started" (#243). One interrupted with no writes gives its attempt back (bounded by
 -- the persisted per-settlement `restarts` count); anything that may have written stays
--- reserved. Each outward road logs one line with its outcome. Pure: the clock, storage,
--- players, Towns, policy, cardinal planner and service are injected.
+-- reserved. Each outward road logs one line with its outcome.
+--
+-- Local paths (#250): when the main phase ends (every direction served, uncertain, out of attempts or
+-- unavailable) and `ops.paths` is given, the entry moves to a path phase (`phase = "paths"`, with
+-- `paths = {tried, starts, last}`). Each leftover open exit then gets one local path through
+-- `ops.paths.service`, one at a time through the same slot; `ops.paths.destinations` decides where it
+-- leads (main road or building, with the fallback inside the one operation). An exit is saved as tried
+-- before it starts; after a restart one that may have written is never tried again. Entries saved before
+-- this phase have no `phase` and are in the main phase. Pure: the clock, storage,
+-- players, Towns, policy, cardinal planner and services are injected.
 local auto = {}
 
 auto.KEY = "outward_auto/v1"
@@ -33,6 +41,7 @@ auto.MAX_PLAYERS = 32        -- player positions read per step
 auto.MAX_SEEN = 4096         -- persisted seen settlement ids (then detection stops)
 auto.MAX_PENDING = 16        -- persisted accepted settlements
 auto.MAX_STARTS = 16         -- gate roads started per settlement (four directions x four attempts)
+auto.MAX_PATHS = 16          -- local paths started per settlement
 auto.MAX_TRANSIENT = 5       -- transient start failures tolerated per settlement
 auto.MAX_RESTARTS = 3        -- attempts per settlement given back after a restart interrupted them with no writes
 auto.RETRY_DELAY = 30        -- seconds before retrying after a transient failure
@@ -107,6 +116,17 @@ function auto.new(ops)
             -- `restarts` is absent in entries saved before restart recovery: it starts at zero.
             if e.restarts ~= nil and (not finite(e.restarts) or e.restarts < 0 or e.restarts ~= math.floor(e.restarts)
                 or e.restarts > auto.MAX_RESTARTS) then return false end
+            -- `phase` and `paths` are absent in entries saved before local paths: they are in the main phase.
+            if e.phase ~= nil and e.phase ~= "paths" then return false end
+            if e.paths ~= nil then
+                local p = e.paths
+                if type(p) ~= "table" or type(p.tried) ~= "table" or not finite(p.starts) or p.starts < 0
+                    or p.starts ~= math.floor(p.starts) or p.starts > auto.MAX_PATHS
+                    or (p.last ~= nil and (type(p.last) ~= "table" or type(p.last.exit_id) ~= "string"
+                        or type(p.last.outcome) ~= "string")) then return false end
+                for id, v in pairs(p.tried) do if type(id) ~= "string" or v ~= true then return false end end
+            end
+            if e.phase == "paths" and e.paths == nil then return false end
             -- `dirs` is absent in entries saved before cardinal roads: they start empty.
             if e.dirs ~= nil then
                 if type(e.dirs) ~= "table" then return false end
@@ -364,19 +384,22 @@ function auto.new(ops)
     end
 
     local function collect(now)
-        local status = ops.service:status()
+        local svc = current.paths and ops.paths.service or ops.service
+        local status = svc:status()
         if status and status.op_id == current.op_id then return false end
         -- Another run may have started since this operation finished. Look up
         -- our exact operation, rather than that settlement's latest record.
-        local latest = ops.service:operation(current.op_id)
+        local latest = svc:operation(current.op_id)
         local entry = pending_entry(current.settlement_id)
         local cur = current
         current = nil
         local state = latest and latest.op_id == cur.op_id and latest.state or "unknown"
         local detail = {exit_id = cur.exit_id, op_id = cur.op_id, state = state,
             code = latest and latest.error and latest.error.code or nil}
-        record_last({settlement_id = cur.settlement_id, outcome = "gate", direction = cur.direction,
+        record_last({settlement_id = cur.settlement_id, outcome = cur.paths and "path" or "gate", direction = cur.direction,
             exit_id = cur.exit_id, op_id = cur.op_id, state = state, code = detail.code})
+        local last_path = entry and cur.paths and entry.paths and entry.paths.last
+        if last_path and last_path.exit_id == cur.exit_id then last_path.outcome = state; last_path.code = detail.code end
         local d = entry and cur.direction and entry.dirs[cur.direction]
         local hold = latest and state == "failed" and type(latest.error) == "table" and type(latest.error.hold) == "table"
             and #latest.error.hold > 0 and latest.error.hold or nil
@@ -398,7 +421,8 @@ function auto.new(ops)
         elseif entry then
             held[entry.id] = nil
         end
-        if not detail.hold then
+        -- A local path logs its own line (destination kind and outcome) from the outward service.
+        if not detail.hold and not cur.paths then
             log_outcome(cur.settlement_id, cur.direction, cur.exit_id, state, detail.code, latest and latest.error and latest.error.reason)
         end
         if d and d.last_exit == cur.exit_id then d.outcome = state; d.code = detail.code end
@@ -452,7 +476,48 @@ function auto.new(ops)
         end
         log_outcome(entry.id, L, exit_id, outcome, code, reason)
     end
+    -- The same for a local path started before the restart (the path phase): one that may have written is
+    -- never tried again; one that wrote nothing is given back (within the same per-settlement bound).
+    local function settle_path_restart(entry)
+        local p = entry.paths
+        local exit_id = p.last.exit_id
+        local status = ops.paths.service:status(entry.id)
+        local op = status and status.exit_id == exit_id and not status.active and status or nil
+        local before = {tried = copy(p.tried), starts = p.starts, restarts = entry.restarts, last = copy(p.last)}
+        local outcome, reason = "interrupted", nil
+        if op and op.state ~= "interrupted" then
+            outcome = op.state
+        elseif op and op.writes ~= "none" then
+            reason = "the restart interrupted it with writes " .. tostring(op.writes) .. "; the exit stays reserved"
+        elseif (entry.restarts or 0) >= auto.MAX_RESTARTS then
+            reason = "the restart interrupted it with no writes, but the retry limit is reached; the exit stays tried"
+        else
+            entry.restarts = (entry.restarts or 0) + 1
+            p.tried[exit_id] = nil
+            p.starts = math.max(0, p.starts - 1)
+            reason = "the restart interrupted it with no writes; the exit will be tried again"
+        end
+        p.last.outcome = outcome
+        record_last({settlement_id = entry.id, outcome = "path", exit_id = exit_id, state = outcome})
+        local ok, why = persist()
+        if not ok then
+            p.tried, p.starts, entry.restarts, p.last = before.tried, before.starts, before.restarts, before.last
+            retry_after = ops.now() + auto.RETRY_DELAY
+            last_error = why
+            log("warning", "[roads] automatic outward state not saved: " .. tostring(why.reason))
+            return
+        end
+        log("warning", "[roads] local path from " .. entry.id .. " exit " .. exit_id .. ": " .. outcome
+            .. (reason and (" (" .. reason .. ")") or ""))
+    end
     local function settle_restarts()
+        for _, entry in ipairs(doc.pending) do
+            local p = entry.phase == "paths" and ops.paths and entry.paths
+            if p and p.last and p.last.outcome == "started" then
+                settle_path_restart(entry)
+                return true
+            end
+        end
         for _, entry in ipairs(doc.pending) do
             for L, d in pairs(entry.dirs) do
                 if d.outcome == "started" and type(d.last_exit) == "string" then
@@ -567,6 +632,68 @@ function auto.new(ops)
         persist()
     end
 
+    -- The path phase: one leftover open exit per step gets one local path (the service falls back from the
+    -- main road to a building or the reverse inside the same operation). The exit is saved as tried first.
+    local function path_step(entry, settlement, now)
+        local p = entry.paths
+        if not ops.paths then
+            -- The setting was turned off since: finish as the main phase would.
+            return finish_entry(entry, "complete", {directions = plans[entry.id]})
+        end
+        local ids = {}
+        for _, e in ipairs(settlement.exits or {}) do
+            if type(e) == "table" and type(e.id) == "string" and not p.tried[e.id] then ids[#ids + 1] = e.id end
+        end
+        table.sort(ids)
+        if p.starts < auto.MAX_PATHS then
+            for _, exit_id in ipairs(ids) do
+                local desc = ops.towns:exit(settlement, exit_id)
+                if desc and ops.paths.service:eligibility(settlement.id, exit_id) == "open" then
+                    local candidates, why = ops.paths.destinations(settlement, desc)
+                    p.tried[exit_id] = true
+                    if not candidates then
+                        log("action", "[roads] local path " .. settlement.id .. "/" .. exit_id .. ": skipped - " .. tostring(why))
+                        persist()
+                        return
+                    end
+                    p.starts = p.starts + 1
+                    local prior = p.last
+                    p.last = {exit_id = exit_id, outcome = "started"}
+                    local function rollback() p.tried[exit_id] = nil; p.starts = p.starts - 1; p.last = prior end
+                    local saved, save_why = persist()
+                    if not saved then
+                        rollback()
+                        retry_after = now + auto.RETRY_DELAY
+                        last_error = save_why
+                        return
+                    end
+                    local started, start_why = ops.paths.service:start({settlement_id = settlement.id, exit_id = exit_id,
+                        requester = "country_roads:auto", kind = "local_path", candidates = candidates})
+                    if started then
+                        current = {settlement_id = settlement.id, exit_id = exit_id, op_id = started.op_id, paths = true}
+                        return
+                    end
+                    if TRANSIENT[start_why.code] then
+                        rollback()
+                        entry.transient = (entry.transient or 0) + 1
+                        retry_after = now + auto.RETRY_DELAY
+                        last_error = start_why
+                        if entry.transient > auto.MAX_TRANSIENT then
+                            return finish_entry(entry, "failed", {code = start_why.code, reason = start_why.reason})
+                        end
+                    else
+                        p.last.outcome = "refused"; p.last.code = start_why.code
+                        log("warning", "[roads] local path " .. settlement.id .. "/" .. exit_id .. ": refused ("
+                            .. tostring(start_why.code) .. ": " .. tostring(start_why.reason):sub(1, 300) .. ")")
+                    end
+                    persist()
+                    return
+                end
+            end
+        end
+        finish_entry(entry, "complete", {directions = plans[entry.id]})
+    end
+
     local function work(now)
         if current then collect(now); return end
         if #doc.pending == 0 or now < retry_after then return end
@@ -596,6 +723,7 @@ function auto.new(ops)
             last_error = why
             return
         end
+        if entry.phase == "paths" then return path_step(entry, settlement, now) end
         local seed = ops.seed()
         -- An exit that policy refuses for the assigned direction is skipped for this
         -- step only, and the assignment is recomputed (bounded).
@@ -618,6 +746,19 @@ function auto.new(ops)
                     if d.status == "unavailable" and d.code == "blocked" then blocked = d; break end
                 end
                 if not blocked then
+                    if ops.paths then
+                        -- Every direction is settled: the leftover exits get local paths next.
+                        entry.phase, entry.paths = "paths", {tried = {}, starts = 0}
+                        local saved, save_why = persist()
+                        if not saved then
+                            entry.phase, entry.paths = nil, nil
+                            retry_after = now + auto.RETRY_DELAY
+                            last_error = save_why
+                            return
+                        end
+                        log("action", "[roads] main roads of " .. entry.id .. " are finished; trying local paths from its other exits")
+                        return
+                    end
                     return finish_entry(entry, "complete", {directions = ev.summary})
                 end
                 local exit_id = blocked.exit_ids and blocked.exit_ids[1]
@@ -775,8 +916,13 @@ function auto.new(ops)
             for L, d in pairs(e.dirs) do
                 if directions[L] then directions[L].attempts = d.attempts; directions[L].outcome = d.outcome end
             end
+            local paths
+            if e.phase == "paths" then
+                paths = {tried = 0, last = copy(e.paths.last)}
+                for _ in pairs(e.paths.tried) do paths.tried = paths.tried + 1 end
+            end
             pending[#pending + 1] = {settlement_id = e.id, starts = e.starts, tried = tried, chained = e.chained == true,
-                directions = directions}
+                directions = directions, paths = paths}
         end
         return {setting = self.setting, paused = doc.paused == true, enabled = active() and ready and not sequence_error, unreadable = unreadable,
             completion_floor = doc.floor, completion_head = doc.head,

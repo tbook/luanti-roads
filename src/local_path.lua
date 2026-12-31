@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
--- Local paths (#249): a short two-block-wide footpath from a leftover town exit to one of the same
--- town's built main roads. It never grows, never counts as a main road and bridges nothing.
+-- Local paths (#249, #250): a short two-block-wide footpath from a leftover town exit to one of the same
+-- town's built main roads, or to the edge of an outlying building of the town (a rectangle published in
+-- `structures`; no door, no type). It never grows, never counts as a main road and bridges nothing.
 --
 -- The path is a line of "primary" cells, one per step, moving in the four cardinal directions and
 -- changing height by at most one node per step. Every primary cell has a buddy cell on its left, as
@@ -26,6 +27,7 @@ local_path.MAX_LENGTH = 96        -- primary cells from the exit to the road
 local_path.MAX_EXPANSIONS = 20000 -- search states expanded per exit
 local_path.TRUNK_COST = 6         -- per cell whose clearance holds a tree trunk: go round where possible
 local_path.TURN_COST = 0.3
+local_path.WALL_GAP = 5        -- structures this close to the town core (or closer) are wall features, not buildings
 local TALL_TOP = {['mcl_flowers:double_fern'] = 'mcl_flowers:double_fern_top',
     ['mcl_flowers:double_grass'] = 'mcl_flowers:double_grass_top'}
 local DIRS = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}}
@@ -91,6 +93,70 @@ function local_path.target(roads, desc)
         return nil, 'the nearest main road is ' .. far .. ' nodes away (limit ' .. local_path.MAX_LENGTH .. ')'
     end
     return {x = best.x, z = best.z}
+end
+
+-- The outlying buildings of a settlement: its published structure rectangles more than WALL_GAP nodes
+-- (Chebyshev gap) from the core. Wall features and in-town rectangles lie within 2 nodes of it.
+function local_path.buildings(settlement)
+    local list, c = {}, type(settlement) == 'table' and settlement.core
+    if type(c) ~= 'table' then return list end
+    for _, r in ipairs(settlement.structures or {}) do
+        local dx = math.max(c.x1 - r.x2, r.x1 - c.x2, 0)
+        local dz = math.max(c.z1 - r.z2, r.z1 - c.z2, 0)
+        if math.max(dx, dz) > local_path.WALL_GAP then
+            list[#list + 1] = {x1 = r.x1, z1 = r.z1, x2 = r.x2, z2 = r.z2}
+        end
+    end
+    return list
+end
+
+-- The building edge nearest the first natural node beyond an exit (the survey target): the column just
+-- outside the rectangle, on the side facing that node. Buildings behind the exit are not considered, nor
+-- are those further than a path can reach. Returns {x, z, dest = 'building', rect}, or nil and why not.
+function local_path.building_target(rects, desc)
+    local d = desc.direction
+    local sx, sz = desc.anchor.x + d.x * desc.length, desc.anchor.z + d.z * desc.length
+    local best
+    for _, r in ipairs(rects or {}) do
+        local qx, qz = math.min(math.max(sx, r.x1), r.x2), math.min(math.max(sz, r.z1), r.z2)
+        local ex, ez = sx - qx, sz - qz
+        if (ex ~= 0 or ez ~= 0) and (qx - sx) * d.x + (qz - sz) * d.z >= 0 then
+            local x, z = qx, qz
+            if math.abs(ex) >= math.abs(ez) then x = qx + (ex > 0 and 1 or -1) else z = qz + (ez > 0 and 1 or -1) end
+            local dist = math.abs(x - sx) + math.abs(z - sz)
+            if dist <= local_path.MAX_LENGTH and (not best or dist < best.dist
+                or (dist == best.dist and (x < best.x or (x == best.x and z < best.z)))) then
+                best = {x = x, z = z, dist = dist, rect = r}
+            end
+        end
+    end
+    if not best then return nil, 'no outlying building within ' .. local_path.MAX_LENGTH .. ' nodes' end
+    return {x = best.x, z = best.z, dest = 'building', rect = copy(best.rect)}
+end
+
+-- A repeatable coin from the world seed, the settlement and the exit (no use of math.random).
+local function coin(text)
+    local h = 0
+    for i = 1, #text do h = (h * 31 + text:byte(i)) % 2147483647 end
+    local state = h % 2147483646 + 1
+    for _ = 1, 8 do state = (state * 48271) % 2147483647 end
+    return state / 2147483647 < 0.5
+end
+
+-- Where a leftover exit's path may lead, in the order to try: a seeded coin flip puts the main road or the
+-- nearest outlying building first, and the other follows as the fallback (the service tries the next
+-- candidate only when the search failed, so nothing has been written). Candidates are
+-- {x, z, dest = 'road'|'building', rect?}. Returns the list, or nil and why not.
+function local_path.destinations(settlement, desc, roads, seed)
+    local road, road_why = local_path.target(roads, desc)
+    local building, building_why = local_path.building_target(local_path.buildings(settlement), desc)
+    if road then road.dest = 'road' end
+    if not road and not building then return nil, tostring(road_why) .. '; ' .. tostring(building_why) end
+    if not (road and building) then return {road or building} end
+    local first, second = road, building
+    if coin(tostring(seed) .. '|' .. tostring(settlement.id) .. '|' .. tostring(desc.exit_id)) then first, second = building, road end
+    if first.x == second.x and first.z == second.z then return {first} end
+    return {first, second}
 end
 
 -- Start pairs (primary cell, buddy on its left) in the row just beyond the exit's ramp, nearest the
@@ -191,7 +257,7 @@ end
 
 ---------------------------------------------------------------------------- search
 
--- request.provenance.local_path = {direction, starts = {{a, b}...}, blocked, roads, target}
+-- request.provenance.local_path = {direction, starts = {{a, b}...}, blocked, roads, target, rect?}
 function local_path.new(terrain, request, config)
     if not raster or not edges then return nil, failure('invalid_config', 'local path dependencies are missing') end
     local lp = type(request) == 'table' and type(request.provenance) == 'table' and request.provenance.local_path
@@ -204,6 +270,13 @@ function local_path.new(terrain, request, config)
     config = config or {}
     local limit = math.min(config.max_expansions or local_path.MAX_EXPANSIONS, local_path.MAX_EXPANSIONS)
     local roads, blocked, target = lp.roads, lp.blocked, lp.target
+    -- A building goal is a rectangle: the path ends beside it. Otherwise it ends beside a road column.
+    local rect = lp.rect
+    if rect ~= nil and (type(rect) ~= 'table' or not integer(rect.x1) or not integer(rect.x2) or not integer(rect.z1)
+        or not integer(rect.z2)) then
+        return nil, failure('invalid_config', 'local path building rectangle is malformed')
+    end
+    local function in_rect(x, z) return x >= rect.x1 and x <= rect.x2 and z >= rect.z1 and z <= rect.z2 end
     local start_dir = dir_index(lp.direction)
 
     local columns = {}
@@ -244,6 +317,12 @@ function local_path.new(terrain, request, config)
     -- A road block at the same height beside (x, z) that the main road really has there.
     local joined = {}
     local function joins(x, y, z)
+        if rect then
+            for _, o in ipairs(DIRS) do
+                if in_rect(x + o[1], z + o[2]) then return true end
+            end
+            return false
+        end
         for _, o in ipairs(DIRS) do
             local rx, rz = x + o[1], z + o[2]
             local k = key2(rx, rz)
@@ -284,7 +363,7 @@ function local_path.new(terrain, request, config)
         end
         return root
     end
-    -- Aim at the nearest road column of any main road: Manhattan distance to the roads, from a two-pass
+    -- Aim at the nearest road column of any main road (or the building): Manhattan distance to the roads, from a two-pass
     -- distance transform over the square a path can reach (no obstacles considered).
     local x1, x2, z1, z2 = math.huge, -math.huge, math.huge, -math.huge
     for _, s in ipairs(lp.starts) do
@@ -299,10 +378,16 @@ function local_path.new(terrain, request, config)
     local height, far = z2 - z1 + 1, 1e9
     local field = {}
     for i = 1, math.max(0, (x2 - x1 + 1) * height) do field[i] = far end
-    for k in pairs(roads) do
-        local rx, rz = k:match('^(-?%d+):(-?%d+)$')
-        rx, rz = tonumber(rx), tonumber(rz)
-        if rx >= x1 and rx <= x2 and rz >= z1 and rz <= z2 then field[(rx - x1) * height + rz - z1 + 1] = 0 end
+    if rect then
+        for rx = math.max(rect.x1, x1), math.min(rect.x2, x2) do
+            for rz = math.max(rect.z1, z1), math.min(rect.z2, z2) do field[(rx - x1) * height + rz - z1 + 1] = 0 end
+        end
+    else
+        for k in pairs(roads) do
+            local rx, rz = k:match('^(-?%d+):(-?%d+)$')
+            rx, rz = tonumber(rx), tonumber(rz)
+            if rx >= x1 and rx <= x2 and rz >= z1 and rz <= z2 then field[(rx - x1) * height + rz - z1 + 1] = 0 end
+        end
     end
     for x = x1, x2 do
         for z = z1, z2 do
@@ -391,7 +476,7 @@ function local_path.new(terrain, request, config)
         while used < slice.max_expansions do
             if #heap == 0 then
                 return finish('failed', failure('bounded_no_route', 'no local path of at most ' .. local_path.MAX_LENGTH
-                    .. ' cells reaches a main road (closest approach ' .. closest .. ' nodes)'))
+                    .. ' cells reaches ' .. (rect and 'the building' or 'a main road') .. ' (closest approach ' .. closest .. ' nodes)'))
             end
             if slice.deadline and clock and clock() >= slice.deadline then break end
             if self.metrics.expansions >= limit then
@@ -508,23 +593,35 @@ end
 -- composition. env = {roads(settlement_id) -> map or nil and why, inspect(descriptor) -> true or nil and why}.
 function local_path.service_ops(env)
     local ops = {}
-    -- The published exit must still match what Towns recorded, and the town must have a main road to
-    -- join; the target is a road column (the survey spans exit and target).
-    function ops.exit_endpoints(_, desc, target)
+    -- The published exit must still match what Towns recorded. The target is either a main road column of
+    -- the town (the survey spans exit and target) or the column beside a building rectangle (dest = 'building').
+    function ops.exit_endpoints(terrain, desc, target)
         local ok, err = env.inspect(desc)
         if not ok then return nil, err end
         local roads, why = env.roads(desc.settlement_id)
         if not roads then return nil, failure('no_main_road', tostring(why or 'the main roads cannot be read')) end
-        local ty = type(target) == 'table' and roads[key2(target.x, target.z)]
-        if not ty then return nil, failure('invalid_endpoint', 'the target is not a main road column') end
         local starts, blocked = exit_geometry(desc)
         if #starts == 0 then return nil, failure('invalid_endpoint', 'the exit has no two adjacent columns') end
         local first = starts[1].a
+        local ty, rect
+        if type(target) == 'table' and target.dest == 'building' then
+            rect = target.rect
+            if type(rect) ~= 'table' or not integer(rect.x1) or not integer(rect.x2) or not integer(rect.z1)
+                or not integer(rect.z2) or rect.x1 > rect.x2 or rect.z1 > rect.z2 then
+                return nil, failure('invalid_endpoint', 'the building rectangle is malformed')
+            end
+            -- Provenance only: the ground beside the building if it is known, else the exit's own height.
+            local c = terrain.get_column(target.x, target.z)
+            ty = type(c) == 'table' and c.status == 'ok' and integer(c.ground_y) and c.ground_y or first.y
+        else
+            ty = type(target) == 'table' and roads[key2(target.x, target.z)]
+            if not ty then return nil, failure('invalid_endpoint', 'the target is not a main road column') end
+        end
         return {start = {requested = copy(first), ground = copy(first), resolved = copy(first)},
             goal = {requested = {x = target.x, y = ty, z = target.z}, ground = {x = target.x, y = ty, z = target.z},
                 resolved = {x = target.x, y = ty, z = target.z}},
             local_path = {direction = copy(desc.direction), starts = starts, blocked = blocked, roads = roads,
-                target = {x = target.x, z = target.z}}}
+                target = {x = target.x, z = target.z}, rect = rect and copy(rect) or nil}}
     end
     function ops.new_planner(terrain, request, config) return local_path.new(terrain, request, config) end
     ops.compose = local_path.compose
